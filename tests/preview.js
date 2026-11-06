@@ -21,7 +21,7 @@
       layout.conflict=rect(document.querySelector('.transfer-job .transfer-conflict'));
       layout.actions=[...document.querySelectorAll('.transfer-job .transfer-conflict button')].map(button=>({label:button.textContent,foreground:getComputedStyle(button).color,background:getComputedStyle(button).backgroundColor,...rect(button)}));
       if (layout.panel.y+layout.panel.height>innerHeight) throw new Error('El panel de transferencias quedó fuera de la ventana.');
-    } else if (cfg.scene === 'quickpreview') {
+    } else if (cfg.scene === 'quickpreview' || cfg.scene === 'largepreview') {
       await nav(root + '/Proyectos');
       const entry=ct().filtered.find(entry=>entry.name==='Vista previa de proyecto.pdf');
       sel({},entry.name);await QuickPreview.open(entry);
@@ -35,6 +35,15 @@
       layout.page=document.getElementById('quick-preview-page').textContent;
       layout.nonmodal=document.getElementById('quick-preview').tagName==='ASIDE'&&!document.getElementById('quick-preview').hasAttribute('aria-modal');
       if(!layout.nonmodal||layout.panes.x+layout.panes.width>layout.panel.x+1||layout.panel.x+layout.panel.width>innerWidth||layout.panel.y+layout.panel.height>innerHeight)throw new Error('El panel de vista previa no deja espacio para navegar.');
+      if(cfg.scene==='largepreview'){
+        await QuickPreview.openLarge(entry);
+        for(let i=0;i<150&&(!document.getElementById('quick-preview-large-image')||document.getElementById('quick-preview-large-next').disabled);i++)await sleep(50);
+        const largeImage=document.getElementById('quick-preview-large-image');
+        if(!largeImage||!QuickPreview.isLargeOpen()||!QuickPreview.isOpen())throw new Error('Las dos vistas previas no coexisten.');
+        layout.modal=rect(document.getElementById('quick-preview-large'));
+        layout.largeImage=rect(largeImage);
+        if(layout.modal.width<600||layout.largeImage.height<=layout.image.height||layout.modal.y+layout.modal.height>innerHeight)throw new Error('La vista grande no usa el espacio disponible.');
+      }
     } else if (cfg.scene === 'networksshfs') {
       showNetDlg({type:'sshfs',name:'Servidor de prueba',host:'127.0.0.1',port:cfg.networkPort||2226,user:'fluentfixture'});
       document.getElementById('nPass').value='FluentFixtureOnly-2026';

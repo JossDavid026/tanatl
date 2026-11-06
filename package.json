@@ -1,6 +1,6 @@
 {
   "name": "fluent-explorer-tauri",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "Fluent Explorer para Linux, migración a Rust y Tauri",
   "license": "MIT",

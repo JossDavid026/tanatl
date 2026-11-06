@@ -1,6 +1,6 @@
 [package]
 name = "fluent-explorer-tauri"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "Fluent Explorer desktop shell"
 license = "MIT"

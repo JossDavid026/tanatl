@@ -78,10 +78,14 @@ let rendererCloseSave;
 api.beforeClose=callback=>{rendererCloseSave=callback;};
 context.Transfers={configure(){},beforeClose:async()=>true};
 let previewOpen=false,previewOptions,previewSelection=[],previewFolder='';
+let largePreviewOpen=false,largePreviewEntry;
 context.QuickPreview={
   configure(options){previewOptions=options;},
   syncSelection(entries,folder){previewSelection=Array.from(entries);previewFolder=folder;},
   isOpen:()=>previewOpen,
+  isLargeOpen:()=>largePreviewOpen,
+  openLarge(entry){largePreviewEntry=entry;largePreviewOpen=true;},
+  closeLarge(){largePreviewOpen=false;},
   toggle(){previewOpen=!previewOpen;previewOptions.onVisibilityChange(previewOpen);},
   close(){previewOpen=false;previewOptions.onVisibilityChange(false);},
   open(entry){previewSelection=[entry];previewOpen=true;previewOptions.onVisibilityChange(true);}
@@ -116,7 +120,19 @@ assert.equal(previewSelection[0].path,'/preview/second.txt','Context-menu previe
 assert.deepEqual(Array.from(vm.runInContext('tabs[0].sel',context)),['second.txt']);
 assert.equal(vm.runInContext('tabs[0].cursor',context),1,'Context-menu preview moves the keyboard cursor to the file');
 assert.equal(vm.runInContext('tabs[0].anchor',context),1,'Shift navigation must start at the context-menu file');
+explorerKey(key(' ',{code:'Space'}));
+assert(largePreviewOpen,'Space opens the large preview');
+assert.equal(largePreviewEntry.path,'/preview/second.txt');
+assert(previewOpen,'Space must leave the side panel open');
+explorerKey(key('ArrowUp'));
+assert.deepEqual(Array.from(vm.runInContext('tabs[0].sel',context)),['second.txt'],'Modal keys must not navigate the file list');
+context.QuickPreview.closeLarge();
 context.QuickPreview.close();
+explorerKey(key(' ',{code:'Space',repeat:true}));
+assert(!largePreviewOpen,'Holding Space must not reopen the modal');
+explorerKey(key(' ',{code:'Space'}));
+assert(largePreviewOpen&&!previewOpen,'Space must also work when the side panel is hidden');
+context.QuickPreview.closeLarge();
 await new Promise(resolve=>setImmediate(resolve));
 const originalSaveCfg=api.saveCfg,previewWrites=[],finishPreviewWrites=[];
 api.saveCfg=async(name,value)=>{previewWrites.push({name,value});await new Promise(resolve=>finishPreviewWrites.push(resolve));return {ok:1};};

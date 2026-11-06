@@ -15,10 +15,14 @@ class Element {
   setAttribute(key, value) {this.attributes[key] = value;}
   addEventListener(key, action) {(this.handlers ??= {})[key] = action;}
   focus() {document.activeElement = this;}
+  showModal() {assert.equal(this.tagName, 'DIALOG'); this.open = true;}
+  close() {this.open = false;}
+  get isConnected() {return document.body.contains(this);}
   contains(node) {return node === this || this.children.some(child => child.contains(node));}
   querySelectorAll(selector) {
     const descendants = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
     if (selector === '*') return descendants;
+    if (selector === 'button:not([disabled]),[tabindex="0"]') return descendants.filter(child => (child.tagName === 'BUTTON' && !child.disabled) || child.tabIndex === 0);
     if (selector === 'canvas') return descendants.filter(child => child.tagName === 'CANVAS');
     if (selector.startsWith('#')) return descendants.filter(child => child.id === selector.slice(1));
     if (selector.startsWith('.')) return descendants.filter(child => child.className === selector.slice(1));
@@ -55,8 +59,8 @@ vm.runInContext(readFileSync(new URL('../frontend/quick-preview.js', import.meta
 const preview = context.QuickPreview;
 preview.configure({onVisibilityChange: open => visibility.push(open)});
 const settle = () => new Promise(resolve => setImmediate(resolve));
-const key = (value, target = document.activeElement) => {
-  const event = {key: value, target, preventDefault() {this.prevented = true;}, stopPropagation() {this.stopped = true;}};
+const key = (value, target = document.activeElement, options = {}) => {
+  const event = {key: value, target, ...options, preventDefault() {this.prevented = true;}, stopPropagation() {this.stopped = true;}};
   listeners.get('keydown')(event); return event;
 };
 const textResult = content => ({ok: 1, kind: 'text', content, truncated: false});
@@ -81,10 +85,13 @@ assert.equal(key('Escape', fileList).prevented, undefined, 'Escape outside sideb
 requests.shift().resolve(textResult(hostile));
 await opened;
 assert.equal(find('quick-preview-text').textContent, hostile);
+assert.equal(find('quick-preview-status').textContent, '', 'Successful sidebar previews keep compact status spacing');
 assert.equal(find('quick-preview-text').children.length, 0, 'File content must remain literal text');
 assert.equal(key(' ', find('quick-preview-text')).prevented, undefined, 'Text selection/navigation must remain available');
 assert.equal(key('ArrowRight', find('quick-preview-text')).prevented, undefined);
 const openButton = find('quick-preview-open'); openButton.focus();
+assert.equal(openButton.textContent, 'Abrir archivo');
+assert.equal(openButton.title, 'Abrir con la aplicación predeterminada');
 assert.equal(key('Tab').prevented, undefined, 'Sidebar must not trap keyboard focus');
 assert.equal(key(' ').prevented, undefined, 'Space on a button keeps native activation');
 await openButton.handlers.click();
@@ -217,4 +224,79 @@ preview.close();
 assert.equal(currentCanvas.width, 1);
 assert.deepEqual(visibility.slice(0, 4), [true, false, true, false]);
 assert.equal(requests.length, 0);
-console.log('Quick preview sidebar verified: nonmodal focus, selection sync/deduplication, literal text, metadata races, serial previews/decode, PDF paging, bitmap cleanup, folder/multiple/empty selections and visible errors.');
+// The large modal is independent of the sidebar preference and its cached selection.
+const visibilityBeforeModal = [...visibility];
+await preview.syncSelection([entry], '/fixture');
+caller.focus();
+const largeText = preview.openLarge(entry);
+assert.equal(preview.isOpen(), false, 'A large preview must not reveal the hidden sidebar');
+assert.equal(preview.isLargeOpen(), true);
+assert.equal(find('quick-preview-large').tagName, 'DIALOG');
+assert.equal(find('quick-preview-large').attributes['aria-modal'], 'true');
+assert.equal(find('quick-preview-large-title').textContent, 'Vista previa · ' + hostile);
+assert.equal(document.activeElement, find('quick-preview-large-close'));
+assert.equal(stats.length, 0, 'Large preview does not fetch invisible metadata');
+requests.shift().resolve(textResult(hostile)); await largeText;
+assert.equal(find('quick-preview-large-text').textContent, hostile);
+assert.equal(find('quick-preview-large-text').children.length, 0);
+key('Tab', undefined, {shiftKey: true});
+assert.equal(document.activeElement, find('quick-preview-large-open'), 'Shift+Tab wraps focus inside the modal');
+key('Tab');
+assert.equal(document.activeElement, find('quick-preview-large-close'), 'Tab wraps focus inside the modal');
+assert.equal(key('Delete').stopped, true, 'Large modal isolates destructive Explorer shortcuts');
+assert.equal(key(' ', undefined, {repeat: true}).prevented, true);
+assert.equal(preview.isLargeOpen(), true, 'Held Space cannot immediately close a newly opened modal');
+key(' ');
+assert.equal(preview.isLargeOpen(), false);
+assert.equal(document.activeElement, caller, 'Large modal restores its previous focus');
+assert.deepEqual(visibility, visibilityBeforeModal, 'Modal opening/closing must never write the sidebar preference');
+assert.equal(find('quick-preview-large-content').children.length, 0);
+
+const sharedEntry = {path: '/fixture/shared.pdf', name: 'shared.pdf', ext: 'pdf', size: 100};
+const shared = preview.open(sharedEntry);
+stats.shift().resolve({ok: 0});
+requests.shift().resolve(imageResult('pdf', {page: 1, pages: 3})); await shared;
+find('quick-preview-next').handlers.click();
+const sidebarPageRequest = requests.shift();
+assert.equal(sidebarPageRequest.options.page, 2);
+const focusBeforeLarge = find('quick-preview-open'); focusBeforeLarge.focus();
+const visibilityWithSidebar = [...visibility];
+preview.openLarge('/fixture/large.pdf');
+assert.equal(preview.isOpen(), true, 'Opening a large modal keeps the visible sidebar');
+assert.equal(requests.length, 0, 'Modal and sidebar share one serial preview process');
+sidebarPageRequest.resolve(imageResult('pdf', {page: 2, pages: 3})); await settle();
+assert.equal(requests.length, 1);
+assert.equal(requests[0].path, '/fixture/large.pdf');
+const preservedSidebarCanvas = find('quick-preview-image');
+requests.shift().resolve(imageResult('pdf', {page: 1, pages: 4})); await settle();
+assert.equal(find('quick-preview-page').textContent, 'Página 2 de 3');
+assert.equal(find('quick-preview-large-page').textContent, 'Página 1 de 4');
+const firstLargeCanvas = find('quick-preview-large-image');
+key('ArrowRight');
+const obsoleteLargeRequest = requests.shift();
+assert.equal(obsoleteLargeRequest.options.page, 2);
+assert.equal(firstLargeCanvas.width, 1, 'Large PDF paging releases previous pixels');
+preview.closeLarge();
+assert.equal(document.activeElement, focusBeforeLarge);
+assert.equal(find('quick-preview-image'), preservedSidebarCanvas, 'Closing large preserves the sidebar canvas');
+assert.equal(preservedSidebarCanvas.width, 16, 'Closing large must not clear sidebar pixels');
+assert.equal(find('quick-preview-page').textContent, 'Página 2 de 3');
+preview.openLarge('/fixture/latest-large.pdf');
+assert.equal(requests.length, 0, 'Closing/reopening large cannot overlap an unfinished PDF request');
+obsoleteLargeRequest.resolve(imageResult('pdf', {page: 2, pages: 4})); await settle();
+assert.equal(find('quick-preview-large-content').children.length, 0, 'Late responses cannot restore the previous modal document');
+assert.equal(requests[0].path, '/fixture/latest-large.pdf');
+requests.shift().resolve(imageResult('pdf', {page: 1, pages: 2})); await settle();
+const latestLargeCanvas = find('quick-preview-large-image');
+key('Escape');
+assert.equal(preview.isLargeOpen(), false);
+assert.equal(latestLargeCanvas.width, 1, 'Closing the modal releases its canvas');
+assert.equal(find('quick-preview-image'), preservedSidebarCanvas);
+assert.equal(find('quick-preview-page').textContent, 'Página 2 de 3');
+assert.deepEqual(visibility, visibilityWithSidebar, 'Modal lifecycle leaves visible-sidebar preferences untouched');
+await preview.syncSelection([sharedEntry], '/fixture');
+assert.equal(requests.length, 0, 'Modal lifecycle preserves sidebar selection deduplication');
+preview.close();
+assert.equal(preservedSidebarCanvas.width, 1);
+assert.equal(stats.length + requests.length, 0);
+console.log('Quick preview sidebar and large modal verified: nonmodal focus, selection sync/deduplication, literal text, metadata races, serial previews/decode, PDF paging, bitmap cleanup, folder/multiple/empty selections and visible errors, independent modal/sidebar lifecycles, modal focus/shortcuts and cross-surface serialization.');

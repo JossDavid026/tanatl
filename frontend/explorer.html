@@ -346,7 +346,7 @@ function renderTB(){
     <button class="tb" title="Abrir terminal" aria-label="Abrir terminal" onclick="api.openTerminal(ct().path)">${DvgIcons.action('terminal')}</button>
     <button class="tb" onclick="openPhotosGallery()">${DvgIcons.action('image')} Fotos</button>
     <button class="tb${splitOn?' a':''}" onclick="toggleSplit()" title="Dos paneles lado a lado">${DvgIcons.action('split')} Dividir</button><div style="flex:1"></div>
-    <button class="tb" id="preview-toggle" onclick="togglePreviewPane()" title="Panel de vista previa (Alt+P o Espacio)" aria-controls="quick-preview" aria-expanded="${QuickPreview.isOpen()}">${DvgIcons.action('details')} Vista previa</button><div class="sp"></div>
+    <button class="tb" id="preview-toggle" onclick="togglePreviewPane()" title="Panel de vista previa (Alt+P)" aria-controls="quick-preview" aria-expanded="${QuickPreview.isOpen()}">${DvgIcons.action('details')} Vista previa</button><div class="sp"></div>
     <select onchange="setIconSize(this.value)" title="Tamaño de iconos">
       <option value="sm"${iconSize==='sm'?' selected':''}>Pequeños</option>
       <option value="md"${iconSize==='md'?' selected':''}>Medianos</option>
@@ -758,7 +758,7 @@ function selBelow(){const t=ct(),names=t.filtered.map(e=>e.name),cur=[...t.sel].
 function updTitle(){document.getElementById('ttl').textContent=(ct().path.split('/').filter(Boolean).pop()||'/')+ ' — Explorador de archivos'}
 function syncPreviewSelection(){const t=ct();QuickPreview.syncSelection((t?.filtered||[]).filter(entry=>t.sel.has(entry.name)),t?.path||'');}
 function togglePreviewPane(){syncPreviewSelection();QuickPreview.toggle();}
-function previewItem(path){const t=ct(),entry=t?.filtered.find(item=>item.path===path);if(entry){t.sel=new Set([entry.name]);t.cursor=t.anchor=t.filtered.indexOf(entry);syncSelectionCSS();}QuickPreview.open(entry||path);}
+function previewItem(path,large=false){const t=ct(),entry=t?.filtered.find(item=>item.path===path);if(entry){t.sel=new Set([entry.name]);t.cursor=t.anchor=t.filtered.indexOf(entry);syncSelectionCSS();}if(large)QuickPreview.openLarge(entry||path);else QuickPreview.open(entry||path);}
 function updStat(){const t=ct();syncPreviewSelection();
   // Search status: "Searching … N found" while running, "N results" when done, capped note if hit.
   if((t.search||'').trim()){
@@ -1167,7 +1167,8 @@ api.onNativeDrag(event=>{
 function showCtx(ev,path,isDir,isImage,isVideo){ev.preventDefault();ev.stopPropagation();const m=document.getElementById('ctx');let h='';
 h+=`<button class="ci" onclick="openItem('${esc(path)}',${isDir},${isImage});hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
 if(isDir)h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${DvgIcons.action('add')} Abrir en nueva pestaña</button>`;
-h+=`<button class="ci" onclick="previewItem('${esc(path)}');hideCtx()">${DvgIcons.action('details')} Vista previa y detalles <span style="margin-left:auto">Espacio</span></button>`;
+if(!isDir)h+=`<button class="ci" onclick="previewItem('${esc(path)}',true);hideCtx()">${DvgIcons.action('eye')} Vista previa grande <span style="margin-left:auto">Espacio</span></button>`;
+h+=`<button class="ci" onclick="previewItem('${esc(path)}');hideCtx()">${DvgIcons.action('details')} Panel de vista previa y detalles <span style="margin-left:auto">Alt+P</span></button>`;
 if(isImage)h+=`<button class="ci" onclick="openItem('${esc(path)}',false,true);hideCtx()">${DvgIcons.action('image')} Ver en Fotos</button>`;
 h+=`<button class="ci" onclick="api.openTerminal('${esc(isDir?path:ct().path)}');hideCtx()">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
 h+='<div class="csp"></div>';
@@ -1205,6 +1206,7 @@ async function showOpenWith(p){
 let fxIsFS=false;
 if(window.api&&window.api.onFullScreen) window.api.onFullScreen(on=>{ fxIsFS=on; document.body.classList.toggle('fs',on); });
 document.addEventListener('keydown',e=>{
+  if(QuickPreview.isLargeOpen())return;
   if(e.key==='F11'){ e.preventDefault(); if(window.api&&api.winToggleFullScreen)api.winToggleFullScreen(); return; }
   if(e.key==='Escape'&&fxIsFS){ if(window.api&&api.winSetFullScreen)api.winSetFullScreen(false); return; }
   if(document.querySelector('.modal-bg')||e.target.closest?.('.transfer-panel'))return;
@@ -1216,7 +1218,7 @@ document.addEventListener('keydown',e=>{
   if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key.toLowerCase()==='p'){e.preventDefault();togglePreviewPane();return;}
   if(e.target.closest?.('#quick-preview'))return; // preserve text selection and native keys inside the side panel
   if(inEditable||e.target.closest?.('button'))return; // preserve native control keys
-  if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();togglePreviewPane();return;}
+  if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();if(!e.repeat){const t=ct(),entry=t?.filtered.find(item=>t.sel.has(item.name));if(entry&&!entry.isDirectory)QuickPreview.openLarge(entry);}return;}
   if(e.key==='Escape'&&QuickPreview.isOpen()){e.preventDefault();QuickPreview.close();return;}
   if(e.key==='Backspace'||(e.altKey&&e.key==='ArrowLeft')){e.preventDefault();goBack();return;}
   if(e.altKey&&e.key==='ArrowRight'){e.preventDefault();goFwd();return;}

@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "explorer-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -871,7 +871,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
 name = "fluent-explorer-tauri"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "explorer-core",
  "gtk",

@@ -1,11 +1,9 @@
-/* Local, read-only sidebar. Preview requests/decode stay serial and retain no cache. */
+/* Read-only preview surfaces share one bounded, serial request/decode queue. */
 (() => {
   'use strict';
-  let panel, title, status, content, details, previous, next, counter, openButton;
-  let path = '', page = 1, pages = 0, selection = [], folderPath = '', fingerprint = '';
-  let generation = 0, selectionRevision = 0, pending = null, processing = false;
-  let onVisibilityChange = null;
-  const detailValues = {};
+  let sidebar = null, large = null, selection = [], folderPath = '', fingerprint = '';
+  let processing = false, onVisibilityChange = null;
+  const pending = new Map();
 
   function node(tag, className, text) {
     const element = document.createElement(tag);
@@ -14,9 +12,9 @@
     return element;
   }
 
-  function button(label, icon, action, id) {
+  function button(view, label, icon, action, suffix) {
     const element = node('button', 'quick-preview-button');
-    element.type = 'button'; element.id = id; element.title = label;
+    element.type = 'button'; element.id = view.id + '-' + suffix; element.title = label;
     element.setAttribute('aria-label', label);
     if (window.DvgIcons?.action) element.innerHTML = window.DvgIcons.action(icon);
     else element.textContent = label;
@@ -24,67 +22,81 @@
     return element;
   }
 
-  function initialize() {
-    if (panel) return;
-    panel = node('aside', 'quick-preview');
-    panel.id = 'quick-preview'; panel.hidden = true;
-    panel.setAttribute('aria-labelledby', 'quick-preview-title');
+  function createView(modal = false) {
+    const view = {id: modal ? 'quick-preview-large' : 'quick-preview', modal, path: '', page: 1, pages: 0, generation: 0, revision: 0, busy: false, detailValues: {}};
+    view.root = node(modal ? 'dialog' : 'aside', modal ? 'quick-preview quick-preview-large' : 'quick-preview');
+    view.root.id = view.id;
+    if (!modal) view.root.hidden = true;
+    else view.root.setAttribute('aria-modal', 'true');
+    view.root.setAttribute('aria-labelledby', view.id + '-title');
     const header = node('div', 'quick-preview-header');
-    title = node('h2'); title.id = 'quick-preview-title';
-    header.append(title, button('Cerrar panel de vista previa (Esc)', 'close', close, 'quick-preview-close'));
+    view.title = node('h2'); view.title.id = view.id + '-title';
+    view.closeButton = button(view, modal ? 'Cerrar vista previa (Esc o Espacio)' : 'Cerrar panel de vista previa (Esc)', 'close', () => modal ? closeLarge() : close(), 'close');
+    header.append(view.title, view.closeButton);
     const scroll = node('div', 'quick-preview-scroll');
-    status = node('p', 'quick-preview-status'); status.id = 'quick-preview-status';
-    status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-    content = node('div', 'quick-preview-content'); content.id = 'quick-preview-content';
-    details = node('dl', 'quick-preview-details'); details.id = 'quick-preview-details';
+    view.status = node('p', 'quick-preview-status'); view.status.id = view.id + '-status';
+    view.status.setAttribute('role', 'status'); view.status.setAttribute('aria-live', 'polite');
+    view.content = node('div', 'quick-preview-content'); view.content.id = view.id + '-content';
+    view.details = node('dl', 'quick-preview-details'); view.details.id = view.id + '-details';
     for (const [id, label] of Object.entries({name: 'Nombre', type: 'Tipo', size: 'Tamaño', created: 'Creado', modified: 'Modificado', location: 'Ubicación', permissions: 'Permisos', dimensions: 'Dimensiones', pages: 'Páginas'})) {
       const row = node('div', 'quick-preview-detail');
       const term = node('dt', '', label), value = node('dd');
-      value.id = 'quick-preview-' + id; row.append(term, value); details.append(row);
-      detailValues[id] = value;
+      value.id = view.id + '-' + id; row.append(term, value); view.details.append(row);
+      view.detailValues[id] = value;
     }
-    scroll.append(status, content, details);
+    scroll.append(view.status, view.content, view.details);
     const footer = node('div', 'quick-preview-footer');
     const pagination = node('div', 'quick-preview-pagination');
-    previous = button('Página anterior (←)', 'back', () => changePage(-1), 'quick-preview-previous');
-    counter = node('span'); counter.id = 'quick-preview-page';
-    next = button('Página siguiente (→)', 'forward', () => changePage(1), 'quick-preview-next');
-    pagination.append(previous, counter, next);
-    openButton = node('button', 'quick-preview-open', 'Abrir archivo');
-    openButton.type = 'button'; openButton.id = 'quick-preview-open';
-    openButton.title = 'Abrir con la aplicación predeterminada';
-    openButton.addEventListener('click', async () => {
-      const target = path, revision = selectionRevision;
-      if (!target || openButton.disabled) return;
-      try {
-        const result = await window.api.openFile(target);
-        if (result?.ok === 0) throw new Error(result.error || 'No se pudo abrir el archivo.');
-      } catch (error) {
-        if (revision === selectionRevision && isOpen()) showStatus('No se pudo abrir el archivo: ' + (error?.message || error), true);
-      }
-    });
-    footer.append(pagination, openButton); panel.append(header, scroll, footer);
-    (document.querySelector('.body') || document.body).append(panel);
+    view.previous = button(view, 'Página anterior (←)', 'back', () => changePage(view, -1), 'previous');
+    view.counter = node('span'); view.counter.id = view.id + '-page';
+    view.next = button(view, 'Página siguiente (→)', 'forward', () => changePage(view, 1), 'next');
+    pagination.append(view.previous, view.counter, view.next);
+    view.openButton = node('button', 'quick-preview-open', modal ? 'Abrir con la aplicación predeterminada' : 'Abrir archivo');
+    view.openButton.title = 'Abrir con la aplicación predeterminada';
+    view.openButton.type = 'button'; view.openButton.id = view.id + '-open';
+    view.openButton.addEventListener('click', () => openFile(view));
+    if (modal) {
+      const hint = node('span', 'quick-preview-hint', 'Esc o Espacio para cerrar');
+      hint.id = view.id + '-hint'; view.root.setAttribute('aria-describedby', hint.id);
+      footer.append(hint);
+    }
+    footer.append(pagination, view.openButton); view.root.append(header, scroll, footer);
+    if (modal) view.root.addEventListener('cancel', event => {event.preventDefault(); closeLarge();});
+    (modal ? document.body : document.querySelector('.body') || document.body).append(view.root);
+    return view;
   }
 
-  function isOpen() { return !!panel && !panel.hidden; }
+  function isViewOpen(view) { return !!view && (view.modal ? !!view.root.open : !view.root.hidden); }
+  function isOpen() { return isViewOpen(sidebar); }
+  function isLargeOpen() { return isViewOpen(large); }
   function configure(options = {}) { onVisibilityChange = typeof options.onVisibilityChange === 'function' ? options.onVisibilityChange : null; }
 
-  function clearContent() {
-    const canvas = content?.querySelector('canvas');
+  async function openFile(view) {
+    const target = view.path, revision = view.revision;
+    if (!target || view.openButton.disabled) return;
+    try {
+      const result = await window.api.openFile(target);
+      if (result?.ok === 0) throw new Error(result.error || 'No se pudo abrir el archivo.');
+    } catch (error) {
+      if (revision === view.revision && isViewOpen(view)) showStatus(view, 'No se pudo abrir el archivo: ' + (error?.message || error), true);
+    }
+  }
+
+  function clearContent(view) {
+    const canvas = view.content.querySelector('canvas');
     if (canvas) { canvas.width = 1; canvas.height = 1; }
-    content?.replaceChildren();
+    view.content.replaceChildren();
   }
 
-  function showStatus(message, error = false) {
-    status.textContent = message;
-    status.setAttribute('role', error ? 'alert' : 'status');
-    status.classList.toggle('quick-preview-error', error);
+  function showStatus(view, message, error = false) {
+    view.status.textContent = message;
+    view.status.setAttribute('role', error ? 'alert' : 'status');
+    view.status.classList.toggle('quick-preview-error', error);
   }
 
-  function setDetail(id, value) {
-    detailValues[id].textContent = value ?? 'No disponible';
-    detailValues[id].parentElement.hidden = value === null;
+  function setDetail(view, id, value) {
+    view.detailValues[id].textContent = value ?? 'No disponible';
+    view.detailValues[id].parentElement.hidden = value === null;
   }
 
   function formatBytes(value) {
@@ -111,37 +123,38 @@
     return entry.isSymlink ? 'Enlace · ' + type : type;
   }
 
-  function showEntryDetails(entry) {
-    details.hidden = false;
-    setDetail('name', entry.name);
-    setDetail('type', entryType(entry));
-    setDetail('size', isDirectory(entry) ? 'No calculado para carpetas' : formatBytes(entry.size));
-    setDetail('created', formatDate(entry.created ?? entry.createdMs));
-    setDetail('modified', formatDate(entry.modifiedMs ?? entry.modified));
-    setDetail('location', parentPath(entry.path));
-    setDetail('permissions', entry.permissions || 'No disponible');
-    setDetail('dimensions', null); setDetail('pages', null);
+  function showEntryDetails(view, entry) {
+    view.details.hidden = false;
+    setDetail(view, 'name', entry.name); setDetail(view, 'type', entryType(entry));
+    setDetail(view, 'size', isDirectory(entry) ? 'No calculado para carpetas' : formatBytes(entry.size));
+    setDetail(view, 'created', formatDate(entry.created ?? entry.createdMs));
+    setDetail(view, 'modified', formatDate(entry.modifiedMs ?? entry.modified));
+    setDetail(view, 'location', parentPath(entry.path));
+    setDetail(view, 'permissions', entry.permissions || 'No disponible');
+    setDetail(view, 'dimensions', null); setDetail(view, 'pages', null);
   }
 
-  async function loadDetails(entry, revision) {
+  async function loadDetails(view, entry, revision) {
     if (!window.api.stat) return;
     try {
       const result = await window.api.stat(entry.path);
-      if (revision !== selectionRevision || !isOpen() || result?.ok !== 1 || !result.stats) return;
+      if (revision !== view.revision || !isViewOpen(view) || result?.ok !== 1 || !result.stats) return;
       const stats = result.stats;
-      setDetail('size', stats.isDirectory ? 'No calculado para carpetas' : formatBytes(stats.size));
-      setDetail('created', formatDate(stats.created));
-      setDetail('modified', formatDate(stats.modified));
-      setDetail('permissions', stats.permissions || 'No disponible');
-    } catch { /* Cached listing details remain useful if stat is unavailable. */ }
+      setDetail(view, 'size', stats.isDirectory ? 'No calculado para carpetas' : formatBytes(stats.size));
+      setDetail(view, 'created', formatDate(stats.created));
+      setDetail(view, 'modified', formatDate(stats.modified));
+      setDetail(view, 'permissions', stats.permissions || 'No disponible');
+    } catch { /* Listing details remain useful if stat is unavailable. */ }
   }
 
-  function updatePages() {
-    previous.hidden = next.hidden = counter.hidden = pages === 0;
-    previous.disabled = processing || page <= 1;
-    next.disabled = processing || page >= pages;
-    counter.textContent = pages ? `Página ${page} de ${pages}` : '';
+  function updatePages(view) {
+    view.previous.hidden = view.next.hidden = view.counter.hidden = view.pages === 0;
+    view.previous.disabled = view.busy || view.page <= 1;
+    view.next.disabled = view.busy || view.page >= view.pages;
+    view.counter.textContent = view.pages ? `Página ${view.page} de ${view.pages}` : '';
   }
+
+  function currentRequest(request) { return request.generation === request.view.generation && isViewOpen(request.view); }
 
   async function paintImage(result, request) {
     if (!['image/jpeg', 'image/png'].includes(result.mime) || typeof result.imageBase64 !== 'string' || result.imageBase64.length > 28 * 1024 * 1024) {
@@ -151,90 +164,100 @@
     const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
     const bitmap = await createImageBitmap(new Blob([bytes], {type: result.mime}));
     try {
-      if (request.generation !== generation || !isOpen()) return;
-      const canvas = node('canvas', 'quick-preview-image');
-      canvas.id = 'quick-preview-image'; canvas.width = bitmap.width; canvas.height = bitmap.height;
+      if (!currentRequest(request)) return;
+      const view = request.view, canvas = node('canvas', 'quick-preview-image');
+      canvas.id = view.id + '-image'; canvas.width = bitmap.width; canvas.height = bitmap.height;
       canvas.setAttribute('role', 'img');
       canvas.setAttribute('aria-label', result.kind === 'pdf' ? `Página ${result.page} de ${result.pages} de ${result.name}` : result.name);
-      canvas.getContext('2d').drawImage(bitmap, 0, 0); content.append(canvas);
+      canvas.getContext('2d').drawImage(bitmap, 0, 0); view.content.append(canvas);
       if (result.kind === 'image' && result.originalWidth > 0 && result.originalHeight > 0) {
-        setDetail('dimensions', `${result.originalWidth} × ${result.originalHeight} px`);
+        setDetail(view, 'dimensions', `${result.originalWidth} × ${result.originalHeight} px`);
       }
     } finally { bitmap.close(); }
   }
 
+  async function renderResult(result, request) {
+    const view = request.view;
+    if (!result || result.ok === 0) throw new Error(result?.error || 'No se recibió una vista previa.');
+    clearContent(view);
+    if (result.kind === 'text') {
+      const text = node('pre', 'quick-preview-text'); text.id = view.id + '-text';
+      text.tabIndex = 0; text.textContent = result.content;
+      text.setAttribute('aria-label', 'Contenido del archivo'); view.content.append(text);
+      showStatus(view, result.truncated ? 'Se muestran los primeros 256 KiB. Abre el archivo completo con su aplicación.' : view.modal ? 'Vista previa de texto · UTF-8' : '');
+    } else if (result.kind === 'image' || result.kind === 'pdf') {
+      if (result.kind === 'pdf') {view.page = result.page; view.pages = result.pages; setDetail(view, 'pages', String(view.pages));}
+      await paintImage(result, request);
+      if (!currentRequest(request)) return;
+      showStatus(view, view.modal ? (result.kind === 'pdf' ? 'PDF · Usa las flechas para cambiar de página.' : 'Vista previa de imagen') : '');
+    } else showStatus(view, result.message || 'Este formato no tiene vista previa. Ábrelo con la aplicación predeterminada.');
+  }
+
   async function processRequests() {
     if (processing) return;
-    processing = true; updatePages();
+    processing = true;
     try {
-      while (pending) {
-        const request = pending; pending = null;
+      while (pending.size) {
+        const [view, request] = pending.entries().next().value;
+        pending.delete(view);
         try {
           const result = await window.api.quickPreview(request.path, {page: request.page});
-          if (request.generation !== generation || !isOpen()) continue;
-          if (!result || result.ok === 0) throw new Error(result?.error || 'No se recibió una vista previa.');
-          clearContent();
-          if (result.kind === 'text') {
-            const text = node('pre', 'quick-preview-text'); text.id = 'quick-preview-text';
-            text.tabIndex = 0; text.textContent = result.content;
-            text.setAttribute('aria-label', 'Contenido del archivo'); content.append(text);
-            showStatus(result.truncated ? 'Se muestran los primeros 256 KiB. Abre el archivo completo con su aplicación.' : '');
-          } else if (result.kind === 'image' || result.kind === 'pdf') {
-            if (result.kind === 'pdf') {page = result.page; pages = result.pages; setDetail('pages', String(pages));}
-            await paintImage(result, request);
-            if (request.generation !== generation || !isOpen()) continue;
-            showStatus('');
-          } else showStatus(result.message || 'Este formato no tiene vista previa. Ábrelo con la aplicación predeterminada.');
+          if (currentRequest(request)) await renderResult(result, request);
         } catch (error) {
-          if (request.generation === generation && isOpen()) {
-            clearContent(); showStatus('No se pudo mostrar la vista previa: ' + (error?.message || error), true);
+          if (currentRequest(request)) {
+            clearContent(view); showStatus(view, 'No se pudo mostrar la vista previa: ' + (error?.message || error), true);
+          }
+        } finally {
+          if (request.generation === view.generation) {
+            view.busy = false; view.content.setAttribute('aria-busy', 'false'); updatePages(view);
           }
         }
       }
-    } finally {
-      processing = false;
-      if (panel) {content.setAttribute('aria-busy', 'false'); updatePages();}
-    }
+    } finally { processing = false; }
   }
 
-  function requestPage() {
-    generation++;
-    clearContent(); showStatus('Cargando vista previa…');
-    content.setAttribute('aria-busy', 'true');
-    pending = {path, page, generation};
+  function requestPage(view) {
+    view.generation++; view.busy = true;
+    clearContent(view); showStatus(view, 'Cargando vista previa…');
+    view.content.setAttribute('aria-busy', 'true'); updatePages(view);
+    pending.set(view, {view, path: view.path, page: view.page, generation: view.generation});
     return processRequests();
   }
 
-  function renderSelection() {
-    generation++; selectionRevision++; pending = null; path = ''; page = 1; pages = 0;
-    clearContent(); updatePages(); content.setAttribute('aria-busy', 'false');
-    openButton.hidden = openButton.disabled = true;
-    for (const id of Object.keys(detailValues)) setDetail(id, null);
-    details.hidden = true;
-    title.textContent = 'Vista previa';
-    if (!selection.length) {
-      showStatus('Selecciona un archivo para ver su vista previa y sus detalles.');
+  function resetView(view) {
+    view.generation++; view.revision++; pending.delete(view);
+    view.path = ''; view.page = 1; view.pages = 0; view.busy = false;
+    clearContent(view); updatePages(view); view.content.setAttribute('aria-busy', 'false');
+    view.openButton.hidden = view.openButton.disabled = true;
+    for (const id of Object.keys(view.detailValues)) setDetail(view, id, null);
+    view.details.hidden = true; view.title.textContent = 'Vista previa';
+  }
+
+  function renderSelection(view, entries, folder) {
+    resetView(view);
+    if (!entries.length) {
+      showStatus(view, 'Selecciona un archivo para ver su vista previa y sus detalles.');
       return Promise.resolve();
     }
-    if (selection.length > 1) {
-      const files = selection.filter(entry => !isDirectory(entry));
-      const folders = selection.length - files.length;
-      title.textContent = `${selection.length} elementos seleccionados`;
-      showStatus(`${files.length} archivos · ${folders} carpetas. Selecciona un solo archivo para ver su vista previa.`);
-      details.hidden = false;
-      setDetail('size', formatBytes(files.reduce((total, entry) => total + (Number.isFinite(entry.size) && entry.size > 0 ? entry.size : 0), 0)) + ' en archivos; carpetas sin calcular');
-      setDetail('location', folderPath || 'Varias ubicaciones');
+    if (entries.length > 1) {
+      const files = entries.filter(entry => !isDirectory(entry)), folders = entries.length - files.length;
+      view.title.textContent = `${entries.length} elementos seleccionados`;
+      showStatus(view, `${files.length} archivos · ${folders} carpetas. Selecciona un solo archivo para ver su vista previa.`);
+      view.details.hidden = false;
+      setDetail(view, 'size', formatBytes(files.reduce((total, entry) => total + (Number.isFinite(entry.size) && entry.size > 0 ? entry.size : 0), 0)) + ' en archivos; carpetas sin calcular');
+      setDetail(view, 'location', folder || 'Varias ubicaciones');
       return Promise.resolve();
     }
-    const entry = selection[0]; path = entry.path;
-    title.textContent = 'Vista previa · ' + entry.name;
-    showEntryDetails(entry); loadDetails(entry, selectionRevision);
+    const entry = entries[0]; view.path = entry.path;
+    view.title.textContent = 'Vista previa · ' + entry.name;
+    showEntryDetails(view, entry);
+    if (!view.modal) loadDetails(view, entry, view.revision);
     if (isDirectory(entry)) {
-      showStatus('Carpeta · Selecciona un archivo para ver su contenido.');
+      showStatus(view, 'Carpeta · Selecciona un archivo para ver su contenido.');
       return Promise.resolve();
     }
-    openButton.hidden = openButton.disabled = false;
-    return requestPage();
+    view.openButton.hidden = view.openButton.disabled = false;
+    return requestPage(view);
   }
 
   function normalizeEntry(entry) {
@@ -243,55 +266,93 @@
     return {...entry, name: entry.name || entry.path.split('/').filter(Boolean).pop() || entry.path};
   }
 
+  function rememberEntry(entry) {
+    const supplied = typeof entry === 'string' ? {path: entry} : entry;
+    const remembered = selection.find(selected => selected.path === supplied?.path);
+    return normalizeEntry({...remembered, ...supplied});
+  }
+
   function syncSelection(entries = [], folder = '') {
     const normalized = (Array.isArray(entries) ? entries : []).map(normalizeEntry).filter(Boolean);
     const signature = JSON.stringify([folder, normalized.map(entry => [entry.path, entry.name, entry.ext, isDirectory(entry), entry.size, entry.modified, entry.modifiedMs, entry.createdMs, entry.permissions, entry.isSymlink])]);
     if (signature === fingerprint) return Promise.resolve();
     fingerprint = signature; selection = normalized; folderPath = folder;
-    return isOpen() ? renderSelection() : Promise.resolve();
+    return isOpen() ? renderSelection(sidebar, selection, folderPath) : Promise.resolve();
   }
 
   function open(entry) {
     let updated = Promise.resolve();
     if (entry !== undefined) {
-      const supplied = typeof entry === 'string' ? {path: entry} : entry;
-      const remembered = selection.find(selected => selected.path === supplied?.path);
-      const target = normalizeEntry({...remembered, ...supplied});
+      const target = rememberEntry(entry);
+      const remembered = selection.some(selected => selected.path === target?.path);
       const folder = remembered && folderPath ? folderPath : target ? parentPath(target.path) : folderPath;
       updated = syncSelection(target ? [target] : [], folder);
     }
-    initialize();
+    sidebar ||= createView();
     if (isOpen()) return updated;
-    panel.hidden = false; onVisibilityChange?.(true);
-    return renderSelection();
+    sidebar.root.hidden = false; onVisibilityChange?.(true);
+    return renderSelection(sidebar, selection, folderPath);
   }
 
   function close() {
     if (!isOpen()) return;
-    const restoreFocus = panel.contains(document.activeElement);
-    generation++; selectionRevision++; pending = null; path = ''; pages = 0;
-    clearContent(); panel.hidden = true; onVisibilityChange?.(false);
+    const restoreFocus = sidebar.root.contains(document.activeElement);
+    resetView(sidebar); sidebar.root.hidden = true; onVisibilityChange?.(false);
     if (restoreFocus) document.getElementById('preview-toggle')?.focus();
+  }
+
+  function openLarge(entry) {
+    const target = entry === undefined ? selection[0] : rememberEntry(entry);
+    if (!target || isDirectory(target)) return Promise.resolve();
+    large ||= createView(true);
+    if (!isLargeOpen()) {
+      large.previousFocus = document.activeElement;
+      large.root.showModal(); large.closeButton.focus();
+    }
+    return renderSelection(large, [target], parentPath(target.path));
+  }
+
+  function closeLarge() {
+    if (!isLargeOpen()) return;
+    resetView(large); large.root.close();
+    if (large.previousFocus?.isConnected) large.previousFocus.focus();
+    large.previousFocus = null;
   }
 
   function toggle() { return isOpen() ? close() : open(); }
 
-  function changePage(offset) {
-    if (!pages || processing || page + offset < 1 || page + offset > pages) return;
-    page += offset; requestPage();
+  function changePage(view, offset) {
+    if (!view.pages || view.busy || view.page + offset < 1 || view.page + offset > view.pages) return;
+    view.page += offset; requestPage(view);
+  }
+
+  function handleLargeKey(event) {
+    event.stopPropagation();
+    if (event.repeat && [' ', 'Spacebar'].includes(event.key)) {event.preventDefault(); return true;}
+    if (['Escape', ' ', 'Spacebar'].includes(event.key)) {event.preventDefault(); closeLarge();}
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault(); changePage(large, event.key === 'ArrowLeft' ? -1 : 1);
+    } else if (event.key === 'Tab') {
+      const focusable = [...large.root.querySelectorAll('button:not([disabled]),[tabindex="0"]')].filter(element => !element.hidden);
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !large.root.contains(document.activeElement))) {event.preventDefault(); last?.focus();}
+      else if (!event.shiftKey && (document.activeElement === last || !large.root.contains(document.activeElement))) {event.preventDefault(); first?.focus();}
+    }
+    return true;
   }
 
   function handleKey(event) {
-    if (!isOpen() || !panel.contains(event.target || document.activeElement)) return false;
+    if (isLargeOpen()) return handleLargeKey(event);
+    if (!isOpen() || !sidebar.root.contains(event.target || document.activeElement)) return false;
     if (event.key === 'Escape') {event.preventDefault(); event.stopPropagation(); close(); return true;}
     const target = event.target || document.activeElement;
     if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A', 'PRE'].includes(target?.tagName)) return false;
-    if (pages && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      event.preventDefault(); event.stopPropagation(); changePage(event.key === 'ArrowLeft' ? -1 : 1); return true;
+    if (sidebar.pages && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault(); event.stopPropagation(); changePage(sidebar, event.key === 'ArrowLeft' ? -1 : 1); return true;
     }
     return false;
   }
 
   document.addEventListener('keydown', handleKey, true);
-  window.QuickPreview = {configure, syncSelection, toggle, open, close, isOpen, handleKey};
+  window.QuickPreview = {configure, syncSelection, toggle, open, close, isOpen, openLarge, closeLarge, isLargeOpen, handleKey};
 })();

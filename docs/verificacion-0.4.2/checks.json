@@ -1,0 +1,25 @@
+{
+  "version": "0.4.2",
+  "host": "SistemasGR",
+  "date": "2026-11-06",
+  "core": {
+    "passed": 106,
+    "failed": 0,
+    "ignored": 3
+  },
+  "frontend": "passed",
+  "native": {
+    "passed": 84,
+    "failed": 0
+  },
+  "cargoCheck": "passed",
+  "debugBuild": "passed",
+  "visualChecks": {
+    "viewports": [
+      "1180x680",
+      "800x500"
+    ],
+    "fixtures": "synthetic only"
+  },
+  "review": "Independent sidebar/modal state, shared serial queue, stale response cancellation and focus verified; no new findings."
+}
