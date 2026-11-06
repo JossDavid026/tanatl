@@ -4,7 +4,9 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
-## Versión 0.4.0
+## Versión 0.4.1
+
+**Panel de vista previa y detalles a la derecha**, junto a los archivos. Cambia al seleccionar con clic o teclado, sigue el panel activo en la vista dividida y muestra nombre, tipo, tamaño, fechas, ubicación y permisos. PDF con páginas, imágenes y texto; resumen para varias selecciones. El botón **Vista previa**, **Espacio** o **Alt+P** muestran u ocultan el panel; su estado se conserva. [Comportamiento y verificación](docs/VERIFICACION-0.4.1.md).
 
 **Transferencias con progreso y cancelación**, decisiones de colisión (Reemplazar/Omitir/Conservar ambos), estado y desconexión de SMB/SSHFS, **vista rápida con Espacio** para texto/imágenes/PDF y toda la interfaz en español. [Comportamiento, límites y verificación](docs/VERIFICACION-0.4.0.md).
 
@@ -22,7 +24,7 @@ Corrige el error `plugin:window|destroy not allowed by ACL` al cerrar Explorer o
 - Navegación, pestañas, dos paneles, historial, vistas, ordenamiento y búsqueda recursiva cancelable.
 - Crear carpetas, copiar, renombrar, mover dentro del mismo volumen o entre discos locales, papelera y borrado permanente con confirmación.
 - Cola de copias y movimientos, cancelación/reintento y elección explícita ante colisiones; sin sobrescrituras silenciosas.
-- Vista rápida con Espacio para texto e imágenes, además de PDF paginado mediante Poppler.
+- Panel lateral con detalles y vista previa de texto, imágenes y PDF paginado mediante Poppler, sin interrumpir la navegación.
 - Preferencias, temas, favoritos y sesión persistentes; guardado ordenado al cerrar.
 - Miniaturas y fotos JPEG, PNG, WebP, BMP, ICO, TIFF y SVG seguro; GIF animados con límites explícitos.
 - AVIF/HEIC/HEIF mediante ImageMagick 7 con libheif; miniaturas de vídeo mediante FFmpeg.

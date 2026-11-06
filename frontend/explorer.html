@@ -44,7 +44,7 @@ select{font-family:inherit;color:var(--tx);background:var(--ib);border:1px solid
 .si .ico{font-size:14px;width:18px;text-align:center}
 .si .rm{opacity:0;font-size:11px;margin-left:auto;width:18px;height:18px;border-radius:3px;display:flex;align-items:center;justify-content:center}.si:hover .rm{opacity:.5}.si .rm:hover{opacity:1;background:var(--h2)}
 /* SPLIT VIEW — panes container holds 1 or 2 panes side by side */
-.panes{flex:1;display:flex;overflow:hidden}
+.panes{flex:1;display:flex;overflow:hidden;min-width:0}
 .pane{flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;border-left:2px solid transparent}
 .panes.split .pane+.pane{border-left:1px solid var(--bd)}
 .panes.split .pane.focused{border-left:2px solid var(--ac)}
@@ -140,6 +140,8 @@ body.fs .titlebar{display:none}
 function natCmp(a,b){return a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'})}
 
 let tabs=[],qp={},bm={favourites:[],bookmarks:[]},settings={theme:'dvg'},sortPrefs={},netLoc={locations:[]},tc=0;
+let settingsSaves=Promise.resolve();
+function saveSettings(){const snapshot={...settings};settingsSaves=settingsSaves.catch(()=>{}).then(()=>api.saveCfg('settings',snapshot));return settingsSaves;}
 let iconSize='md';
 let memory={version:1,favourites:[],bookmarks:[],pinnedFolders:[],cachedFolders:[],recentPaths:[]};
 // Renderer-side thumb cache (URL strings). Persists within session. Shared across panes.
@@ -204,6 +206,7 @@ async function init(){
     await loadPane(1);
   }
   renderTabs();renderTB();
+  if(settings.previewPane!==false){syncPreviewSelection();QuickPreview.open();}
   await NetworkManagement.refresh();
   await Transfers.refresh();
 }
@@ -222,6 +225,7 @@ function queueSessionSave(data){
 function saveSession(){return sessionClosing?sessionWrites:queueSessionSave(sessionData());}
 api.beforeClose(async()=>{
   if(!await Transfers.beforeClose())return false;
+  await settingsSaves;
   clearTimeout(_sessTmr);sessionClosing=true;
   try{return await queueSessionSave(sessionData());}catch(error){sessionClosing=false;throw error;}
 });
@@ -342,6 +346,7 @@ function renderTB(){
     <button class="tb" title="Abrir terminal" aria-label="Abrir terminal" onclick="api.openTerminal(ct().path)">${DvgIcons.action('terminal')}</button>
     <button class="tb" onclick="openPhotosGallery()">${DvgIcons.action('image')} Fotos</button>
     <button class="tb${splitOn?' a':''}" onclick="toggleSplit()" title="Dos paneles lado a lado">${DvgIcons.action('split')} Dividir</button><div style="flex:1"></div>
+    <button class="tb" id="preview-toggle" onclick="togglePreviewPane()" title="Panel de vista previa (Alt+P o Espacio)" aria-controls="quick-preview" aria-expanded="${QuickPreview.isOpen()}">${DvgIcons.action('details')} Vista previa</button><div class="sp"></div>
     <select onchange="setIconSize(this.value)" title="Tamaño de iconos">
       <option value="sm"${iconSize==='sm'?' selected':''}>Pequeños</option>
       <option value="md"${iconSize==='md'?' selected':''}>Medianos</option>
@@ -373,7 +378,7 @@ async function toggleCacheFolder(){
     if(r.ok)renderTB();
   }
 }
-function setIconSize(sz){iconSize=sz;for(const p of panes)p.el.className='content sz-'+sz;settings.iconSize=sz;api.saveCfg('settings',settings)}
+function setIconSize(sz){iconSize=sz;for(const p of panes)p.el.className='content sz-'+sz;settings.iconSize=sz;saveSettings().catch(showAppError)}
 
 // ═══ SORT (per-tab) ═══
 function doSort(){const t=ct();sortEnt(t);filterEnt(focusedPane());renderTB();sortPrefs[t.path]={sortBy:t.sortBy,sortAsc:t.sortAsc,groupBy:t.groupBy};api.saveCfg('sortprefs',sortPrefs)}
@@ -449,6 +454,7 @@ async function navPane(paneIdx,dir,addH=true,saveScroll=true){
     if(t.hist[t.hi]!==dir){ t.hist=t.hist.slice(0,t.hi+1); t.hist.push(dir); t.hi=t.hist.length-1; }
   }
   t.path=dir;t.sel=new Set();t.search='';cancelSearch(t);t._restoreScroll=true;
+  if(pane===focusedPane())syncPreviewSelection();
   loadFolderSort(t);
   renderTabs();renderPaneHdrs();
   if(paneIdx===focusedPaneIdx){renderABar();renderSB();renderTB();updTitle();}
@@ -459,6 +465,7 @@ async function navPane(paneIdx,dir,addH=true,saveScroll=true){
 async function loadPane(paneIdx){
   const pane=panes[paneIdx];const t=tabOfPane(pane);if(!t)return;
   t._restoreScroll=true;
+  if(pane===focusedPane())syncPreviewSelection();
   renderTabs();renderPaneHdrs();
   if(paneIdx===focusedPaneIdx){renderABar();renderSB();renderTB();updTitle();}
   await loadDirInto(pane);
@@ -749,7 +756,10 @@ function selAbove(){const t=ct(),names=t.filtered.map(e=>e.name),cur=[...t.sel][
 function selBelow(){const t=ct(),names=t.filtered.map(e=>e.name),cur=[...t.sel].pop();if(!cur)return;const idx=names.indexOf(cur);for(let i=idx;i<names.length;i++)t.sel.add(names[i]);syncSelectionCSS()}
 
 function updTitle(){document.getElementById('ttl').textContent=(ct().path.split('/').filter(Boolean).pop()||'/')+ ' — Explorador de archivos'}
-function updStat(){const t=ct();
+function syncPreviewSelection(){const t=ct();QuickPreview.syncSelection((t?.filtered||[]).filter(entry=>t.sel.has(entry.name)),t?.path||'');}
+function togglePreviewPane(){syncPreviewSelection();QuickPreview.toggle();}
+function previewItem(path){const t=ct(),entry=t?.filtered.find(item=>item.path===path);if(entry){t.sel=new Set([entry.name]);t.cursor=t.anchor=t.filtered.indexOf(entry);syncSelectionCSS();}QuickPreview.open(entry||path);}
+function updStat(){const t=ct();syncPreviewSelection();
   // Search status: "Searching … N found" while running, "N results" when done, capped note if hit.
   if((t.search||'').trim()){
     let s;
@@ -865,7 +875,14 @@ async function applyTransferResult(result){
   for(const tab of tabs)await addEntries([result.target],tab);
 }
 Transfers.configure({onResult:applyTransferResult});
-async function setTheme(theme){if(!['light','dark','dvg'].includes(theme))return;settings.theme=theme;applyTheme();renderTB();const r=await api.saveCfg('settings',settings);if(r?.ok===0)showAppError('No se pudo guardar el tema: '+r.error)}
+QuickPreview.configure({onVisibilityChange(open){
+  const button=document.getElementById('preview-toggle');
+  button?.setAttribute('aria-expanded',String(open));
+  if(settings.previewPane===open)return;
+  settings.previewPane=open;
+  saveSettings().then(result=>{if(result?.ok===0)showAppError('No se pudo guardar la vista previa: '+result.error);}).catch(showAppError);
+}});
+async function setTheme(theme){if(!['light','dark','dvg'].includes(theme))return;settings.theme=theme;applyTheme();renderTB();const r=await saveSettings();if(r?.ok===0)showAppError('No se pudo guardar el tema: '+r.error)}
 
 async function addFav(){const p=ct().path;if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);memory.favourites=bm.favourites;await api.memorySave(memory);renderSB()}}
 async function rmFav(i){bm.favourites.splice(i,1);await api.saveCfg('bookmarks',bm);memory.favourites=bm.favourites;await api.memorySave(memory);renderSB()}
@@ -1150,7 +1167,7 @@ api.onNativeDrag(event=>{
 function showCtx(ev,path,isDir,isImage,isVideo){ev.preventDefault();ev.stopPropagation();const m=document.getElementById('ctx');let h='';
 h+=`<button class="ci" onclick="openItem('${esc(path)}',${isDir},${isImage});hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
 if(isDir)h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${DvgIcons.action('add')} Abrir en nueva pestaña</button>`;
-if(!isDir)h+=`<button class="ci" onclick="QuickPreview.open('${esc(path)}');hideCtx()">${DvgIcons.action('image')} Vista rápida <span style="margin-left:auto">Espacio</span></button>`;
+h+=`<button class="ci" onclick="previewItem('${esc(path)}');hideCtx()">${DvgIcons.action('details')} Vista previa y detalles <span style="margin-left:auto">Espacio</span></button>`;
 if(isImage)h+=`<button class="ci" onclick="openItem('${esc(path)}',false,true);hideCtx()">${DvgIcons.action('image')} Ver en Fotos</button>`;
 h+=`<button class="ci" onclick="api.openTerminal('${esc(isDir?path:ct().path)}');hideCtx()">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
 h+='<div class="csp"></div>';
@@ -1190,14 +1207,17 @@ if(window.api&&window.api.onFullScreen) window.api.onFullScreen(on=>{ fxIsFS=on;
 document.addEventListener('keydown',e=>{
   if(e.key==='F11'){ e.preventDefault(); if(window.api&&api.winToggleFullScreen)api.winToggleFullScreen(); return; }
   if(e.key==='Escape'&&fxIsFS){ if(window.api&&api.winSetFullScreen)api.winSetFullScreen(false); return; }
-  if(document.querySelector('.modal-bg')||window.QuickPreview?.isOpen()||e.target.closest?.('.transfer-panel'))return;
+  if(document.querySelector('.modal-bg')||e.target.closest?.('.transfer-panel'))return;
   const inEditable=/^(input|textarea|select)$/i.test(e.target.tagName)||e.target.isContentEditable;
   // Address-bar / search shortcuts work regardless of focus
   if(e.ctrlKey&&(e.key==='l'||e.key==='L')){e.preventDefault();editAddress();return;}
   if(e.altKey&&(e.key==='d'||e.key==='D')){e.preventDefault();editAddress();return;}
   if(e.ctrlKey&&(e.key==='f'||e.key==='F')){e.preventDefault();const s=document.getElementById('searchBox');if(s){s.focus();s.select();}return;}
+  if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key.toLowerCase()==='p'){e.preventDefault();togglePreviewPane();return;}
+  if(e.target.closest?.('#quick-preview'))return; // preserve text selection and native keys inside the side panel
   if(inEditable||e.target.closest?.('button'))return; // preserve native control keys
-  if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();const t=ct(),entry=t?.filtered.find(item=>t.sel.has(item.name));if(entry&&!entry.isDirectory)QuickPreview.open(entry);return;}
+  if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();togglePreviewPane();return;}
+  if(e.key==='Escape'&&QuickPreview.isOpen()){e.preventDefault();QuickPreview.close();return;}
   if(e.key==='Backspace'||(e.altKey&&e.key==='ArrowLeft')){e.preventDefault();goBack();return;}
   if(e.altKey&&e.key==='ArrowRight'){e.preventDefault();goFwd();return;}
   if(e.altKey&&e.key==='ArrowUp'){e.preventDefault();goUp();return;}

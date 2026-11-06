@@ -23,20 +23,18 @@
       if (layout.panel.y+layout.panel.height>innerHeight) throw new Error('El panel de transferencias quedó fuera de la ventana.');
     } else if (cfg.scene === 'quickpreview') {
       await nav(root + '/Proyectos');
-      await QuickPreview.open({path:root + '/Proyectos/Vista previa de proyecto.pdf',name:'Vista previa de proyecto.pdf'});
+      const entry=ct().filtered.find(entry=>entry.name==='Vista previa de proyecto.pdf');
+      sel({},entry.name);await QuickPreview.open(entry);
+      for(let i=0;i<150&&(!document.getElementById('quick-preview-image')||document.getElementById('quick-preview-next').disabled);i++)await sleep(50);
       const canvas=document.getElementById('quick-preview-image');
       if (!canvas || !canvas.width || !document.getElementById('quick-preview-page').textContent.includes('Página 1 de 2')) throw new Error('La vista previa PDF no mostró la primera página.');
-      const closeButton=document.getElementById('quick-preview-close'),openButton=document.getElementById('quick-preview-open');
-      openButton.focus();document.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
-      if(document.activeElement!==closeButton)throw new Error('Tab salió de la vista previa.');
-      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));
-      if(document.activeElement!==openButton)throw new Error('Mayús+Tab salió de la vista previa.');
-      closeButton.focus();
-      layout.dialog=rect(document.getElementById('quick-preview'));
+      layout.panel=rect(document.getElementById('quick-preview'));
+      layout.panes=rect(document.getElementById('panes'));
       layout.image=rect(canvas);
+      layout.details=rect(document.getElementById('quick-preview-details'));
       layout.page=document.getElementById('quick-preview-page').textContent;
-      layout.focusTrap=true;
-      if(layout.dialog.y+layout.dialog.height>innerHeight)throw new Error('La vista previa quedó fuera de la ventana.');
+      layout.nonmodal=document.getElementById('quick-preview').tagName==='ASIDE'&&!document.getElementById('quick-preview').hasAttribute('aria-modal');
+      if(!layout.nonmodal||layout.panes.x+layout.panes.width>layout.panel.x+1||layout.panel.x+layout.panel.width>innerWidth||layout.panel.y+layout.panel.height>innerHeight)throw new Error('El panel de vista previa no deja espacio para navegar.');
     } else if (cfg.scene === 'networksshfs') {
       showNetDlg({type:'sshfs',name:'Servidor de prueba',host:'127.0.0.1',port:cfg.networkPort||2226,user:'fluentfixture'});
       document.getElementById('nPass').value='FluentFixtureOnly-2026';

@@ -77,9 +77,61 @@ context.uiConfirm=async()=>true;context.uiPrompt=async()=>null;context.uiAlert=a
 let rendererCloseSave;
 api.beforeClose=callback=>{rendererCloseSave=callback;};
 context.Transfers={configure(){},beforeClose:async()=>true};
+let previewOpen=false,previewOptions,previewSelection=[],previewFolder='';
+context.QuickPreview={
+  configure(options){previewOptions=options;},
+  syncSelection(entries,folder){previewSelection=Array.from(entries);previewFolder=folder;},
+  isOpen:()=>previewOpen,
+  toggle(){previewOpen=!previewOpen;previewOptions.onVisibilityChange(previewOpen);},
+  close(){previewOpen=false;previewOptions.onVisibilityChange(false);},
+  open(entry){previewSelection=[entry];previewOpen=true;previewOptions.onVisibilityChange(true);}
+};
 vm.runInContext(read('frontend/network-management.js'),context);
 api.netStatus=async()=>({ok:1,mounts:[]});
 vm.runInContext(scriptOf('explorer.html').replace('init().catch(showAppError);',''),context);
+// The preview follows Explorer selection, without intercepting its navigation.
+context.previewPaneElement=element();
+vm.runInContext(`
+  tabs=[{id:1,path:'/preview',entries:[{name:'first.txt',path:'/preview/first.txt'},{name:'second.txt',path:'/preview/second.txt'}],sel:new Set(),vm:'list',search:''}];
+  tabs[0].filtered=tabs[0].entries;
+  panes=[{tabId:1,el:previewPaneElement,wrap:previewPaneElement}];focusedPaneIdx=0;
+`,context);
+context.sel({},'first.txt');
+assert.equal(previewSelection[0].name,'first.txt','Click selection must update the side panel');
+assert.equal(previewFolder,'/preview');
+context.togglePreviewPane();
+assert(previewOpen);
+const explorerKey=documentListeners.get('keydown').at(-1);
+const key=(value,extra={})=>({key:value,target:{tagName:'DIV',closest:()=>null},preventDefault(){this.prevented=true;},...extra});
+explorerKey(key('ArrowDown'));
+assert.equal(previewSelection[0].name,'second.txt','Open side panel must allow arrow navigation in Explorer');
+context.sel({ctrlKey:true},'first.txt');
+assert.equal(previewSelection.length,2,'Multiple selection must reach the details panel');
+explorerKey(key('ArrowUp',{target:{tagName:'PRE',closest:selector=>selector==='#quick-preview'?{}:null}}));
+assert.equal(previewSelection.length,2,'Reading preview text must not change Explorer selection');
+explorerKey(key('p',{altKey:true}));
+assert(!previewOpen,'Alt+P toggles the panel');
+context.previewItem('/preview/second.txt');
+assert.equal(previewSelection[0].path,'/preview/second.txt','Context-menu preview selects the requested file');
+assert.deepEqual(Array.from(vm.runInContext('tabs[0].sel',context)),['second.txt']);
+assert.equal(vm.runInContext('tabs[0].cursor',context),1,'Context-menu preview moves the keyboard cursor to the file');
+assert.equal(vm.runInContext('tabs[0].anchor',context),1,'Shift navigation must start at the context-menu file');
+context.QuickPreview.close();
+await new Promise(resolve=>setImmediate(resolve));
+const originalSaveCfg=api.saveCfg,previewWrites=[],finishPreviewWrites=[];
+api.saveCfg=async(name,value)=>{previewWrites.push({name,value});await new Promise(resolve=>finishPreviewWrites.push(resolve));return {ok:1};};
+context.togglePreviewPane();
+await new Promise(resolve=>setImmediate(resolve));
+context.togglePreviewPane();
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(previewWrites.length,1,'Visibility preferences must save in order when toggled quickly');
+assert.equal(previewWrites[0].value.previewPane,true,'Queued preferences must preserve their own snapshot');
+finishPreviewWrites.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(previewWrites.length,2);
+assert.equal(previewWrites[1].value.previewPane,false,'The last toggle must be the last persisted preference');
+finishPreviewWrites.shift()();
+await new Promise(resolve=>setImmediate(resolve));api.saveCfg=originalSaveCfg;
 const sessionStarts=[],sessionFinishes=[],releaseWrites=[];
 api.sessionSave=async snapshot=>{
   sessionStarts.push(snapshot);
