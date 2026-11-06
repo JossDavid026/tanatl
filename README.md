@@ -114,3 +114,9 @@ Desde otra laptop: clonar el repo, instalar dependencias y ejecutar `npm ci`. Lo
 [SSHFS 0.3.0 del 6 de noviembre de 2026](docs/VERIFICACION-0.3.0.md): autenticación con contraseña/llaves, identidad del servidor y selección de carpetas remotas.
 
 ![Fluent Explorer con el tema DVG OS y dos paneles](docs/capturas/01-dvg.png)
+
+### Assets dvguzman (0.3.1)
+
+La identidad carmín/oro usa 26 SVG locales para carpetas, tipos de archivo y dispositivos, más la marca de la aplicación. Explorer y Photos comparten controles vectoriales que heredan el color del tema. Las carpetas especiales reconocen nombres en español e inglés. Se conserva la geometría de Windows 11 y la carga de miniaturas reales.
+
+Los originales editables están en `frontend/assets/dvg/` y `frontend/assets/brand/`; `frontend/icons.js` selecciona únicamente rutas fijas para que los nombres de archivos nunca se conviertan en URLs ni HTML. `node scripts/check-assets.mjs` comprueba categorías y entradas hostiles. `python3 scripts/render-brand-icons.py` regenera el SVG del lanzador y los cuatro PNG RGBA de Tauri mediante ImageMagick.

@@ -1,0 +1,33 @@
+{
+  "name": "DVG Carmín y Oro",
+  "version": 1,
+  "viewBox": "0 0 64 64",
+  "assets": {
+    "folder": "assets/dvg/folder.svg",
+    "folder-documents": "assets/dvg/folder-documents.svg",
+    "folder-downloads": "assets/dvg/folder-downloads.svg",
+    "folder-pictures": "assets/dvg/folder-pictures.svg",
+    "folder-music": "assets/dvg/folder-music.svg",
+    "folder-videos": "assets/dvg/folder-videos.svg",
+    "folder-code": "assets/dvg/folder-code.svg",
+    "folder-home": "assets/dvg/folder-home.svg",
+    "folder-favorite": "assets/dvg/folder-favorite.svg",
+    "file": "assets/dvg/file.svg",
+    "file-document": "assets/dvg/file-document.svg",
+    "file-pdf": "assets/dvg/file-pdf.svg",
+    "file-image": "assets/dvg/file-image.svg",
+    "file-video": "assets/dvg/file-video.svg",
+    "file-audio": "assets/dvg/file-audio.svg",
+    "file-code": "assets/dvg/file-code.svg",
+    "file-archive": "assets/dvg/file-archive.svg",
+    "file-spreadsheet": "assets/dvg/file-spreadsheet.svg",
+    "file-presentation": "assets/dvg/file-presentation.svg",
+    "file-executable": "assets/dvg/file-executable.svg",
+    "file-text": "assets/dvg/file-text.svg",
+    "drive": "assets/dvg/drive.svg",
+    "server": "assets/dvg/server.svg",
+    "network": "assets/dvg/network.svg",
+    "computer": "assets/dvg/computer.svg",
+    "trash": "assets/dvg/trash.svg"
+  }
+}

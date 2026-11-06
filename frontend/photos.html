@@ -66,10 +66,11 @@ body.fs .titlebar, body.fs .bar, body.fs .statusbar{display:none}
 .statusbar{height:26px;background:#1a1a1a;border-top:1px solid #333;display:flex;align-items:center;padding:0 16px;gap:16px;font-size:12px;color:#999;flex-shrink:0}
 </style>
 <link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="icons.css">
 </head>
 <body class="photos-shell">
 <div id="app">
-  <div class="titlebar"><div class="tl"><span>🖼️</span><span id="ttl">WinPhotos</span></div><div class="wb"><button onclick="api.winMin()">─</button><button onclick="api.winMax()">□</button><button class="cl" onclick="api.winClose()">✕</button></div></div>
+  <div class="titlebar"><div class="tl"><img class="app-mark" src="assets/brand/app-mark.svg" alt="" aria-hidden="true"><span id="ttl">WinPhotos</span></div><div class="wb"><button aria-label="Minimize" title="Minimize" onclick="api.winMin()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button><button aria-label="Maximize" title="Maximize" onclick="api.winMax()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button><button class="cl" aria-label="Close" title="Close" onclick="api.winClose()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></div>
   <div class="bar" id="bar"></div>
   <div class="gallery" id="gallery"></div>
   <div class="viewer" id="viewer"></div>
@@ -78,6 +79,7 @@ body.fs .titlebar, body.fs .bar, body.fs .statusbar{display:none}
 </div>
 <script src="bridge.js"></script>
 <script src="dialogs.js"></script>
+<script src="icons.js"></script>
 <script>
 let mode='gallery', images=[], vi=0, zoom=1, infoOn=false, curFolder='';
 let vcanvas=null, vctx=null, gifImg=null, liveBM=null, preloaded=createUrlCache(3,24*1024*1024), thumbUrls=createUrlCache();
@@ -136,25 +138,25 @@ async function init(){
   }
 
   if(images.length) renderGallery();
-  else document.getElementById('gallery').innerHTML='<div class="gload">📂 No images here. Click "Scan Subfolders" to search deeper.</div>';
+  else document.getElementById('gallery').innerHTML=`<div class="gload">${DvgIcons.asset('folder-pictures')}No images here. Click "Scan Subfolders" to search deeper.</div>`;
   updStat(); updTitle();
 }
 
 function renderBar(){
   document.getElementById('bar').innerHTML=`
-    <button class="btn ${mode==='gallery'?'a':''}" onclick="toGallery()">🖼️ Gallery</button>
-    <button class="btn ${mode==='viewer'?'a':''}" onclick="if(images.length)showViewer(vi)">👁️ Viewer</button>
+    <button class="btn ${mode==='gallery'?'a':''}" onclick="toGallery()">${DvgIcons.action('image')} Gallery</button>
+    <button class="btn ${mode==='viewer'?'a':''}" onclick="if(images.length)showViewer(vi)">${DvgIcons.action('eye')} Viewer</button>
     <div class="sp"></div>
-    <button class="fbtn" onclick="deepScan()">🔍 Scan Subfolders</button>
-    <button class="fbtn" onclick="changeFolder()">📁 ${escAttr(curFolder.split('/').pop()||'/')}</button>
-    <button class="fbtn" onclick="doRefresh()">🔄</button><label class="theme-label" for="themeSelect">Tema</label><select id="themeSelect" aria-label="Tema de la aplicación" onchange="setTheme(this.value)"><option value="light"${settings.theme==='light'?' selected':''}>Claro</option><option value="dark"${settings.theme==='dark'?' selected':''}>Oscuro</option><option value="dvg"${settings.theme==='dvg'?' selected':''}>DVG OS</option></select>`;
+    <button class="fbtn" onclick="deepScan()">${DvgIcons.action('search')} Scan Subfolders</button>
+    <button class="fbtn" onclick="changeFolder()">${DvgIcons.action('folder')} ${escAttr(curFolder.split('/').pop()||'/')}</button>
+    <button class="fbtn" title="Refresh" aria-label="Refresh" onclick="doRefresh()">${DvgIcons.action('refresh')}</button><label class="theme-label" for="themeSelect">Tema</label><select id="themeSelect" aria-label="Tema de la aplicación" onchange="setTheme(this.value)"><option value="light"${settings.theme==='light'?' selected':''}>Claro</option><option value="dark"${settings.theme==='dark'?' selected':''}>Oscuro</option><option value="dvg"${settings.theme==='dvg'?' selected':''}>DVG OS</option></select>`;
 }
 
 // ═══ GALLERY ═══
 function renderGallery(){
   const el=document.getElementById('gallery');
   if(galIO)galIO.disconnect();
-  if(!images.length){ el.innerHTML='<div class="gload">📂 No images</div>'; return; }
+  if(!images.length){ el.innerHTML=`<div class="gload">${DvgIcons.asset('folder-pictures')}No images</div>`; return; }
   galCycle++;
   const groups={};
   for(const img of images){ const d=img.modifiedDate; if(!groups[d])groups[d]=[]; groups[d].push(img); }
@@ -201,7 +203,7 @@ function loadGalThumbs(){
 }
 
 async function deepScan(){
-  document.getElementById('gallery').innerHTML='<div class="gload">🔍 Scanning subfolders...</div>';
+  document.getElementById('gallery').innerHTML=`<div class="gload">${DvgIcons.action('search')} Scanning subfolders...</div>`;
   images = await api.scanImages(curFolder, 4);
   images.sort((a,b) => b.modified.localeCompare(a.modified));
   renderGallery(); updStat();
@@ -259,23 +261,23 @@ function buildDOM(){
   const v=document.getElementById('viewer');
   v.innerHTML=`
     <div class="vtop">
-      <div class="vinfo"><span>🖼️</span><span class="fn" id="vfn"></span><span class="fc" id="vfc"></span></div>
+      <div class="vinfo"><span>${DvgIcons.action('image')}</span><span class="fn" id="vfn"></span><span class="fc" id="vfc"></span></div>
       <div style="display:flex;gap:4px;align-items:center">
-        <button class="vb" title="Zoom out (−)" onclick="zOut()">−</button>
+        <button class="vb" title="Zoom out (−)" onclick="zOut()">${DvgIcons.action('minimize')}</button>
         <span class="zl" id="zl">100%</span>
-        <button class="vb" title="Zoom in (+)" onclick="zIn()">+</button>
+        <button class="vb" title="Zoom in (+)" onclick="zIn()">${DvgIcons.action('add')}</button>
         <div class="vsep"></div>
-        <button class="vb" id="infoBtn" onclick="infoOn=!infoOn;updUI()">ℹ️</button>
-        <button class="vb" id="filmBtn" title="Toggle filmstrip (F)" onclick="toggleFilm()">▦</button>
-        <button class="vb" id="fitBtn" title="Fit / Fill (use the whole screen)" onclick="toggleFitFill()">⊡</button>
-        <button class="vb" id="immBtn" title="Fullscreen (F11 / double-click image)" onclick="toggleFullScreen()">⛶</button>
-        <button class="vb" title="Back to gallery (Esc)" onclick="toGallery()">✕</button>
+        <button class="vb" id="infoBtn" title="File information" aria-label="File information" onclick="infoOn=!infoOn;updUI()">${DvgIcons.action('info')}</button>
+        <button class="vb" id="filmBtn" title="Toggle filmstrip (F)" onclick="toggleFilm()">${DvgIcons.action('film')}</button>
+        <button class="vb" id="fitBtn" title="Fit / Fill (use the whole screen)" onclick="toggleFitFill()">${DvgIcons.action('fit')}</button>
+        <button class="vb" id="immBtn" title="Fullscreen (F11 / double-click image)" onclick="toggleFullScreen()">${DvgIcons.action('fullscreen')}</button>
+        <button class="vb" title="Back to gallery (Esc)" onclick="toGallery()">${DvgIcons.action('close')}</button>
       </div>
     </div>
     <div class="vmain" id="vmain" ondblclick="toggleFullScreen()">
       <div class="vbg" id="vbg"></div>
-      ${images.length>1?'<button class="arr l" title="Previous (←)" onclick="event.stopPropagation();goPrev()">‹</button>':''}
-      ${images.length>1?'<button class="arr r" id="arrR" title="Next (→)" onclick="event.stopPropagation();goNext()">›</button>':''}
+      ${images.length>1?`<button class="arr l" title="Previous (←)" onclick="event.stopPropagation();goPrev()">${DvgIcons.action('chevronLeft')}</button>`:''}
+      ${images.length>1?`<button class="arr r" id="arrR" title="Next (→)" onclick="event.stopPropagation();goNext()">${DvgIcons.action('chevronRight')}</button>`:''}
       <canvas id="vcanvas" draggable="true"></canvas>
       <img id="gifImg" class="hid" draggable="true">
       <div id="viewerError" class="viewer-error" role="alert" hidden></div>
@@ -480,7 +482,7 @@ function applyFitFill(){
   panX=0; panY=0; // re-centre when switching fit/fill — the base scale just changed
   drawBM(); // raster path redraws with the new scale
   const b=document.getElementById('fitBtn');
-  if(b){ b.textContent=fillMode?'⊟':'⊡'; b.classList.toggle('act',fillMode); b.title=fillMode?'Fill (cropped to screen) — click for Fit':'Fit (whole image) — click for Fill'; }
+  if(b){ b.innerHTML=DvgIcons.action(fillMode?'fill':'fit'); b.classList.toggle('act',fillMode); b.title=fillMode?'Fill (cropped to screen) — click for Fit':'Fit (whole image) — click for Fill'; }
 }
 function toggleFitFill(){ fillMode=!fillMode; applyFitFill(); }
 function setFitFill(f){ fillMode=f; applyFitFill(); }

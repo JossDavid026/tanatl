@@ -1,0 +1,24 @@
+/* Decorative local SVGs are independent of the image/video thumbnail pipeline. */
+.dvg-icon{display:inline-block;width:20px;height:20px;object-fit:contain!important;flex-shrink:0;vertical-align:middle;pointer-events:none}
+.dvg-action{display:inline-block;width:17px;height:17px;flex-shrink:0;vertical-align:middle;pointer-events:none}
+.app-mark{width:20px;height:20px;object-fit:contain;pointer-events:none}
+.fi{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.gi .th .fi{width:86%;height:86%;max-width:112px;max-height:112px}
+.gi .th .fi .dvg-icon,.ti .th .fi .dvg-icon{width:100%;height:100%;object-fit:contain}
+.li .ln .fi .dvg-icon{width:20px;height:20px;object-fit:contain}
+.ti .th .fi{width:40px;height:40px}
+.si .ico{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.si .ico .dvg-icon{width:21px;height:21px}
+.tab>.dvg-icon{width:18px;height:18px}
+.empty .big .dvg-icon{width:72px;height:72px}
+.empty .big .dvg-action{width:48px;height:48px}
+.gload .dvg-icon{width:48px;height:48px;display:block;margin:0 auto 16px}
+.gload .dvg-action{width:28px;height:28px;margin-right:8px}
+.modal h3 .dvg-action{width:22px;height:22px;margin-right:6px}
+.ci>.dvg-action{width:16px;height:16px}
+.bar .btn{display:flex;align-items:center;gap:6px}
+.vinfo>.dvg-action{width:19px;height:19px}
+.vb .dvg-action{width:19px;height:19px}
+.arr .dvg-action{width:24px;height:24px}
+.wb .dvg-action{width:13px;height:13px;stroke-width:1.3}
+.tc .dvg-action,.rm .dvg-action{width:11px;height:11px}

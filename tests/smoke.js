@@ -36,6 +36,18 @@
     check('Toolbar click works under shipped CSP', ct().vm==='list');
     document.querySelector('.vt button:first-child').click(); await sleep(100);
     check('Names cannot inject HTML', !window.__injected && !document.querySelector('img[data-evil]'));
+    const checkDvgImages=async()=>{
+      const icons=[...document.querySelectorAll('img.dvg-icon, img.app-mark')];
+      await Promise.all(icons.map(icon=>icon.decode()));
+      return icons.length>5 && icons.every(icon=>icon.naturalWidth>0 && !icon.hasAttribute('data-fpath'));
+    };
+    check('DVG local SVG icons decode under shipped CSP',await checkDvgImages());
+    for(const mode of ['list','tiles','grid']){
+      setVM(mode);await sleep(50);
+      check('DVG icons keep their proportions in '+mode,await checkDvgImages() && [...document.querySelectorAll('.fi .dvg-icon')].every(icon=>getComputedStyle(icon).objectFit==='contain' && icon.getBoundingClientRect().width>0));
+    }
+    check('SVG toolbar actions inherit the current theme',getComputedStyle(document.querySelector('.tb .dvg-action')).stroke!=='none');
+
     const dialogWork = newFolder();
     await sleep(100);
     document.querySelector('#ui-dialog-input').value='Desde la interfaz';
@@ -45,6 +57,7 @@
     for (const theme of ['light','dark','dvg']) {
       await setTheme(theme);
       check('Theme '+theme+' applies and persists', settings.theme===theme && (await api.loadCfg('settings',{})).theme===theme);
+      check('DVG icons render in theme '+theme, await checkDvgImages());
     }
     check('Create directory', (await api.mkdir(root + '/created')).ok === 1);
     const copy = await api.smartCopy(root + '/hello.txt', root + '/created');

@@ -1,3 +1,4 @@
+import './check-assets.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -31,6 +32,7 @@ const context = vm.createContext({ console:{...console,warn(){}}, document, Uint
 });
 context.window=context;
 vm.runInContext(read('frontend/bridge.js'), context);
+vm.runInContext(read('frontend/icons.js'), context);
 const api=context.api;
 const cache=context.createUrlCache(2,6);
 cache.a='aaa';cache.b='bbb';cache.c='cc';
@@ -173,7 +175,8 @@ assert.equal(enumerationLoc.pass,undefined,'Enumeration request objects release 
 assert.equal(enumerationLoc.share,undefined,'Enumerating folders must not require a share name');
 assert.equal(mountRequests.length,0,'Listing folders must not mount any folder automatically');
 assert.match(document.getElementById('netShares').innerHTML,/data-net-share="1"/,'Each listed folder must be selectable');
-assert(!document.getElementById('netShares').innerHTML.includes('<img'),'Folder names cannot inject markup');
+assert(!document.getElementById('netShares').innerHTML.includes('<img data-evil'),'Folder names cannot inject markup');
+assert(document.getElementById('netShares').innerHTML.includes('&lt;img data-evil'),'Hostile folder markup must remain escaped text');
 await context.useShare(1);
 assert.equal(mountRequests[0].pass,'fixture-only-password');
 assert.equal(mountRequests[0].share,'shared','Mount only the selected folder');
@@ -346,7 +349,8 @@ for(const [shareIndex,share] of sshFolders.entries()){
   const markup=document.getElementById('netShares').innerHTML;
   assert.match(markup,/Carpeta personal/,'Home must have a readable label');
   assert.match(markup,/Raíz del servidor/,'Root must have a readable label');
-  assert(!markup.includes('<img'),'SSH folder labels must escape markup');
+  assert(!markup.includes('<img data-evil'),'SSH folder labels must escape markup');
+  assert(markup.includes('&lt;img data-evil'),'Hostile SSH folder markup must remain escaped text');
   await context.useShare(shareIndex);
   assert.equal(mountRequests.at(-1).share,share,'Friendly labels must preserve the actual remote path');
   assert.equal(mountRequests.at(-1).pass,'','Mounting with SSH keys must not require a password');

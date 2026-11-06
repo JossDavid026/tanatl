@@ -1,0 +1,20 @@
+{
+  "version": "0.3.1",
+  "host": "SistemasGR",
+  "normalRelease": true,
+  "sha256": "518b10704b25152279749d90331bb9dfb3124dc7a4ffce62914683862ecdb207",
+  "bytes": 12239920,
+  "coreTests": 75,
+  "nativeChecks": 44,
+  "assetSVGs": 26,
+  "checks": [
+    "npm test",
+    "cargo check --manifest-path src-tauri/Cargo.toml",
+    "npm run build:debug",
+    "npm run test:smoke",
+    "npm run build",
+    "XML/raster inspection of 26 SVGs",
+    "native DVG fixture screenshot"
+  ],
+  "scope": "Assets; no repeat of isolated SSHFS/SMB integration or performance comparison"
+}
