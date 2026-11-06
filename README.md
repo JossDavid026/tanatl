@@ -4,7 +4,9 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
-## Versión 0.2.3
+## Versión 0.3.0
+
+**SSHFS (SSH/SFTP)** se suma al selector de protocolo. Introduce servidor, puerto y usuario; usa una contraseña o deja el campo vacío para tus llaves SSH. **Ver carpetas** muestra la carpeta personal, la raíz y las subcarpetas del usuario. Seleccionar una la monta y abre. La primera conexión solicita confirmar la huella del servidor; una llave cambiada bloquea la conexión. [Detalle y resultados](docs/VERIFICACION-0.3.0.md).
 
 La conexión de red conserva el formulario de servidor y credenciales. **Ver carpetas** lista los recursos disponibles; elegir uno lo monta y abre directamente. Ya no se escribe Share Name. El diálogo está en español y las listas se descartan al cambiar de servidor o credenciales. [Detalle y resultados](docs/VERIFICACION-0.2.3.md).
 
@@ -18,6 +20,7 @@ Corrige el error `plugin:window|destroy not allowed by ACL` al cerrar Explorer o
 - Miniaturas y fotos JPEG, PNG, WebP, BMP, ICO, TIFF y SVG seguro; GIF animados con límites explícitos.
 - AVIF/HEIC/HEIF mediante ImageMagick 7 con libheif; miniaturas de vídeo mediante FFmpeg.
 - Conexión SMB desde la app, listado de recursos, prueba de conexión y descubrimiento de servidores anunciados por mDNS. Las contraseñas no se guardan.
+- SSHFS real con contraseña, llaves predeterminadas o agente SSH; puerto configurable y confianza explícita por servidor.
 - Arrastre de uno o varios archivos hacia otras aplicaciones, como copia, además del movimiento/copia entre paneles.
 - Integración con aplicaciones/terminal del escritorio y carpetas de red ya montadas.
 
@@ -48,6 +51,8 @@ npm start
 `wl-clipboard` permite interoperar con el portapapeles de archivos en Wayland. Sin él, copiar/pegar dentro de la app sigue disponible. `xdg-utils`, `gio` y un terminal instalado atienden la apertura externa.
 
 Dependencias opcionales en Arch/CachyOS: `gvfs`, `gvfs-smb` y `smbclient` para SMB; `avahi` para descubrimiento mDNS; `ffmpeg` para vídeo; `imagemagick` con libheif para AVIF/HEIF. En Debian: `gvfs-backends`, `gvfs-fuse`, `smbclient` y `avahi-utils`; para HEIF se requiere un ejecutable **`magick` de ImageMagick 7**. Sin alguna herramienta, la operación correspondiente informa el requisito. El descubrimiento sólo encuentra servidores que se anuncian; siempre se puede escribir un nombre o IP.
+
+SSHFS requiere `sshfs`, OpenSSH y `fusermount3` (Arch: `openssh`/`fuse3`; Debian: `openssh-client`/`fuse3`), y que el servidor permita SFTP. Usa conexión directa al host/IP; no interpreta alias, `ProxyJump` ni opciones de `~/.ssh/config`. Las llaves con frase de acceso deben estar cargadas en el agente SSH. Las huellas se guardan en un archivo privado de Fluent, independiente de `~/.ssh/known_hosts`. Los montajes permanecen disponibles al cerrar Explorer y se reutilizan al abrirlo; no se guardan contraseñas.
 
 ```sh
 npm test
@@ -105,5 +110,7 @@ Desde otra laptop: clonar el repo, instalar dependencias y ejecutar `npm ci`. Lo
 [Corrección 0.2.2 del 6 de noviembre de 2026](docs/VERIFICACION-0.2.2.md): descubrimiento real de SMB, selección de servidores y errores independientes del idioma.
 
 [Conexión 0.2.3 del 6 de noviembre de 2026](docs/VERIFICACION-0.2.3.md): selección de carpetas compartidas desde el mismo formulario, captura y prueba de montaje real.
+
+[SSHFS 0.3.0 del 6 de noviembre de 2026](docs/VERIFICACION-0.3.0.md): autenticación con contraseña/llaves, identidad del servidor y selección de carpetas remotas.
 
 ![Fluent Explorer con el tema DVG OS y dos paneles](docs/capturas/01-dvg.png)

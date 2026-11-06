@@ -8,8 +8,32 @@ import struct
 import subprocess
 import tempfile
 import zlib
+from contextlib import contextmanager
 
 REPO = Path(__file__).resolve().parents[1]
+
+@contextmanager
+def smoke_directory():
+    # SSHFS mounts intentionally survive Explorer. Detach our synthetic mounts
+    # before removing the temporary tree, never walk into a remote filesystem.
+    folder = tempfile.mkdtemp(prefix='fluent-smoke-')
+    try:
+        yield folder
+    finally:
+        def mounted_paths():
+            found = []
+            for line in Path('/proc/self/mountinfo').read_text().splitlines():
+                left, right = line.split(' - ', 1)
+                path = left.split()[4].replace('\\040', ' ').replace('\\011', '\t').replace('\\012', '\n').replace('\\134', '\\')
+                if path.startswith(folder + '/'):
+                    found.append((path, right.split()))
+            return found
+        for path, fields in mounted_paths():
+            if fields[0] == 'fuse.sshfs' and fields[1].startswith('fluent-sshfs-'):
+                subprocess.run(['fusermount3', '-u', '-z', '--', path], timeout=5, check=False)
+        if mounted_paths():
+            raise RuntimeError('Fixture mounts could not be detached; temporary tree retained at ' + folder)
+        shutil.rmtree(folder)
 
 def png(width=48, height=32):
     def chunk(kind, data):
@@ -23,7 +47,7 @@ def main():
         raise SystemExit('Run npm run build:debug first')
     artifacts = REPO / '.artifacts'
     artifacts.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='fluent-smoke-') as folder:
+    with smoke_directory() as folder:
         root = Path(folder)
         files = root / 'files'
         files.mkdir()
@@ -45,6 +69,9 @@ def main():
             network_fixture['port'] = int(os.environ['FLUENT_SMB_FIXTURE_PORT'])
         if os.environ.get('FLUENT_DISCOVERY_EXPECT_HOST'):
             network_fixture['discoveryHost'] = os.environ['FLUENT_DISCOVERY_EXPECT_HOST']
+        if os.environ.get('FLUENT_SSH_FIXTURE_PORT'):
+            network_fixture['sshPort'] = int(os.environ['FLUENT_SSH_FIXTURE_PORT'])
+            network_fixture['sshFingerprint'] = os.environ['FLUENT_SSH_FIXTURE_FINGERPRINT']
         if network_fixture:
             (root / 'config').mkdir(exist_ok=True)
             (root / 'config/smoke-network.json').write_text(json.dumps(network_fixture))
@@ -69,6 +96,14 @@ def main():
                     'Explorer close button exits the native app normally',
                     'Closing flushes the final session after an older snapshot',
                 ])
+        if data.get('ok') and network_fixture.get('sshPort'):
+            locations = json.loads((root / 'config/networks.json').read_text())['locations']
+            mounted = next(location for location in locations if location.get('type') == 'sshfs')
+            probe = subprocess.run(['cat', '--', str(Path(mounted['mountPath']) / 'nested.txt')], capture_output=True, timeout=5)
+            if probe.returncode or probe.stdout != b'Synthetic SFTP folder.\n':
+                data.update(ok=False, error='SSHFS mount stopped working after Explorer closed')
+            else:
+                data['results'].append('SSHFS remains readable after Explorer closes normally')
         (artifacts / 'smoke.json').write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
         print(json.dumps(data, indent=2, ensure_ascii=False))
         raise SystemExit(0 if data.get('ok') and process.returncode == 0 else 1)

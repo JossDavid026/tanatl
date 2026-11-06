@@ -93,10 +93,12 @@ select{font-family:inherit;color:var(--tx);background:var(--ib);border:1px solid
 .modal{background:var(--sf);border-radius:12px;padding:24px;width:440px;box-shadow:0 16px 48px rgba(0,0,0,.25);color:var(--tx)}
 .modal h3{margin-bottom:16px;font-size:16px}
 .modal label{display:block;font-size:12px;color:var(--t2);margin:8px 0 4px}
-.modal input[type=text],.modal input[type=password],.modal select{width:100%;height:32px;border:1px solid var(--ibd);border-radius:4px;padding:0 8px;background:var(--ib);color:var(--tx);font-size:13px}
+.modal input[type=text],.modal input[type=password],.modal input[type=number],.modal select{width:100%;height:32px;border:1px solid var(--ibd);border-radius:4px;padding:0 8px;background:var(--ib);color:var(--tx);font-size:13px}
 .modal .mbtns{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
 .modal .mbtn{height:32px;padding:0 16px;border-radius:6px;font-size:13px;font-weight:500}.modal .mbtn.p{background:var(--ac);color:#fff}.modal .mbtn.s{background:var(--h2)}
 .network-modal{max-height:calc(100vh - 32px);overflow-y:auto;width:min(460px,calc(100vw - 32px))}
+.network-modal [hidden]{display:none}
+.net-endpoint{display:grid;grid-template-columns:minmax(0,1fr) 85px;gap:10px}
 .net-folders{display:grid;gap:4px;max-height:180px;overflow-y:auto;margin-top:10px}
 .net-folder{display:flex;align-items:center;gap:10px;width:100%;padding:10px;border:1px solid var(--bd);border-radius:6px;background:var(--sb);color:var(--tx);text-align:left;cursor:pointer}
 .net-folder:hover{background:var(--hv);border-color:var(--abd)}.net-folder:focus-visible{outline:2px solid var(--ac);outline-offset:-2px}
@@ -829,17 +831,18 @@ async function rmFav(i){bm.favourites.splice(i,1);await api.saveCfg('bookmarks',
 async function addBm(){const p=ct().path;if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}}
 async function rmBmk(i){bm.bookmarks.splice(i,1);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}
 
-let editingNetwork=-1,editingNetworkPort=null,_netServers=[],_enumShares=[],networkShareContext=null,networkShareRevision=0;
-function showNetDlg(loc=null,index=-1){editingNetwork=index;editingNetworkPort=loc?.port||null;_netServers=[];_enumShares=[];networkShareContext=null;networkShareRevision++;document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal network-modal" role="dialog" aria-modal="true" aria-labelledby="network-title"><h3 id="network-title">🌐 Conectar a una carpeta de red</h3><p style="font-size:12px;color:var(--t2)">Introduce el servidor y tus credenciales. Después elige la carpeta que quieres abrir.</p>
-<label for="nType">Tipo</label><select id="nType"><option value="smb">SMB/CIFS (Windows/Samba)</option></select>
+let editingNetwork=-1,_netServers=[],_enumShares=[],networkShareContext=null,networkShareRevision=0;
+function netDefaultPort(type){return type==='sshfs'?22:445;}
+function showNetDlg(loc=null,index=-1){editingNetwork=index;_netServers=[];_enumShares=[];networkShareContext=null;networkShareRevision++;document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal network-modal" role="dialog" aria-modal="true" aria-labelledby="network-title"><h3 id="network-title">🌐 Conectar a una carpeta de red</h3><p style="font-size:12px;color:var(--t2)">Introduce el servidor y tus credenciales. Después elige la carpeta que quieres abrir.</p>
+<label for="nType">Tipo</label><select id="nType" onchange="changeNetworkProtocol()"><option value="smb">SMB/CIFS (Windows/Samba)</option><option value="sshfs">SSHFS (SSH/SFTP)</option></select>
 <label for="nName">Nombre del acceso (opcional)</label><input type="text" id="nName" placeholder="Mi NAS">
-<label for="nHost">Servidor (nombre o dirección IP)</label><input type="text" id="nHost" placeholder="192.168.1.100" oninput="invalidateNetworkShares()">
-<label for="nDomain">Dominio / Grupo de trabajo</label><input type="text" id="nDomain" placeholder="WORKGROUP" value="WORKGROUP" oninput="invalidateNetworkShares()">
-<label for="nUser">Usuario (vacío para entrar como invitado)</label><input type="text" id="nUser" oninput="invalidateNetworkShares()">
+<div class="net-endpoint"><div><label for="nHost">Servidor (nombre o dirección IP)</label><input type="text" id="nHost" placeholder="192.168.1.100" oninput="invalidateNetworkShares()"></div><div><label for="nPort">Puerto</label><input type="number" id="nPort" value="445" min="1" max="65535" step="1" oninput="invalidateNetworkShares()"></div></div>
+<div id="netDomain"><label for="nDomain">Dominio / Grupo de trabajo</label><input type="text" id="nDomain" placeholder="WORKGROUP" value="WORKGROUP" oninput="invalidateNetworkShares()"></div>
+<label id="netUserLabel" for="nUser">Usuario (vacío para entrar como invitado)</label><input type="text" id="nUser" oninput="invalidateNetworkShares()">
 <label for="nPass">Contraseña</label><input type="password" id="nPass" autocomplete="off" oninput="invalidateNetworkShares()" onkeydown="if(event.key==='Enter'){event.preventDefault();pickShares()}">
-<p style="font-size:11px;color:var(--t2);margin-top:4px">La contraseña se usa para esta conexión y no se guarda.</p>
+<p id="netPasswordHint" style="font-size:11px;color:var(--t2);margin-top:4px">La contraseña se usa para esta conexión y no se guarda.</p>
 <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
-  <button class="tb" onclick="scanNet()" style="background:var(--hv)" title="Buscar equipos que se anuncian en la red local">🔍 Buscar equipos</button>
+  <button id="netDiscover" class="tb" onclick="scanNet()" style="background:var(--hv)" title="Buscar equipos que se anuncian en la red local">🔍 Buscar equipos</button>
   <button class="tb" onclick="testHost()" style="background:var(--hv)">📡 Probar servidor</button>
   <button class="tb" onclick="showMounted()" style="background:var(--hv)">📂 Ya conectados</button>
 </div>
@@ -848,12 +851,45 @@ function showNetDlg(loc=null,index=-1){editingNetwork=index;editingNetworkPort=l
 <div class="mbtns"><button class="mbtn s" data-net-cancel onclick="clsMod()">Cancelar</button><button id="netBrowse" class="mbtn p" onclick="pickShares()">Ver carpetas</button></div>
 </div></div>`;
   if(loc)for(const [id,key] of [['nName','name'],['nHost','host'],['nDomain','domain'],['nUser','user']]){if(loc[key])document.getElementById(id).value=loc[key];}
+  const type=['sshfs','fuse.sshfs','sftp'].includes(loc?.type)?'sshfs':'smb';
+  document.getElementById('nType').value=type;document.getElementById('nPort').value=String(loc?.port||netDefaultPort(type));
+  updateNetworkProtocol();
   document.getElementById('nHost').focus();
 }
-function clsMod(){const password=document.getElementById('nPass');if(password)password.value='';document.getElementById('modals').innerHTML='';editingNetwork=-1;editingNetworkPort=null;_netServers=[];_enumShares=[];networkShareContext=null;networkShareRevision++;}
+function updateNetworkProtocol(){
+  const ssh=document.getElementById('nType').value==='sshfs';
+  document.getElementById('netDomain').hidden=ssh;document.getElementById('netDiscover').hidden=ssh;
+  document.getElementById('netUserLabel').textContent=ssh?'Usuario SSH':'Usuario (vacío para entrar como invitado)';
+  document.getElementById('netPasswordHint').textContent=ssh?'Sin contraseña se usarán tus llaves SSH o tu agente. La contraseña no se guarda.':'La contraseña se usa para esta conexión y no se guarda.';
+  document.getElementById('nPass').placeholder=ssh?'Opcional si usas una llave SSH':'';
+}
+function changeNetworkProtocol(){
+  document.getElementById('nPort').value=String(netDefaultPort(document.getElementById('nType').value));
+  document.getElementById('nPass').value='';_netServers=[];invalidateNetworkShares();updateNetworkProtocol();
+}
+function clsMod(){const password=document.getElementById('nPass');if(password)password.value='';document.getElementById('modals').innerHTML='';editingNetwork=-1;_netServers=[];_enumShares=[];networkShareContext=null;networkShareRevision++;}
 function netMsg(msg){const el=document.getElementById('netStatus');if(el)el.textContent=msg}
 function invalidateNetworkShares(){_enumShares=[];networkShareContext=null;networkShareRevision++;const folders=document.getElementById('netShares');if(folders)folders.innerHTML='';netMsg('');}
-function networkIdentity(loc){return JSON.stringify([loc.host,(loc.port||445),loc.user,loc.domain]);}
+function networkIdentity(loc){return JSON.stringify([loc.type||'smb',loc.host,loc.port||netDefaultPort(loc.type),loc.user,loc.domain||'']);}
+function networkFolderName(share,type){return type==='sshfs'?(share==='.'?'Carpeta personal':share==='/'?'Raíz del servidor':share):share;}
+function networkHostIdentity(host){
+  const value=String(host||'').trim().replace(/^\[|\]$/g,'').toLowerCase();
+  if(value.includes(':')){try{return new URL('http://['+value+']/').hostname.replace(/^\[|\]$/g,'');}catch{}}
+  return value;
+}
+async function runNetworkRequest(method,loc,active){
+  const revision=networkShareRevision,identity=networkIdentity(loc);
+  const current=()=>active()&&revision===networkShareRevision&&identity===networkIdentity(curNetLoc());
+  let result=await api[method](loc);
+  if(loc.type!=='sshfs'||result.code!=='hostkey'||!current())return result;
+  if(!result.trustToken||!result.fingerprint||networkHostIdentity(result.host)!==networkHostIdentity(loc.host)||Number(result.port)!==loc.port)return {ok:0,error:'No fue posible comprobar la identidad del servidor SSH.'};
+  const accepted=await uiConfirm('Servidor: '+loc.host+':'+loc.port+'\n\nHuella '+(result.keyType||'SSH')+':\n'+result.fingerprint+'\n\nComprueba esta huella con el administrador del servidor antes de confiar.',{title:'Identidad del servidor SSH',acceptLabel:'Confiar y continuar',cancelLabel:'Cancelar'});
+  if(!accepted||!current())return {ok:0,code:'cancelled',error:'No se confirmó la conexión SSH.'};
+  const trusted=await api.netTrustHost({type:'sshfs',host:loc.host,port:loc.port,trustToken:result.trustToken});
+  if(!trusted.ok)return trusted;
+  if(!current())return {ok:0,code:'cancelled',error:'La conexión cambió. Vuelve a consultar las carpetas.'};
+  return api[method](loc);
+}
 async function networkTask(task){
   const status=document.getElementById('netStatus');if(!status||status.dataset.busy)return;
   const controls=[...document.querySelectorAll('.modal input,.modal select,.modal button:not([data-net-cancel])')];
@@ -863,8 +899,9 @@ async function networkTask(task){
   finally{delete status.dataset.busy;controls.forEach(e=>e.disabled=false);if(active()&&status.dataset.focus){const field=document.getElementById(status.dataset.focus);field?.focus();if(field?.select)field.select();delete status.dataset.focus;}}
 }
 async function scanNet(){return networkTask(async active=>{
+  if(document.getElementById('nType').value!=='smb')return;
   _netServers=[];netMsg('Buscando equipos en la red...');
-  const servers=await api.netScan();if(!active())return;
+  const servers=await api.netScan();if(!active()||document.getElementById('nType').value!=='smb')return;
   if(!Array.isArray(servers))return showNetFail(servers);
   _netServers=servers;
   if(!servers.length)return netMsg('No se encontraron equipos anunciados. También puedes escribir el nombre o la dirección IP del servidor.');
@@ -875,43 +912,49 @@ async function scanNet(){return networkTask(async active=>{
   }).join('');
 });}
 function useServer(index){
+  if(document.getElementById('nType').value!=='smb')return;
   const server=_netServers[index];if(!server)return;
   const host=server.address||server.hostname,port=server.port||445;
-  if(document.getElementById('nHost').value.trim()!==host||(editingNetworkPort||445)!==port){
+  if(document.getElementById('nHost').value.trim()!==host||Number(document.getElementById('nPort').value||445)!==port){
     invalidateNetworkShares();document.getElementById('nPass').value='';
   }
-  document.getElementById('nHost').value=host;editingNetworkPort=port===445?null:port;
+  document.getElementById('nHost').value=host;document.getElementById('nPort').value=String(port);
   if(!document.getElementById('nName').value)document.getElementById('nName').value=server.hostname||host;
   netMsg('Servidor seleccionado: '+host+'. Pulsa Ver carpetas para continuar.');
 }
-async function testHost(){return networkTask(async active=>{const host=document.getElementById('nHost').value.trim();if(!host)return netMsg('Escribe un servidor primero.');netMsg('Comprobando '+host+'...');const r=await api.netProbe({type:'smb',host,port:editingNetworkPort||445});if(!active())return;if(r.ok)netMsg('✅ El servidor '+host+' responde.');else showNetFail(r);});}
+async function testHost(){return networkTask(async active=>{const {type,host,port}=curNetLoc();if(!host)return netMsg('Escribe un servidor primero.');netMsg('Comprobando '+host+'...');const r=await api.netProbe({type,host,port});if(!active())return;if(r.ok)netMsg('✅ El servidor '+host+' responde.');else showNetFail(r);});}
 async function showMounted(){return networkTask(async active=>{netMsg('Buscando conexiones activas...');const m=await api.netListMounted();if(!active())return;if(!m.length)return netMsg('No hay carpetas de red conectadas.');netMsg('Carpetas conectadas:\n'+m.map(x=>'• '+x.name).join('\n'));for(const x of m){if(!netLoc.locations.find(l=>l.mountPath===x.path))netLoc.locations.push({type:x.type||'smb',name:x.name,host:x.host||'',share:x.share||'',user:x.user||'',...(x.port?{port:x.port}:{}),mountPath:x.path});}const saved=await api.saveCfg('networks',netLoc);if(saved?.ok===0&&active())return showNetFail(saved);renderSB();});}
-function curNetLoc(){return{type:document.getElementById('nType').value,name:document.getElementById('nName').value,host:document.getElementById('nHost').value.trim(),domain:document.getElementById('nDomain').value||'WORKGROUP',user:document.getElementById('nUser').value,pass:document.getElementById('nPass').value,...(editingNetworkPort?{port:editingNetworkPort}:{})}}
+function curNetLoc(){
+  const type=document.getElementById('nType').value,rawPort=document.getElementById('nPort').value,port=rawPort?Number(rawPort):netDefaultPort(type);
+  if(!Number.isInteger(port)||port<1||port>65535)throw new Error('El puerto debe ser un número entre 1 y 65535.');
+  return{type,port,name:document.getElementById('nName').value,host:document.getElementById('nHost').value.trim(),domain:type==='sshfs'?'':document.getElementById('nDomain').value||'WORKGROUP',user:document.getElementById('nUser').value,pass:document.getElementById('nPass').value};
+}
 function showNetFail(r){netMsg('❌ '+(r.error||'No se pudo conectar.')+(r.detail?('\n\n'+r.detail):''));const id=['auth','account','pwexpired'].includes(r.code)?'nPass':r.code==='noshare'?'netBrowse':r.code==='offline'?'nHost':null;const status=document.getElementById('netStatus');if(id&&status?.dataset.busy)status.dataset.focus=id;else if(id){const field=document.getElementById(id);field?.focus();if(field?.select)field.select();}}
 async function pickShares(){return networkTask(async active=>{
   invalidateNetworkShares();
   const loc=curNetLoc(),revision=networkShareRevision,identity=networkIdentity(loc);
   if(!loc.host)return netMsg('Escribe un servidor primero.');
+  if(loc.type==='sshfs'&&!loc.user.trim())return netMsg('Escribe tu usuario SSH.');
   netMsg('Buscando carpetas en '+loc.host+'...');
-  let result;try{result=await api.netEnumShares(loc);}finally{delete loc.pass;}
+  let result;try{result=await runNetworkRequest('netEnumShares',loc,active);}finally{delete loc.pass;}
   if(!active()||revision!==networkShareRevision||identity!==networkIdentity(curNetLoc()))return;
   if(!result.ok)return showNetFail(result);
   _enumShares=result.shares||[];
   if(!_enumShares.length)return netMsg('No hay carpetas compartidas disponibles para este usuario en '+loc.host+'.');
   networkShareContext=identity;
   netMsg('Carpetas de '+loc.host+' — selecciona una para abrirla:');
-  document.getElementById('netShares').innerHTML=_enumShares.map((share,index)=>`<button class="net-folder" data-net-share="${index}" onclick="useShare(${index})" title="${escAttr('Abrir '+share)}"><span aria-hidden="true">📁</span><span class="net-folder-name">${escAttr(share)}</span><span class="net-folder-open">Abrir ›</span></button>`).join('');
+  document.getElementById('netShares').innerHTML=_enumShares.map((share,index)=>{const label=networkFolderName(share,loc.type);return `<button class="net-folder" data-net-share="${index}" onclick="useShare(${index})" title="${escAttr('Abrir '+label)}"><span aria-hidden="true">📁</span><span class="net-folder-name">${escAttr(label)}</span><span class="net-folder-open">Abrir ›</span></button>`;}).join('');
 });}
 async function useShare(shareIndex){return networkTask(async active=>{
   const loc=curNetLoc(),index=editingNetwork;
   const share=_enumShares[shareIndex];
   if(!share||networkShareContext!==networkIdentity(loc)){delete loc.pass;return netMsg('Pulsa Ver carpetas para actualizar la lista.');}
-  loc.share=share;if(!loc.name)loc.name=share;
-  netMsg('Conectando a '+share+' en '+loc.host+'...');
-  let r;try{r=await api.netMount(loc);}finally{delete loc.pass;}
+  loc.share=share;if(!loc.name)loc.name=networkFolderName(share,loc.type);
+  netMsg('Conectando a '+networkFolderName(share,loc.type)+' en '+loc.host+'...');
+  let r;try{r=await runNetworkRequest('netMount',loc,active);}finally{delete loc.pass;}
   if(!active())return;if(!r.ok)return showNetFail(r);
   document.getElementById('nPass').value='';loc.mountPath=r.mountPath;
-  const sameLocation=x=>x&&x.host===loc.host&&(x.port||445)===(loc.port||445)&&x.share===loc.share&&x.user===loc.user;
+  const sameLocation=x=>x&&networkIdentity(x)===networkIdentity(loc)&&x.share===loc.share;
   const existing=index>=0&&sameLocation(netLoc.locations[index])?index:netLoc.locations.findIndex(sameLocation);
   if(existing>=0)netLoc.locations[existing]=loc;else netLoc.locations.push(loc);
   const saved=await api.saveCfg('networks',netLoc);if(!active())return;if(saved?.ok===0)return showNetFail(saved);
@@ -923,7 +966,7 @@ async function mountNet(i){
   // If we have a saved mountPath that still exists, go directly there
   if(loc.mountPath){try{const r=await api.stat(loc.mountPath);if(r?.ok&&r.stats.isDirectory){nav(loc.mountPath);return}}catch{}}
   // Otherwise try to (re)mount — like Windows reconnecting a mapped drive on access.
-  if(loc.user){showNetDlg(loc,i);netMsg('Introduce tu contraseña y pulsa Ver carpetas para volver a conectar.');document.getElementById('nPass').focus();return;}
+  if(loc.user||loc.type==='sshfs'){showNetDlg(loc,i);netMsg(loc.type==='sshfs'?'Pulsa Ver carpetas para conectar con tus llaves SSH, o introduce una contraseña.':'Introduce tu contraseña y pulsa Ver carpetas para volver a conectar.');document.getElementById('nPass').focus();return;}
   const r=await api.netMount(loc);
   if(r.ok){loc.mountPath=r.mountPath;await api.saveCfg('networks',netLoc);nav(r.mountPath)}
   else if(r.code==='auth'||r.code==='account'){showNetDlg(loc,i);showNetFail(r)}

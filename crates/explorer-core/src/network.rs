@@ -712,7 +712,7 @@ fn kernel_mounts(contents: &str) -> Vec<Value> {
         .collect()
 }
 
-fn list_mounted() -> Vec<Value> {
+pub(crate) fn list_mounted() -> Vec<Value> {
     let mut mounts: Vec<_> = fs::read_dir(gvfs_base())
         .into_iter()
         .flatten()

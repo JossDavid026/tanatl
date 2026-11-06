@@ -1,0 +1,85 @@
+{
+  "expectClose": true,
+  "expectedSession": {
+    "panes": [
+      1
+    ],
+    "split": false,
+    "tabs": [
+      {
+        "hi": 2,
+        "hist": [
+          "/tmp/fluent-smoke-auw0ngrd/files",
+          "/tmp/fluent-smoke-auw0ngrd/config/sshfs/mounts/d19d149bbbd6b8b8031c3a3e75d16a44",
+          "/tmp/fluent-smoke-auw0ngrd/files"
+        ],
+        "path": "/tmp/fluent-smoke-auw0ngrd/files",
+        "vm": "grid"
+      },
+      {
+        "hi": 1,
+        "hist": [
+          "/tmp/fluent-smoke-auw0ngrd/files/created",
+          "/tmp/fluent-smoke-auw0ngrd/files/nested"
+        ],
+        "path": "/tmp/fluent-smoke-auw0ngrd/files/nested",
+        "vm": "grid"
+      }
+    ]
+  },
+  "ok": true,
+  "results": [
+    "Rust IPC lists real fixture files",
+    "Webview does not run Electron or Node",
+    "Directory metadata",
+    "Toolbar click works under shipped CSP",
+    "Names cannot inject HTML",
+    "Themed dialog creates a real folder",
+    "Theme light applies and persists",
+    "Theme dark applies and persists",
+    "Theme dvg applies and persists",
+    "Create directory",
+    "Copy file",
+    "Collision keeps both",
+    "Rename copied file",
+    "Refuse traversal rename",
+    "Atomic move succeeds",
+    "Move relocates rather than duplicates",
+    "Rust generates thumbnail",
+    "Photo bytes decode in WebKit",
+    "SVG rasterizes safely and decodes in WebKit",
+    "Native video thumbnail decodes in WebKit",
+    "Permanent delete requires explicit confirmation",
+    "Invalid network host is rejected",
+    "SMB dialog exposes active connection controls",
+    "Network connection does not ask for a share name",
+    "Find Servers discovers the expected real SMB advertisement",
+    "Discovery keeps the current host until a server is selected",
+    "Discovered server is selectable under shipped CSP",
+    "Selecting another server clears the previous share list and password",
+    "Native persistence never stores SMB passwords",
+    "SSHFS selection uses port 22 and hides SMB controls",
+    "First SSH connection displays the actual server fingerprint",
+    "Declining SSH trust offers no folders and keeps connection unsaved",
+    "Declined SSH key remains untrusted on retry",
+    "SSHFS lists remote home, root and real folders",
+    "SSHFS home and root labels are readable",
+    "SSHFS rejects a wrong password without listing folders",
+    "SSHFS can retry after a password error",
+    "Selecting an SSH folder mounts and opens it",
+    "SSHFS bookmark preserves protocol and port without password",
+    "SSHFS mounted list keeps its connection metadata",
+    "Configuration persists",
+    "Tabs navigate",
+    "Confirmed trash updates the real directory",
+    "Cancel permanent deletion preserves real fixture",
+    "Confirmed permanent deletion removes only selected fixture",
+    "Session saves",
+    "Recursive search streams results",
+    "Separate Photos window renders real image",
+    "Photos close button actually destroys its window",
+    "Explorer close button exits the native app normally",
+    "Closing flushes the final session after an older snapshot",
+    "SSHFS remains readable after Explorer closes normally"
+  ]
+}

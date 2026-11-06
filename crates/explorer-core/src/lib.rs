@@ -5,6 +5,7 @@ mod files;
 pub mod media;
 mod network;
 pub mod search;
+mod sshfs;
 mod storage;
 
 use serde_json::{json, Value};
@@ -45,6 +46,21 @@ impl ExplorerCore {
     /// Operational errors remain errors, so adapters can render `{ok:0,error}`.
     pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
         let args = args.as_array().ok_or("Arguments must be an array")?;
+        if method == "netListMounted" {
+            let mut mounts = sshfs::list_mounted(self);
+            for mounted in network::list_mounted() {
+                if !mounts
+                    .iter()
+                    .any(|existing| existing["path"] == mounted["path"])
+                {
+                    mounts.push(mounted);
+                }
+            }
+            return Ok(json!(mounts));
+        }
+        if let Some(result) = sshfs::call(self, method, args) {
+            return result;
+        }
         if let Some(result) = network::call(method, args) {
             return result;
         }

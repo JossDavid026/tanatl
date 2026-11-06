@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "explorer-core"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "base64",
  "chrono",

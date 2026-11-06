@@ -8,7 +8,16 @@
     const cfg = await api.loadCfg('preview', {});
     const root = await api.homedir();
     await setTheme(cfg.theme || 'dvg');
-    if (cfg.scene === 'network') {
+    if (cfg.scene === 'networksshfs') {
+      showNetDlg({type:'sshfs',name:'Servidor de prueba',host:'127.0.0.1',port:cfg.networkPort||2226,user:'fluentfixture'});
+      document.getElementById('nPass').value='FluentFixtureOnly-2026';
+      const listing=pickShares();
+      for(let i=0;i<150&&!document.getElementById('ui-dialog');i++)await sleep(100);
+      if(!cfg.fingerprint||!document.getElementById('ui-dialog-message')?.textContent.includes(cfg.fingerprint))throw new Error('Unexpected SSH fixture fingerprint');
+      document.querySelector('.ui-dialog-accept').click();
+      await listing;
+      if(!_enumShares.includes('folder with spaces'))throw new Error('The isolated SSH fixture is not available');
+    } else if (cfg.scene === 'network') {
       showNetDlg({name:'Servidor de prueba',host:'127.0.0.1',port:cfg.networkPort||1446,user:'root',domain:'WORKGROUP'});
       document.getElementById('nPass').value='FluentFixtureOnly-2026';
       await pickShares();

@@ -104,6 +104,37 @@
       check('Selected network folder is saved without its password',!!saved?.mountPath&&!saved.pass);
       check('Selected SMB folder opens in Explorer',ct().path===saved.mountPath&&(await api.readdir(saved.mountPath)).entries.some(entry=>entry.name==='fixture.txt'));
     }
+    if(netFixture.sshPort){
+      showNetDlg();
+      const protocol=document.getElementById('nType');protocol.value='sshfs';protocol.dispatchEvent(new Event('change',{bubbles:true}));
+      check('SSHFS selection uses port 22 and hides SMB controls',document.getElementById('nPort').value==='22'&&getComputedStyle(document.getElementById('netDomain')).display==='none'&&getComputedStyle(document.getElementById('netDiscover')).display==='none');
+      const loc={type:'sshfs',host:'127.0.0.1',port:netFixture.sshPort,user:'fluentfixture',pass:'FluentFixtureOnly-2026'};
+      showNetDlg(loc);document.getElementById('nPass').value=loc.pass;
+      const waitIdle=async()=>{for(let i=0;i<200&&document.getElementById('netStatus')?.dataset.busy;i++)await sleep(100);};
+      const waitTrust=async()=>{for(let i=0;i<150&&!document.getElementById('ui-dialog');i++)await sleep(100);return document.getElementById('ui-dialog-message')?.textContent||'';};
+      document.getElementById('netBrowse').click();
+      check('First SSH connection displays the actual server fingerprint',(await waitTrust()).includes(netFixture.sshFingerprint));
+      document.querySelector('.ui-dialog-cancel').click();await waitIdle();
+      check('Declining SSH trust offers no folders and keeps connection unsaved',!_enumShares.length&&!(await api.loadCfg('networks',{})).locations.some(location=>location.type==='sshfs'));
+      document.getElementById('netBrowse').click();
+      check('Declined SSH key remains untrusted on retry',(await waitTrust()).includes(netFixture.sshFingerprint));
+      document.querySelector('.ui-dialog-accept').click();await waitIdle();
+      check('SSHFS lists remote home, root and real folders',_enumShares.includes('.')&&_enumShares.includes('/')&&_enumShares.includes('folder with spaces'));
+      check('SSHFS home and root labels are readable',document.getElementById('netShares').textContent.includes('Carpeta personal')&&document.getElementById('netShares').textContent.includes('Raíz del servidor'));
+      document.getElementById('nPass').value='wrong-fixture-password';document.getElementById('nPass').dispatchEvent(new Event('input',{bubbles:true}));
+      document.getElementById('netBrowse').click();await waitIdle();
+      check('SSHFS rejects a wrong password without listing folders',!_enumShares.length&&document.getElementById('netStatus').textContent.includes('autenticación SSH'));
+      document.getElementById('nPass').value=loc.pass;document.getElementById('nPass').dispatchEvent(new Event('input',{bubbles:true}));
+      document.getElementById('netBrowse').click();await waitIdle();
+      const folderIndex=_enumShares.indexOf('folder with spaces');
+      check('SSHFS can retry after a password error',folderIndex>=0);
+      document.querySelector(`[data-net-share="${folderIndex}"]`).click();await waitIdle();
+      const saved=(await api.loadCfg('networks',{})).locations.find(location=>location.type==='sshfs'&&location.share==='folder with spaces');
+      check('Selecting an SSH folder mounts and opens it',!!saved?.mountPath&&ct().path===saved.mountPath&&(await api.readdir(saved.mountPath)).entries.some(entry=>entry.name==='nested.txt'));
+      check('SSHFS bookmark preserves protocol and port without password',saved.port===loc.port&&saved.user===loc.user&&!saved.pass);
+      check('SSHFS mounted list keeps its connection metadata',(await api.netListMounted()).some(mount=>mount.path===saved.mountPath&&mount.type==='sshfs'&&mount.host===loc.host&&mount.port===loc.port));
+      await nav(root);
+    }
     await api.saveCfg('smoke', {text:'carmín', theme:'dvg'});
     check('Configuration persists', (await api.loadCfg('smoke', {})).text === 'carmín');
     const first = tabs.length; addTab(root + '/created'); await sleep(350);

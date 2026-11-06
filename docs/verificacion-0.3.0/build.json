@@ -1,0 +1,15 @@
+{
+  "version": "0.3.0",
+  "coreTests": 75,
+  "nativeChecks": 52,
+  "coreTestResult": "passed",
+  "frontendResult": "passed",
+  "clippyResult": "passed",
+  "cargoCheckResult": "passed",
+  "debugBuildResult": "passed",
+  "releaseBuildResult": "passed",
+  "isolatedSshfsIntegration": "passed; password/default key/ephemeral agent/trust/changed key/roundtrip",
+  "releaseBytes": 13267864,
+  "releaseSha256": "8497ca048f43cf6eae01ab44df47fdf94da795210a085afe3c9f29b650cff679",
+  "qaHarnessIncluded": false
+}

@@ -68,7 +68,7 @@
   const api = {};
   const methods = ['readdir','readdirPaged','listImages','scanImages','getThumb','getVideoThumb','getCachedThumbs','generateThumbBatch','cancelThumbBatch','newBatchId','imageUrl','displayImage','homedir','quickPaths','openFile','trash','rename','smartRename','copy','smartCopy','moveTo','copyFile','mkdir','stat','openTerminal','getAppsForFile','openWith','getSortedList','clipSet','clipGet','loadCfg','saveCfg','sessionSave','sessionLoad','memoryLoad','memorySave','memoryCacheFolder','memorySyncFolder','netListMounted','getResourceUsage','clearThumbQueue','logClient','reportViewer'];
   const thumbnailMethods = new Set(['getThumb','getVideoThumb']);
-  methods.push('netMount','netProbe','netEnumShares','netScan','netTest','permanentDelete');
+  methods.push('netMount','netProbe','netEnumShares','netScan','netTest','netTrustHost','permanentDelete');
   const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
   const launchMethods = new Set(['openFile','openTerminal','openWith']);
   for (const method of methods) api[method] = async (...args) => {

@@ -24,7 +24,7 @@ const nativeWindow = {
   async close(){const event={preventDefault(){this.prevented=true;}}; await closeHandler(event); if(!event.prevented)closed++;},
 };
 let nativeFailure=false;
-const context = vm.createContext({ console:{...console,warn(){}}, document, Uint8Array, URLSearchParams, location:{ search:'' }, atob:data=>Buffer.from(data,'base64').toString('binary'),
+const context = vm.createContext({ console:{...console,warn(){}}, document, Uint8Array, URL, URLSearchParams, location:{ search:'' }, atob:data=>Buffer.from(data,'base64').toString('binary'),
   addEventListener(){}, setInterval(){}, setTimeout(){}, clearTimeout(){}, showAppError(){},
   confirm:()=>true, prompt:()=>null, alert(){},
   __TAURI__:{ core:{ async invoke(command, payload){ calls.push({command,payload}); if(nativeFailure)return {ok:0,error:'native failure'}; if(payload?.method==='imageBytes')return {ok:1,base64:'YWJj',mime:'image/jpeg'}; return {ok:1}; } }, event:{ async listen(name, cb){events.set(name,cb); return ()=>{};} }, window:{getCurrentWindow:()=>nativeWindow} },
@@ -154,7 +154,8 @@ context.uiConfirm=async()=>true;
 function resetNetworkDialog(values={}){
   context.showNetDlg();
   elements.set('netStatus',element());elements.set('netShares',{...element(),innerHTML:''});
-  for(const [id,value] of Object.entries({nType:'smb',nName:'Test NAS',nHost:'server',nDomain:'WORKGROUP',nUser:'fixture',nPass:'fixture-only-password',...values}))document.getElementById(id).value=value;
+  for(const [id,value] of Object.entries({nType:'smb',nPort:values.nType==='sshfs'?'22':'445',nName:'Test NAS',nHost:'server',nDomain:'WORKGROUP',nUser:'fixture',nPass:'fixture-only-password',...values}))document.getElementById(id).value=value;
+  context.updateNetworkProtocol();
 }
 const listedShares=()=>Array.from(vm.runInContext('_enumShares',context));
 vm.runInContext('netLoc={locations:[]};renderSB=()=>{};nav=()=>{};',context);
@@ -195,7 +196,7 @@ for(const result of [{ok:0,code:'auth',error:'Fixture authentication failed'},{o
 }
 
 // Edits invalidate both existing choices and an enumeration response that is still pending.
-for(const [field,value] of Object.entries({nHost:'another-server',nUser:'another-user',nDomain:'OTHERGROUP',nPass:'another-password'})){
+for(const [field,value] of Object.entries({nHost:'another-server',nPort:'1445',nUser:'another-user',nDomain:'OTHERGROUP',nPass:'another-password'})){
   resetNetworkDialog();
   api.netEnumShares=async()=>({ok:1,shares:['old-folder']});
   await context.pickShares();
@@ -290,6 +291,216 @@ context.clsMod();
 document.getElementById('nHost').value='new-dialog-server';
 context.useServer(1);
 assert.equal(document.getElementById('nHost').value,'new-dialog-server','Closed dialogs discard their discovered server choices');
+
+// SSH keeps the folder-first flow and makes protocol, port and key authentication explicit.
+resetNetworkDialog();
+api.netEnumShares=async()=>({ok:1,shares:['old-smb-folder']});
+await context.pickShares();
+document.getElementById('nType').value='sshfs';
+context.changeNetworkProtocol();
+assert.equal(document.getElementById('nPort').value,'22','Switching to SSH selects its default port');
+assert.equal(document.getElementById('nPass').value,'','A protocol change discards credentials for the previous service');
+assert.deepEqual(listedShares(),[],'A protocol change discards previous folder choices');
+assert.equal(document.getElementById('netDomain').hidden,true);
+assert.equal(document.getElementById('netDiscover').hidden,true);
+assert.match(document.getElementById('netPasswordHint').textContent,/llaves SSH|agente/);
+let sshDiscoveryRequests=0;
+api.netScan=async()=>{sshDiscoveryRequests++;return [];};
+await context.scanNet();
+assert.equal(sshDiscoveryRequests,0,'SSH must not invoke SMB discovery');
+await context.testHost();
+assert.deepEqual(JSON.parse(JSON.stringify(probedServer)),{type:'sshfs',host:'server',port:22},'SSH reachability sends the endpoint without credentials');
+document.getElementById('nPort').value='';
+assert.equal(context.curNetLoc().port,22,'An empty SSH port uses 22');
+document.getElementById('nType').value='smb';
+context.changeNetworkProtocol();
+assert.equal(document.getElementById('nPort').value,'445','Switching back to SMB restores port 445');
+assert.equal(document.getElementById('netDomain').hidden,false);
+assert.equal(document.getElementById('netDiscover').hidden,false);
+
+resetNetworkDialog({nType:'sshfs',nUser:''});
+let sshEnumerationRequests=0;
+api.netEnumShares=async()=>{sshEnumerationRequests++;return {ok:1,shares:['.','/']};};
+await context.pickShares();
+assert.equal(sshEnumerationRequests,0,'SSH requires a username before contacting the backend');
+assert.match(document.getElementById('netStatus').textContent,/usuario SSH/);
+for(const port of ['0','65536','2.5','invalid']){
+  resetNetworkDialog({nType:'sshfs',nPort:port});
+  await context.pickShares();
+  assert.equal(sshEnumerationRequests,0,'Invalid ports must not reach the backend');
+  assert.match(document.getElementById('netStatus').textContent,/puerto/);
+}
+
+const hostileSshFolder='/quotes\'\"><img data-evil src=x>';
+const sshFolders=['.','/',hostileSshFolder];
+for(const [shareIndex,share] of sshFolders.entries()){
+  resetNetworkDialog({nType:'sshfs',nName:'',nPass:''});
+  let sshEnumeration;
+  api.netEnumShares=async loc=>{sshEnumeration=JSON.parse(JSON.stringify(loc));return {ok:1,shares:sshFolders};};
+  const before=mountRequests.length;
+  await context.pickShares();
+  assert.equal(sshEnumeration.type,'sshfs');
+  assert.equal(sshEnumeration.pass,'','An empty password must allow SSH key or agent authentication');
+  assert.equal(sshEnumeration.domain,'','SMB domains must not leak into SSH requests');
+  assert.equal(mountRequests.length,before,'SSH enumeration must not mount automatically');
+  const markup=document.getElementById('netShares').innerHTML;
+  assert.match(markup,/Carpeta personal/,'Home must have a readable label');
+  assert.match(markup,/Raíz del servidor/,'Root must have a readable label');
+  assert(!markup.includes('<img'),'SSH folder labels must escape markup');
+  await context.useShare(shareIndex);
+  assert.equal(mountRequests.at(-1).share,share,'Friendly labels must preserve the actual remote path');
+  assert.equal(mountRequests.at(-1).pass,'','Mounting with SSH keys must not require a password');
+  const saved=networkSaved.locations.find(loc=>loc.type==='sshfs'&&loc.share===share);
+  assert(saved,'The selected SSH path must be bookmarked');
+  assert.equal(saved.name,share==='.'?'Carpeta personal':share==='/'?'Raíz del servidor':share);
+  assert(!Object.hasOwn(saved,'pass'),'SSH bookmarks must exclude even empty passwords');
+}
+resetNetworkDialog({nType:'sshfs',nPass:'ssh-fixture-password'});
+api.netEnumShares=async()=>({ok:1,shares:['.']});
+await context.pickShares();
+await context.useShare(0);
+assert(!JSON.stringify(networkSaved).includes('ssh-fixture-password'),'SSH passwords must never enter saved JSON');
+assert.equal(document.getElementById('nPass').value,'','A successful SSH connection clears the password input');
+
+// A new host key is trusted only after the visible fingerprint is explicitly accepted.
+const hostKeyChallenge={ok:0,code:'hostkey',host:'server',port:22,keyType:'ssh-ed25519',fingerprint:'SHA256:fixture-fingerprint',trustToken:'fixture-one-time-token'};
+let trustRequests=[],hostKeyAttempts=0,confirmationMessages=[];
+api.netTrustHost=async loc=>{trustRequests.push(JSON.parse(JSON.stringify(loc)));return {ok:1};};
+const challengeEnumeration=async()=>{hostKeyAttempts++;return {...hostKeyChallenge};};
+function resetHostKeyDialog(){
+  resetNetworkDialog({nType:'sshfs',nPass:'ssh-trust-password'});
+  trustRequests=[];hostKeyAttempts=0;confirmationMessages=[];
+  api.netEnumShares=challengeEnumeration;
+}
+resetHostKeyDialog();
+context.uiConfirm=async(message,options)=>{confirmationMessages.push({message,options});return false;};
+await context.pickShares();
+assert.equal(hostKeyAttempts,1);
+assert.equal(confirmationMessages.length,1);
+assert.deepEqual(trustRequests,[],'Declining a host key must not write trust');
+assert.deepEqual(listedShares(),[],'Declining trust must not expose folder choices');
+
+resetHostKeyDialog();
+let acceptFingerprint;
+context.uiConfirm=(message,options)=>{confirmationMessages.push({message,options});return new Promise(resolve=>{acceptFingerprint=resolve;});};
+api.netEnumShares=async loc=>{hostKeyAttempts++;return hostKeyAttempts===1?{...hostKeyChallenge}:{ok:1,shares:['.']};};
+const waitingForTrust=context.pickShares();
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(confirmationMessages.length,1);
+assert.match(confirmationMessages[0].message,/server:22/);
+assert.match(confirmationMessages[0].message,/ssh-ed25519/);
+assert(confirmationMessages[0].message.includes(hostKeyChallenge.fingerprint),'The exact fingerprint must be visible before acceptance');
+assert.deepEqual(trustRequests,[],'Displaying the fingerprint does not authorize trust');
+assert.equal(hostKeyAttempts,1,'Do not retry while the confirmation is pending');
+acceptFingerprint(true);
+await waitingForTrust;
+assert.deepEqual(trustRequests,[{type:'sshfs',host:'server',port:22,trustToken:'fixture-one-time-token'}],'Trust must use exactly the challenged endpoint and token without credentials');
+assert.equal(hostKeyAttempts,2,'Accepting a fingerprint retries the original operation once');
+assert.deepEqual(listedShares(),['.']);
+assert(!JSON.stringify(networkSaved).includes('ssh-trust-password'));
+
+resetHostKeyDialog();
+context.uiConfirm=async()=>{confirmationMessages.push('accepted');return true;};
+await context.pickShares();
+assert.equal(hostKeyAttempts,2,'A repeated host-key challenge must not create a trust retry loop');
+assert.equal(confirmationMessages.length,1);
+assert.equal(trustRequests.length,1);
+assert.deepEqual(listedShares(),[]);
+
+resetHostKeyDialog();
+api.netEnumShares=async()=>({ok:0,code:'hostkeychanged',error:'Changed SSH key blocked'});
+await context.pickShares();
+assert.equal(confirmationMessages.length,0,'Changed host keys must never receive an accept-new-key prompt');
+assert.deepEqual(trustRequests,[]);
+assert.match(document.getElementById('netStatus').textContent,/Changed SSH key blocked/);
+
+for(const challenge of [
+  {...hostKeyChallenge,host:'different-server'},
+  {...hostKeyChallenge,port:2222},
+  {...hostKeyChallenge,trustToken:''},
+  {...hostKeyChallenge,fingerprint:''},
+]){
+  resetHostKeyDialog();
+  api.netEnumShares=async()=>challenge;
+  context.uiConfirm=async()=>{confirmationMessages.push('unexpected');return true;};
+  await context.pickShares();
+  assert.deepEqual(confirmationMessages,[],'Incomplete or mismatched host challenges must not ask for trust');
+  assert.deepEqual(trustRequests,[],'Only the challenged endpoint may be trusted');
+}
+for(const [enteredHost,canonicalHost] of [['SERVER','server'],['[0:0:0:0:0:0:0:1]','::1']]){
+  resetHostKeyDialog();
+  document.getElementById('nHost').value=enteredHost;
+  api.netEnumShares=async()=>{hostKeyAttempts++;return hostKeyAttempts===1?{...hostKeyChallenge,host:canonicalHost}:{ok:1,shares:['.']};};
+  context.uiConfirm=async()=>true;
+  await context.pickShares();
+  assert.equal(trustRequests.length,1,'Equivalent hostname and IPv6 spellings must accept the same challenge');
+  assert.equal(trustRequests[0].host,enteredHost);
+  assert.equal(hostKeyAttempts,2);
+}
+
+resetHostKeyDialog();
+context.uiConfirm=async()=>true;
+let finishTrustWrite;
+api.netTrustHost=()=>new Promise(resolve=>{finishTrustWrite=resolve;});
+const pendingTrustWrite=context.pickShares();
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(typeof finishTrustWrite,'function');
+document.getElementById('nPass').value='replacement-after-trust';
+context.invalidateNetworkShares();
+finishTrustWrite({ok:1});
+await pendingTrustWrite;
+assert.equal(hostKeyAttempts,1,'Changes while trust is being written must prevent a retry with stale credentials');
+assert.deepEqual(listedShares(),[]);
+api.netTrustHost=async loc=>{trustRequests.push(JSON.parse(JSON.stringify(loc)));return {ok:1};};
+
+// A key discovered during the chosen folder's mount uses the same explicit trust flow.
+resetHostKeyDialog();
+api.netEnumShares=async()=>({ok:1,shares:['/']});
+await context.pickShares();
+const successfulMount=api.netMount,mountChallenges=[];
+api.netMount=async loc=>{mountChallenges.push(JSON.parse(JSON.stringify(loc)));return mountChallenges.length===1?{...hostKeyChallenge}:successfulMount(loc);};
+context.uiConfirm=async message=>{confirmationMessages.push(message);return true;};
+await context.useShare(0);
+assert.equal(confirmationMessages.length,1);
+assert.equal(trustRequests.length,1);
+assert.equal(mountChallenges.length,2,'Trust retries the selected mount once');
+assert(mountChallenges.every(loc=>loc.type==='sshfs'&&loc.share==='/'&&loc.pass==='ssh-trust-password'),'The selected path and credentials survive only in the pending mount request');
+assert(!JSON.stringify(networkSaved).includes('ssh-trust-password'),'Trusted mounts must also exclude passwords from saved configuration');
+api.netMount=successfulMount;
+
+for(const mutation of ['protocol','password','host','port','close']){
+  resetHostKeyDialog();
+  let finishConfirmation;
+  context.uiConfirm=()=>new Promise(resolve=>{finishConfirmation=resolve;});
+  const pending=context.pickShares();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(typeof finishConfirmation,'function');
+  if(mutation==='protocol'){document.getElementById('nType').value='smb';context.changeNetworkProtocol();}
+  else if(mutation==='close'){context.clsMod();resetNetworkDialog({nType:'sshfs',nHost:'replacement-server'});}
+  else {document.getElementById({password:'nPass',host:'nHost',port:'nPort'}[mutation]).value={password:'replacement-password',host:'replacement-server',port:'2222'}[mutation];context.invalidateNetworkShares();}
+  finishConfirmation(true);
+  await pending;
+  assert.deepEqual(trustRequests,[],`${mutation} changes during confirmation must cancel trust`);
+  assert.equal(hostKeyAttempts,1,`${mutation} changes during confirmation must not retry`);
+  assert.deepEqual(listedShares(),[],`${mutation} changes must not restore stale folders`);
+}
+
+for(const mutation of ['protocol','password','close']){
+  resetHostKeyDialog();
+  let finishChallenge;
+  api.netEnumShares=()=>{hostKeyAttempts++;return new Promise(resolve=>{finishChallenge=resolve;});};
+  context.uiConfirm=async()=>{confirmationMessages.push('unexpected');return true;};
+  const pending=context.pickShares();
+  if(mutation==='protocol'){document.getElementById('nType').value='smb';context.changeNetworkProtocol();}
+  else if(mutation==='close'){context.clsMod();resetNetworkDialog({nType:'sshfs',nHost:'replacement-server'});}
+  else {document.getElementById('nPass').value='replacement-password';context.invalidateNetworkShares();}
+  finishChallenge({...hostKeyChallenge});
+  await pending;
+  assert.deepEqual(confirmationMessages,[],`A late host-key response after ${mutation} must not prompt`);
+  assert.deepEqual(trustRequests,[]);
+  assert.deepEqual(listedShares(),[]);
+}
+context.uiConfirm=async()=>true;
 
 let clipboard={paths:['/a','/b','/c'],action:'cut'}, trashed=[],movedPaths=[],copyRequests=0;
 api.clipGet=async()=>clipboard;
@@ -445,4 +656,4 @@ assert.equal(dialog.children[0].children[1].textContent,'Queued information');
 dialog.children[0].handlers.submit({preventDefault(){}});
 await queuedResult;
 assert.equal(modalDocument.body.children.length,0);
-console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, SMB password exclusion, discovery errors, server/port selection and shared-folder browsing/mounting.`);
+console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, network password exclusion, discovery/server/port selection, SMB/SSH folder browsing, key authentication, explicit fingerprint trust and stale-request cancellation.`);
