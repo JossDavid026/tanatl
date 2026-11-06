@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 #[path = "file_operations.rs"]
-mod operations;
+pub(crate) mod operations;
 use std::{
     collections::HashSet,
     fs::{self, Metadata},
@@ -201,9 +201,11 @@ fn quick_paths(core: &ExplorerCore) -> Value {
 fn copy(source: &Path, destination_dir: &Path, files_only: bool) -> Result<Value, String> {
     let (metadata, source_parent, parent, _) = transfer_target(source, destination_dir, "copy")?;
     if files_only && metadata.is_dir() {
-        return Err("copyFile cannot copy a directory".into());
+        return Err("Esta operación solo copia archivos, no carpetas".into());
     }
-    let name = source.file_name().ok_or("Cannot copy a filesystem root")?;
+    let name = source
+        .file_name()
+        .ok_or("No se puede copiar la raíz de un sistema de archivos")?;
     operations::copy_or_move_across(&source_parent.join(name), &parent, false)
 }
 
@@ -212,15 +214,20 @@ fn transfer_target(
     destination_dir: &Path,
     operation: &str,
 ) -> Result<(Metadata, PathBuf, PathBuf, PathBuf), String> {
-    let source_meta =
-        fs::symlink_metadata(source).map_err(|e| format!("Source {}: {e}", source.display()))?;
+    let operation = if operation == "copy" {
+        "copiar"
+    } else {
+        "mover"
+    };
+    let source_meta = fs::symlink_metadata(source)
+        .map_err(|e| format!("No se pudo leer el origen {}: {e}", source.display()))?;
     let name = source
         .file_name()
-        .ok_or_else(|| format!("Cannot {operation} a filesystem root"))?;
-    let parent =
-        fs::canonicalize(destination_dir).map_err(|e| format!("Destination directory: {e}"))?;
+        .ok_or_else(|| format!("No se puede {operation} la raíz de un sistema de archivos"))?;
+    let parent = fs::canonicalize(destination_dir)
+        .map_err(|e| format!("No se pudo abrir la carpeta de destino: {e}"))?;
     if !parent.is_dir() {
-        return Err("Destination must be a directory".into());
+        return Err("El destino debe ser una carpeta".into());
     }
     let original = parent.join(name);
     let source_parent = fs::canonicalize(
@@ -231,19 +238,19 @@ fn transfer_target(
     )
     .map_err(|e| e.to_string())?;
     if source_parent.join(name) == original {
-        return Err(format!("Cannot {operation} a path onto itself"));
+        return Err(format!("No se puede {operation} una ruta sobre sí misma"));
     }
     if source_meta.is_dir() {
         let resolved = fs::canonicalize(source).map_err(|e| e.to_string())?;
         if parent.starts_with(&resolved) {
             return Err(format!(
-                "Cannot {operation} a directory inside itself or a descendant"
+                "No se puede {operation} una carpeta dentro de sí misma o de una carpeta descendiente"
             ));
         }
     }
     if let Ok(meta) = fs::symlink_metadata(&original) {
         if source_meta.dev() == meta.dev() && source_meta.ino() == meta.ino() {
-            return Err("Source and destination refer to the same file".into());
+            return Err("El origen y el destino son el mismo archivo".into());
         }
     }
     Ok((source_meta, source_parent, parent, original))
@@ -251,15 +258,17 @@ fn transfer_target(
 
 fn move_to(source: &Path, destination_dir: &Path) -> Result<Value, String> {
     let (metadata, source_parent, parent, _) = transfer_target(source, destination_dir, "move")?;
-    let name = source.file_name().ok_or("Cannot move a filesystem root")?;
+    let name = source
+        .file_name()
+        .ok_or("No se puede mover la raíz de un sistema de archivos")?;
     // Directory descriptors keep the operation attached to the selected parent
     // directories; renameat2 atomically moves the entry, including a symlink itself.
     let flags =
         rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC;
     let source_dir = rustix::fs::open(&source_parent, flags, rustix::fs::Mode::empty())
-        .map_err(|e| format!("Open source parent: {e}"))?;
+        .map_err(|e| format!("No se pudo abrir la carpeta de origen: {e}"))?;
     let destination_dir = rustix::fs::open(&parent, flags, rustix::fs::Mode::empty())
-        .map_err(|e| format!("Open destination directory: {e}"))?;
+        .map_err(|e| format!("No se pudo abrir la carpeta de destino: {e}"))?;
     for n in 0..10_000 {
         let destination_name = if n == 0 {
             name.to_os_string()
@@ -286,13 +295,13 @@ fn move_to(source: &Path, destination_dir: &Path) -> Result<Value, String> {
             }
             Err(e) => {
                 return Err(format!(
-                    "Move {} failed; no copy/delete fallback was attempted: {e}",
+                    "No se pudo mover {}; se conservó el origen: {e}",
                     source.display()
                 ))
             }
         }
     }
-    Err("Too many move name collisions; the source was left unchanged".into())
+    Err("Hay demasiados archivos con el mismo nombre; se conservó el origen".into())
 }
 
 fn duplicate_name(name: &std::ffi::OsStr, is_dir: bool, n: usize) -> std::ffi::OsString {
@@ -323,7 +332,7 @@ fn rename(source: &Path, name: &str) -> Result<Value, String> {
         || name == "."
         || name == ".."
     {
-        return Err("New name must be a single filename".into());
+        return Err("El nuevo nombre debe ser un solo nombre de archivo".into());
     }
     fs::symlink_metadata(source).map_err(|e| e.to_string())?;
     let destination = source.with_file_name(name);
@@ -337,7 +346,9 @@ fn rename(source: &Path, name: &str) -> Result<Value, String> {
         &destination,
         rustix::fs::RenameFlags::NOREPLACE,
     )
-    .map_err(|e| format!("Rename refused (existing paths are never replaced): {e}"))?;
+    .map_err(|e| {
+        format!("No se pudo cambiar el nombre (no se reemplazan archivos existentes): {e}")
+    })?;
     Ok(json!({"ok":1}))
 }
 
@@ -354,10 +365,10 @@ fn absolute_existing(path: &str) -> Result<PathBuf, String> {
 pub(crate) fn run(command: &mut Command) -> Result<String, String> {
     let output = command
         .output()
-        .map_err(|e| format!("Could not run {:?}: {e}", command.get_program()))?;
+        .map_err(|e| format!("No se pudo ejecutar {:?}: {e}", command.get_program()))?;
     if !output.status.success() {
         return Err(format!(
-            "{:?} exited {}: {}",
+            "{:?} terminó con estado {}: {}",
             command.get_program(),
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
@@ -369,7 +380,7 @@ pub(crate) fn run(command: &mut Command) -> Result<String, String> {
 fn open_terminal(path: &str) -> Result<Value, String> {
     let path = absolute_existing(path)?;
     if !path.is_dir() {
-        return Err("Terminal location must be a directory".into());
+        return Err("La ubicación de la terminal debe ser una carpeta".into());
     }
     for (program, flag) in [
         ("kitty", "--directory"),
@@ -393,10 +404,10 @@ fn open_terminal(path: &str) -> Result<Value, String> {
                 return Ok(json!({"ok":1}));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("Launch terminal: {e}")),
+            Err(e) => return Err(format!("No se pudo abrir la terminal: {e}")),
         }
     }
-    Err("No supported terminal executable is installed".into())
+    Err("No hay una terminal compatible instalada".into())
 }
 
 fn valid_desktop(id: &str) -> Result<(), String> {
@@ -406,7 +417,7 @@ fn valid_desktop(id: &str) -> Result<(), String> {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         || id.starts_with('-')
     {
-        return Err("Invalid desktop application ID".into());
+        return Err("El identificador de la aplicación no es válido".into());
     }
     Ok(())
 }
@@ -713,10 +724,10 @@ mod tests {
         let tree = root.join("tree");
         fs::create_dir_all(tree.join("inner")).unwrap();
         fs::write(tree.join("child"), "retain source").unwrap();
-        assert!(move_to(&tree, root).unwrap_err().contains("itself"));
+        assert!(move_to(&tree, root).unwrap_err().contains("sí misma"));
         assert!(move_to(&tree, &tree.join("inner"))
             .unwrap_err()
-            .contains("descendant"));
+            .contains("descendiente"));
         std::os::unix::fs::symlink(tree.join("inner"), root.join("alias")).unwrap();
         assert!(move_to(&tree, &root.join("alias")).is_err());
         assert_eq!(

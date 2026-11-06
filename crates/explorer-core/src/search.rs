@@ -94,7 +94,7 @@ pub fn search(
 ) -> Result<(), String> {
     let query = query.trim().to_lowercase();
     if query.len() > 4096 {
-        return Err("Search query exceeds 4096 bytes".into());
+        return Err("La consulta de búsqueda supera los 4096 bytes".into());
     }
     if query.is_empty() || cancel.load(Ordering::Relaxed) {
         emit(
@@ -103,13 +103,13 @@ pub fn search(
         );
         return Ok(());
     }
-    let root_meta =
-        fs::symlink_metadata(root).map_err(|e| format!("Cannot search {}: {e}", root.display()))?;
+    let root_meta = fs::symlink_metadata(root)
+        .map_err(|e| format!("No se pudo buscar en {}: {e}", root.display()))?;
     if !root_meta.is_dir() {
-        return Err("Search root must be a directory, not a symlink".into());
+        return Err("La búsqueda debe comenzar en un directorio sin enlace simbólico".into());
     }
     // Opening the root must fail visibly; inaccessible descendants are skipped.
-    fs::read_dir(root).map_err(|e| format!("Cannot search {}: {e}", root.display()))?;
+    fs::read_dir(root).map_err(|e| format!("No se pudo buscar en {}: {e}", root.display()))?;
     let glob = query.contains(['*', '?']);
     let limit = max_results.min(50_000);
     let depth_limit = max_depth.min(64);

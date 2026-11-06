@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 <head>
 <meta charset="UTF-8">
 
-<title>WinExplorer</title>
+<title>Fluent Explorer</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 :root{--bg:#f3f3f3;--sf:#fff;--sb:#f9f9f9;--tb:#fbfbfb;--bd:#e5e5e5;--tx:#1a1a1a;--t2:#555;--t3:#888;--ac:#0078d4;--abg:#cde4f7;--abd:#90c0e8;--hv:#f0f4f8;--h2:#e8e8e8;--cr:#e81123;--tbg:#e8e8e8;--ctx:#fff;--cs:rgba(0,0,0,.15);--ib:#fff;--ibd:#d1d1d1}
@@ -63,7 +63,7 @@ select{font-family:inherit;color:var(--tx);background:var(--ib);border:1px solid
 .gi .fn{font-size:11px;line-height:15px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gi.sel .fn{font-weight:600}
 .gi .vbadge{position:absolute;bottom:2px;right:2px;background:rgba(0,0,0,.7);color:#fff;font-size:9px;padding:1px 4px;border-radius:3px}
-/* Icon size presets (--gi-h = approx tile height, used by content-visibility virtualization) */
+/* Tamaño de iconos presets (--gi-h = approx tile height, used by content-visibility virtualization) */
 .sz-sm{--grid-cell:80px;--thumb-size:48px;--icon-font:24px;--gi-h:88px}
 .sz-md{--grid-cell:100px;--thumb-size:64px;--icon-font:32px;--gi-h:106px}
 .sz-lg{--grid-cell:140px;--thumb-size:96px;--icon-font:48px;--gi-h:140px}
@@ -113,15 +113,18 @@ body.fs .titlebar{display:none}
 </style>
 <link rel="stylesheet" href="themes.css">
 <link rel="stylesheet" href="icons.css">
+<link rel="stylesheet" href="transfers.css">
+<link rel="stylesheet" href="quick-preview.css">
+<link rel="stylesheet" href="network-management.css">
 </head>
 <body>
 <div id="app">
-  <div class="titlebar"><div class="tl"><img class="app-mark" src="assets/brand/app-mark.svg" alt="" aria-hidden="true"><span id="ttl">File Explorer</span></div><div class="wb"><button aria-label="Minimize" title="Minimize" onclick="api.winMin()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button><button aria-label="Maximize" title="Maximize" onclick="api.winMax()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button><button class="cl" aria-label="Close" title="Close" onclick="doClose()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></div>
+  <div class="titlebar"><div class="tl"><img class="app-mark" src="assets/brand/app-mark.svg" alt="" aria-hidden="true"><span id="ttl">Explorador de archivos</span></div><div class="wb"><button aria-label="Minimizar" title="Minimizar" onclick="api.winMin()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button><button aria-label="Maximizar" title="Maximizar" onclick="api.winMax()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button><button class="cl" aria-label="Cerrar" title="Cerrar" onclick="doClose()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></div>
   <div class="tabbar" id="tabbar"></div>
   <div class="toolbar" id="toolbar"></div>
   <div class="abar" id="abar"></div>
   <div class="body"><div class="sidebar" id="sidebar"></div><div class="panes" id="panes"></div></div>
-  <div class="statusbar"><span id="status"></span><span style="margin-left:auto;display:flex;gap:12px" id="resmon"></span></div>
+  <div class="statusbar"><span id="status"></span><button id="transfer-toggle" aria-controls="transfer-panel" aria-expanded="false" onclick="Transfers.show()">Transferencias</button><span style="margin-left:auto;display:flex;gap:12px" id="resmon"></span></div>
 </div>
 <div class="ctx" id="ctx" style="display:none"></div>
 <div id="modals"></div>
@@ -130,6 +133,9 @@ body.fs .titlebar{display:none}
 <script src="bridge.js"></script>
 <script src="dialogs.js"></script>
 <script src="icons.js"></script>
+<script src="transfers.js"></script>
+<script src="quick-preview.js"></script>
+<script src="network-management.js"></script>
 <script>
 function natCmp(a,b){return a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'})}
 
@@ -154,7 +160,7 @@ function fmt(b){if(!b)return'—';if(b<1024)return b+' B';if(b<1048576)return(b/
 function ct(){return tabOfPane(focusedPane())}
 function escAttr(s){return String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\r/g,'&#13;').replace(/\n/g,'&#10;')}
 function esc(s){return escAttr(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'))}
-function fileCategory(e){if(e.isDirectory)return'Folders';if(e.isImage)return'Images';if(e.isVideo)return'Videos';const d=new Set(['txt','pdf','doc','docx','xls','xlsx','csv','md','json','xml','yaml','yml','html','css']);if(d.has(e.ext))return'Documents';return'Other'}
+function fileCategory(e){if(e.isDirectory)return'Carpetas';if(e.isImage)return'Imágenes';if(e.isVideo)return'Videos';const d=new Set(['txt','pdf','doc','docx','xls','xlsx','csv','md','json','xml','yaml','yml','html','css']);if(d.has(e.ext))return'Documentos';return'Otros'}
 
 async function init(){
   wireSearch(); // install the streaming-search IPC listeners once
@@ -198,6 +204,8 @@ async function init(){
     await loadPane(1);
   }
   renderTabs();renderTB();
+  await NetworkManagement.refresh();
+  await Transfers.refresh();
 }
 function applyTheme(){document.body.classList.remove('dark','dvg');if(['dark','dvg'].includes(settings.theme))document.body.classList.add(settings.theme)}
 
@@ -213,6 +221,7 @@ function queueSessionSave(data){
 }
 function saveSession(){return sessionClosing?sessionWrites:queueSessionSave(sessionData());}
 api.beforeClose(async()=>{
+  if(!await Transfers.beforeClose())return false;
   clearTimeout(_sessTmr);sessionClosing=true;
   try{return await queueSessionSave(sessionData());}catch(error){sessionClosing=false;throw error;}
 });
@@ -221,7 +230,7 @@ function saveSessionSoon(){clearTimeout(_sessTmr);_sessTmr=setTimeout(saveSessio
 document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')saveSession();});
 
 async function clearSession(){
-  if(!await uiConfirm('Clear session history and start fresh?\nAll tabs will close and Home will open.',{title:'Clear session',acceptLabel:'Clear session'}))return;
+  if(!await uiConfirm('¿Limpiar el historial de la sesión?\nSe cerrarán las pestañas y se abrirá tu carpeta personal.',{title:'Limpiar sesión',acceptLabel:'Limpiar sesión'}))return;
   await queueSessionSave(null);
   for(const p of panes){if(p.io)p.io.disconnect();p.wrap.remove();}
   tabs=[];tc=0;panes=[];focusedPaneIdx=0;splitOn=false;
@@ -263,9 +272,9 @@ function renderTabs(){
   for(const t of tabs){
     const n=t.path.split('/').filter(Boolean).pop()||'/';
     const cls='tab'+(t.id===fId?' a':'')+(t.id===oId?' other':'');
-    h+=`<div class="${cls}" onclick="switchTab(${t.id})" title="${escAttr(t.path)}">${t.path==='/'?DvgIcons.asset('drive'):DvgIcons.folder(t.path)}<span class="tn">${escAttr(n)}</span>${tabs.length>minTabs?`<span class="tc" onclick="event.stopPropagation();closeTab(${t.id})" aria-label="Close tab">${DvgIcons.action('close')}</span>`:''}</div>`;
+    h+=`<div class="${cls}" onclick="switchTab(${t.id})" title="${escAttr(t.path)}">${t.path==='/'?DvgIcons.asset('drive'):DvgIcons.folder(t.path)}<span class="tn">${escAttr(n)}</span>${tabs.length>minTabs?`<span class="tc" onclick="event.stopPropagation();closeTab(${t.id})" aria-label="Cerrar pestaña">${DvgIcons.action('close')}</span>`:''}</div>`;
   }
-  h+=`<button class="tadd" title="New tab" aria-label="New tab" onclick="addTab(ct().path)">${DvgIcons.action('add')}</button>`;
+  h+=`<button class="tadd" title="Nueva pestaña" aria-label="Nueva pestaña" onclick="addTab(ct().path)">${DvgIcons.action('add')}</button>`;
   b.innerHTML=h;
 }
 
@@ -327,27 +336,27 @@ function renderTB(){
   const t=ct()||{vm:'grid',sortBy:'name',sortAsc:true,groupBy:'none'};
   const ar=DvgIcons.action(t.sortAsc?'up':'down');
   document.getElementById('toolbar').innerHTML=`
-    <button class="tb" onclick="newFolder()">${DvgIcons.action('folder')} New</button><div class="sp"></div>
-    <button class="tb" title="Cut" aria-label="Cut" onclick="cutSel()">${DvgIcons.action('cut')}</button><button class="tb" title="Copy" aria-label="Copy" onclick="copySel()">${DvgIcons.action('copy')}</button><button class="tb" onclick="pasteHere()">${DvgIcons.action('paste')} Paste</button>
-    <button class="tb" title="Rename" aria-label="Rename" onclick="renameSel()">${DvgIcons.action('rename')}</button><button class="tb" title="Move to Trash" aria-label="Move to Trash" onclick="deleteSel()">${DvgIcons.action('trash')}</button><div class="sp"></div>
-    <button class="tb" title="Open Terminal" aria-label="Open Terminal" onclick="api.openTerminal(ct().path)">${DvgIcons.action('terminal')}</button>
-    <button class="tb" onclick="openPhotosGallery()">${DvgIcons.action('image')} Photos</button>
-    <button class="tb${splitOn?' a':''}" onclick="toggleSplit()" title="Split view (two panes side by side)">${DvgIcons.action('split')} Split</button><div style="flex:1"></div>
-    <select onchange="setIconSize(this.value)" title="Icon size">
-      <option value="sm"${iconSize==='sm'?' selected':''}>Small</option>
-      <option value="md"${iconSize==='md'?' selected':''}>Medium</option>
-      <option value="lg"${iconSize==='lg'?' selected':''}>Large</option>
-      <option value="xl"${iconSize==='xl'?' selected':''}>Extra Large</option>
+    <button class="tb" onclick="newFolder()">${DvgIcons.action('folder')} Nueva carpeta</button><div class="sp"></div>
+    <button class="tb" title="Cortar" aria-label="Cortar" onclick="cutSel()">${DvgIcons.action('cut')}</button><button class="tb" title="Copiar" aria-label="Copiar" onclick="copySel()">${DvgIcons.action('copy')}</button><button class="tb" onclick="pasteHere()">${DvgIcons.action('paste')} Pegar</button>
+    <button class="tb" title="Renombrar" aria-label="Renombrar" onclick="renameSel()">${DvgIcons.action('rename')}</button><button class="tb" title="Mover a la papelera" aria-label="Mover a la papelera" onclick="deleteSel()">${DvgIcons.action('trash')}</button><div class="sp"></div>
+    <button class="tb" title="Abrir terminal" aria-label="Abrir terminal" onclick="api.openTerminal(ct().path)">${DvgIcons.action('terminal')}</button>
+    <button class="tb" onclick="openPhotosGallery()">${DvgIcons.action('image')} Fotos</button>
+    <button class="tb${splitOn?' a':''}" onclick="toggleSplit()" title="Dos paneles lado a lado">${DvgIcons.action('split')} Dividir</button><div style="flex:1"></div>
+    <select onchange="setIconSize(this.value)" title="Tamaño de iconos">
+      <option value="sm"${iconSize==='sm'?' selected':''}>Pequeños</option>
+      <option value="md"${iconSize==='md'?' selected':''}>Medianos</option>
+      <option value="lg"${iconSize==='lg'?' selected':''}>Grandes</option>
+      <option value="xl"${iconSize==='xl'?' selected':''}>Muy grandes</option>
     </select>
     <div class="sp"></div>
-    <select onchange="ct().sortBy=this.value;doSort()"><option value="name"${t.sortBy==='name'?' selected':''}>Name</option><option value="modified"${t.sortBy==='modified'?' selected':''}>Date Modified</option><option value="created"${t.sortBy==='created'?' selected':''}>Date Created</option><option value="size"${t.sortBy==='size'?' selected':''}>Size</option><option value="type"${t.sortBy==='type'?' selected':''}>Type</option><option value="ext"${t.sortBy==='ext'?' selected':''}>Extension</option></select>
-    <button class="tb" aria-label="Reverse sort order" title="Reverse sort order" onclick="ct().sortAsc=!ct().sortAsc;doSort()">${ar}</button>
-    <select onchange="ct().groupBy=this.value;doSort()"><option value="none"${t.groupBy==='none'?' selected':''}>No group</option><option value="type"${t.groupBy==='type'?' selected':''}>Group: Type</option><option value="date"${t.groupBy==='date'?' selected':''}>Group: Date</option></select>
+    <select onchange="ct().sortBy=this.value;doSort()"><option value="name"${t.sortBy==='name'?' selected':''}>Nombre</option><option value="modified"${t.sortBy==='modified'?' selected':''}>Fecha de modificación</option><option value="created"${t.sortBy==='created'?' selected':''}>Fecha de creación</option><option value="size"${t.sortBy==='size'?' selected':''}>Tamaño</option><option value="type"${t.sortBy==='type'?' selected':''}>Tipo</option><option value="ext"${t.sortBy==='ext'?' selected':''}>Extensión</option></select>
+    <button class="tb" aria-label="Invertir orden" title="Invertir orden" onclick="ct().sortAsc=!ct().sortAsc;doSort()">${ar}</button>
+    <select onchange="ct().groupBy=this.value;doSort()"><option value="none"${t.groupBy==='none'?' selected':''}>Sin agrupar</option><option value="type"${t.groupBy==='type'?' selected':''}>Agrupar: tipo</option><option value="date"${t.groupBy==='date'?' selected':''}>Agrupar: fecha</option></select>
     <div class="sp"></div>
-    <div class="vt"><button class="${t.vm==='grid'?'a':''}" aria-label="Grid view" title="Grid view" onclick="setVM('grid')">${DvgIcons.action('grid')}</button><button class="${t.vm==='list'?'a':''}" aria-label="List view" title="List view" onclick="setVM('list')">${DvgIcons.action('list')}</button><button class="${t.vm==='tiles'?'a':''}" aria-label="Tiles view" title="Tiles view" onclick="setVM('tiles')">${DvgIcons.action('tiles')}</button></div>
+    <div class="vt"><button class="${t.vm==='grid'?'a':''}" aria-label="Vista de iconos" title="Vista de iconos" onclick="setVM('grid')">${DvgIcons.action('grid')}</button><button class="${t.vm==='list'?'a':''}" aria-label="Vista de lista" title="Vista de lista" onclick="setVM('list')">${DvgIcons.action('list')}</button><button class="${t.vm==='tiles'?'a':''}" aria-label="Vista de mosaicos" title="Vista de mosaicos" onclick="setVM('tiles')">${DvgIcons.action('tiles')}</button></div>
     <div class="sp"></div>
-    <button class="tb" onclick="clearSession()" title="Clear history & fresh start" aria-label="Clear history">${DvgIcons.action('clear')}</button>
-    <button class="tb" onclick="toggleCacheFolder()" title="Toggle persistent thumb cache for this folder">${DvgIcons.action('pin')} ${isFolderCached()?'Cached':'Cache'}</button>
+    <button class="tb" onclick="clearSession()" title="Limpiar historial y empezar de nuevo" aria-label="Limpiar historial">${DvgIcons.action('clear')}</button>
+    <button class="tb" onclick="toggleCacheFolder()" title="Guardar miniaturas de esta carpeta en caché">${DvgIcons.action('pin')} ${isFolderCached()?'En caché':'Caché'}</button>
     <label class="theme-label" for="themeSelect">Tema</label><select id="themeSelect" aria-label="Tema de la aplicación" onchange="setTheme(this.value)"><option value="light"${settings.theme==='light'?' selected':''}>Claro</option><option value="dark"${settings.theme==='dark'?' selected':''}>Oscuro</option><option value="dvg"${settings.theme==='dvg'?' selected':''}>DVG OS</option></select>`;
 }
 function isFolderCached(){return memory.cachedFolders&&memory.cachedFolders.includes(ct()?.path)}
@@ -460,7 +469,7 @@ async function loadDirInto(pane){
   const dir=t.path,version=pane.loadVersion=(pane.loadVersion||0)+1;
   const stale=()=>pane.loadVersion!==version||tabOfPane(pane)!==t||t.path!==dir;
   if(pane.io)pane.io.disconnect();pane.pending.clear();clearTimeout(pane.flushTmr);
-  el.innerHTML='<div class="loading">Loading...</div>';
+  el.innerHTML='<div class="loading">Cargando…</div>';
   await api.cancelThumbBatch(); // Kill any running batch immediately
 
   const r=await api.readdirPaged(dir, 0, 500);
@@ -502,7 +511,7 @@ async function refreshAllPanes(){
 }
 if(window.api&&window.api.onRefresh) window.api.onRefresh(refreshAllPanes);
 
-function renderABar(){const t=ct(),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" onclick="nav('/')">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" onclick="nav('${esc(acc)}')">${escAttr(parts[i])}</span>`}document.getElementById('abar').innerHTML=`<button class="nb" title="Back" aria-label="Back" onclick="goBack()" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Forward" aria-label="Forward" onclick="goFwd()" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Up one folder" aria-label="Up one folder" onclick="goUp()" ${t.path==='/'?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" onclick="if(event.target===this)editAddress()" title="Click to type a path (Ctrl+L)">${ph}</div><div class="sbox"><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" value="${escAttr(t.search||'')}" oninput="onSearchInput(this.value)" onkeydown="searchKey(event)" placeholder="Search ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Searching subfolders"></span></div>`}
+function renderABar(){const t=ct(),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" onclick="nav('/')">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" onclick="nav('${esc(acc)}')">${escAttr(parts[i])}</span>`}document.getElementById('abar').innerHTML=`<button class="nb" title="Atrás" aria-label="Atrás" onclick="goBack()" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Adelante" aria-label="Adelante" onclick="goFwd()" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Subir una carpeta" aria-label="Subir una carpeta" onclick="goUp()" ${t.path==='/'?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" onclick="if(event.target===this)editAddress()" title="Escribir una ruta (Ctrl+L)">${ph}</div><div class="sbox"><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" value="${escAttr(t.search||'')}" oninput="onSearchInput(this.value)" onkeydown="searchKey(event)" placeholder="Buscar en ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Buscando en subcarpetas"></span></div>`}
 // Enter = search subfolders now (skip the debounce); Escape = clear the search and return to the folder.
 function searchKey(e){
   e.stopPropagation();
@@ -526,30 +535,34 @@ function editAddress(){
 
 function renderSB(){
   const t=ct(),sb=document.getElementById('sidebar');
-  const quick=[{n:'Home',i:'folder-home',p:qp.home},{n:'Desktop',i:'computer',p:qp.desktop},{n:'Documents',i:'folder-documents',p:qp.documents},{n:'Downloads',i:'folder-downloads',p:qp.downloads},{n:'Music',i:'folder-music',p:qp.music},{n:'Pictures',i:'folder-pictures',p:qp.pictures},{n:'Videos',i:'folder-videos',p:qp.videos},{n:'Trash',i:'trash',p:qp.trash}];
-  let h='<div class="st">Quick Access</div>';
+  const quick=[{n:'Inicio',i:'folder-home',p:qp.home},{n:'Escritorio',i:'computer',p:qp.desktop},{n:'Documentos',i:'folder-documents',p:qp.documents},{n:'Descargas',i:'folder-downloads',p:qp.downloads},{n:'Música',i:'folder-music',p:qp.music},{n:'Imágenes',i:'folder-pictures',p:qp.pictures},{n:'Videos',i:'folder-videos',p:qp.videos},{n:'Papelera',i:'trash',p:qp.trash}];
+  let h='<div class="st">Acceso rápido</div>';
   for(const q of quick){
     if(!q.p)continue;
     const name=q.p===qp.home||q.p===qp.trash?q.n:(q.p.split('/').filter(Boolean).pop()||q.n);
     h+=`<div class="si${t.path===q.p?' a':''}" onclick="nav('${esc(q.p)}')"><span class="ico">${DvgIcons.asset(q.i)}</span>${escAttr(name)}</div>`;
   }
-  h+=`<div class="st">Favourites <button title="Add favourite" aria-label="Add favourite" onclick="addFav()">${DvgIcons.action('add')}</button></div>`;
+  h+=`<div class="st">Favoritos <button title="Agregar favorito" aria-label="Agregar favorito" onclick="addFav()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<bm.favourites.length;i++){
     const f=bm.favourites[i],n=f.split('/').filter(Boolean).pop()||'/';
-    h+=`<div class="si${t.path===f?' a':''}" onclick="nav('${esc(f)}')"><span class="ico">${DvgIcons.asset('folder-favorite')}</span>${escAttr(n)}<span class="rm" title="Remove favourite" onclick="event.stopPropagation();rmFav(${i})">${DvgIcons.action('close')}</span></div>`;
+    h+=`<div class="si${t.path===f?' a':''}" onclick="nav('${esc(f)}')"><span class="ico">${DvgIcons.asset('folder-favorite')}</span>${escAttr(n)}<span class="rm" title="Quitar favorito" onclick="event.stopPropagation();rmFav(${i})">${DvgIcons.action('close')}</span></div>`;
   }
-  h+=`<div class="st">Bookmarks <button title="Add bookmark" aria-label="Add bookmark" onclick="addBm()">${DvgIcons.action('add')}</button></div>`;
+  h+=`<div class="st">Marcadores <button title="Agregar marcador" aria-label="Agregar marcador" onclick="addBm()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<bm.bookmarks.length;i++){
     const b2=bm.bookmarks[i],n=b2.split('/').filter(Boolean).pop()||'/';
-    h+=`<div class="si${t.path===b2?' a':''}" onclick="nav('${esc(b2)}')"><span class="ico">${DvgIcons.action('bookmark')}</span>${escAttr(n)}<span class="rm" title="Remove bookmark" onclick="event.stopPropagation();rmBmk(${i})">${DvgIcons.action('close')}</span></div>`;
+    h+=`<div class="si${t.path===b2?' a':''}" onclick="nav('${esc(b2)}')"><span class="ico">${DvgIcons.action('bookmark')}</span>${escAttr(n)}<span class="rm" title="Quitar marcador" onclick="event.stopPropagation();rmBmk(${i})">${DvgIcons.action('close')}</span></div>`;
   }
-  h+=`<div class="st">Network <button title="Connect to network folder" aria-label="Connect to network folder" onclick="showNetDlg()">${DvgIcons.action('add')}</button></div>`;
+  h+=`<div class="st">Red <button title="Conectar carpeta de red" aria-label="Conectar carpeta de red" onclick="showNetDlg()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<netLoc.locations.length;i++){
-    const nl=netLoc.locations[i];
-    h+=`<div class="si" onclick="mountNet(${i})"><span class="ico">${DvgIcons.asset(nl.type==='sshfs'?'server':'network')}</span>${escAttr(nl.name||nl.host)}<span class="rm" title="Remove network location" onclick="event.stopPropagation();rmNet(${i})">${DvgIcons.action('close')}</span></div>`;
+    const nl=netLoc.locations[i],state=NetworkManagement.statusFor(nl);
+    const connected=state.state==='connected',busy=state.state==='disconnecting';
+    h+=`<div class="network-location${connected&&t.path.startsWith(state.path+'/')||t.path===state.path?' a':''}"><button class="network-open" onclick="mountNet(${i})" ${busy?'disabled':''} title="${escAttr((connected?'Abrir ':'Conectar ')+(nl.name||nl.host))}"><span class="ico">${DvgIcons.asset(nl.type==='sshfs'?'server':'network')}</span><span class="network-caption"><span>${escAttr(nl.name||nl.host)}</span><small class="network-state network-${state.state}">${escAttr(state.label)}</small></span></button><div class="network-actions">`;
+    if(connected)h+=`<button onclick="disconnectNet(${i})" ${state.canUnmount?'':'disabled'} title="${state.canUnmount?'Desconectar carpeta':'Administrado por el sistema'}" aria-label="Desconectar ${escAttr(nl.name||nl.host)}">Desconectar</button>`;
+    else if(!busy)h+=`<button onclick="mountNet(${i})" title="Volver a conectar">Conectar</button>`;
+    h+=`<button onclick="rmNet(${i})" title="Quitar acceso guardado" aria-label="Quitar acceso ${escAttr(nl.name||nl.host)}">${DvgIcons.action('close')}</button></div></div>`;
   }
-  h+='<div class="st" style="margin-top:8px">System</div>';
-  h+=`<div class="si" onclick="nav('/')"><span class="ico">${DvgIcons.asset('drive')}</span>Root (/)</div>`;
+  h+='<div class="st" style="margin-top:8px">Sistema</div>';
+  h+=`<div class="si" onclick="nav('/')"><span class="ico">${DvgIcons.asset('drive')}</span>Raíz (/)</div>`;
   sb.innerHTML=h;
 }
 
@@ -557,12 +570,12 @@ function renderSB(){
 function buildContent(pane){
   pane=pane||focusedPane();const t=tabOfPane(pane),el=pane.el;if(!t)return;
   const isFocused=(pane===focusedPane());
-  if(!t.filtered.length){el.innerHTML=`<div class="empty"><div class="big">${DvgIcons.asset('folder')}</div><div>This folder is empty</div></div>`;pane.imgMap=new Map();if(isFocused)updStat();return}
+  if(!t.filtered.length){el.innerHTML=`<div class="empty"><div class="big">${DvgIcons.asset('folder')}</div><div>Esta carpeta está vacía</div></div>`;pane.imgMap=new Map();if(isFocused)updStat();return}
 
   // Group
   let groups;
   if(t.groupBy==='type'){groups={};for(const e of t.filtered){const c=fileCategory(e);if(!groups[c])groups[c]=[];groups[c].push(e)}}
-  else if(t.groupBy==='date'){groups={};for(const e of t.filtered){const d=e.modified||'Unknown';if(!groups[d])groups[d]=[];groups[d].push(e)}}
+  else if(t.groupBy==='date'){groups={};for(const e of t.filtered){const d=e.modified||'Desconocida';if(!groups[d])groups[d]=[];groups[d].push(e)}}
   else groups={'':t.filtered};
 
   let html='';
@@ -570,7 +583,7 @@ function buildContent(pane){
     if(gn)html+=`<div class="group-hdr">${escAttr(gn)}</div>`;
     if(t.vm==='list'){
       const ar=col=>t.sortBy===col?(t.sortAsc?'▲':'▼'):'';
-      html+=`<div class="lh"><span class="${t.sortBy==='name'?'sorted':''}" onclick="setSortCol('name')">Name ${ar('name')}</span><span class="${t.sortBy==='size'?'sorted':''}" onclick="setSortCol('size')">Size ${ar('size')}</span><span class="${t.sortBy==='type'?'sorted':''}" onclick="setSortCol('type')">Type ${ar('type')}</span><span class="${t.sortBy==='modified'?'sorted':''}" onclick="setSortCol('modified')">Modified ${ar('modified')}</span></div>`;
+      html+=`<div class="lh"><span class="${t.sortBy==='name'?'sorted':''}" onclick="setSortCol('name')">Nombre ${ar('name')}</span><span class="${t.sortBy==='size'?'sorted':''}" onclick="setSortCol('size')">Tamaño ${ar('size')}</span><span class="${t.sortBy==='type'?'sorted':''}" onclick="setSortCol('type')">Tipo ${ar('type')}</span><span class="${t.sortBy==='modified'?'sorted':''}" onclick="setSortCol('modified')">Modificado ${ar('modified')}</span></div>`;
     }
     const isGrid=t.vm==='grid',isTile=t.vm==='tiles';
     if(isGrid)html+='<div class="gv">';
@@ -593,9 +606,9 @@ function buildContent(pane){
       if(isGrid){
         html+=`<div class="gi ${sel}" ${data} ${click} ${dropAttr}><div class="th">${imgTag}${e.isVideo?'<span class="vbadge">▶</span>':''}</div><div class="fn">${escAttr(e.name)}</div></div>`;
       } else if(isTile){
-        html+=`<div class="ti ${sel}" ${data} ${click} ${dropAttr}><div class="th">${imgTag}</div><div class="tinfo"><div class="tname">${escAttr(e.name)}</div><div class="tmeta">${e.isDirectory?'Folder':fmt(e.size)}</div><div class="tdate">${escAttr(e.modified)}</div></div></div>`;
+        html+=`<div class="ti ${sel}" ${data} ${click} ${dropAttr}><div class="th">${imgTag}</div><div class="tinfo"><div class="tname">${escAttr(e.name)}</div><div class="tmeta">${e.isDirectory?'Carpeta':fmt(e.size)}</div><div class="tdate">${escAttr(e.modified)}</div></div></div>`;
       } else {
-        const tp=e.isDirectory?'Folder':e.isVideo?'Video':e.ext?(e.ext.toUpperCase()+' File'):'File';
+        const tp=e.isDirectory?'Carpeta':e.isVideo?'Video':e.ext?(e.ext.toUpperCase()+' · archivo'):'Archivo';
         html+=`<div class="li ${sel}" ${data} ${click} ${dropAttr}><div class="ln">${imgTag}<span>${escAttr(e.name)}</span></div><span class="lm">${e.isDirectory?'':fmt(e.size)}</span><span class="lm">${escAttr(tp)}</span><span class="lm">${escAttr(isResult?e.searchLoc:e.modified)}</span></div>`;
       }
     }
@@ -735,17 +748,17 @@ function syncSelectionCSS(pane){
 function selAbove(){const t=ct(),names=t.filtered.map(e=>e.name),cur=[...t.sel][0];if(!cur)return;const idx=names.indexOf(cur);for(let i=0;i<=idx;i++)t.sel.add(names[i]);syncSelectionCSS()}
 function selBelow(){const t=ct(),names=t.filtered.map(e=>e.name),cur=[...t.sel].pop();if(!cur)return;const idx=names.indexOf(cur);for(let i=idx;i<names.length;i++)t.sel.add(names[i]);syncSelectionCSS()}
 
-function updTitle(){document.getElementById('ttl').textContent=(ct().path.split('/').filter(Boolean).pop()||'/')+ ' — File Explorer'}
+function updTitle(){document.getElementById('ttl').textContent=(ct().path.split('/').filter(Boolean).pop()||'/')+ ' — Explorador de archivos'}
 function updStat(){const t=ct();
   // Search status: "Searching … N found" while running, "N results" when done, capped note if hit.
   if((t.search||'').trim()){
     let s;
-    if(!t.searchDone) s=`Searching “${t.search}” … ${t.filtered.length} found`;
-    else s=`${t.filtered.length} result${t.filtered.length===1?'':'s'} for “${t.search}”${t.searchCapped?' (limit reached — narrow your search)':''}`;
-    if(t.sel.size)s+=`  |  ${t.sel.size} selected`;
+    if(!t.searchDone) s=`Buscando “${t.search}” … ${t.filtered.length} encontrados`;
+    else s=`${t.filtered.length} resultado${t.filtered.length===1?'':'s'} para “${t.search}”${t.searchCapped?' (límite alcanzado; afina la búsqueda)':''}`;
+    if(t.sel.size)s+=`  |  ${t.sel.size} seleccionados`;
     document.getElementById('status').textContent=s; return;
   }
-  const imgs=t.filtered.filter(e=>e.isImage).length,dirs=t.filtered.filter(e=>e.isDirectory).length,files=t.filtered.length-dirs;let s=`${t.filtered.length} items`;if(dirs)s+=` · ${dirs} folders`;if(files)s+=` · ${files} files`;if(imgs)s+=` · ${imgs} images`;if(t.sel.size)s+=`  |  ${t.sel.size} selected`;document.getElementById('status').textContent=s}
+  const imgs=t.filtered.filter(e=>e.isImage).length,dirs=t.filtered.filter(e=>e.isDirectory).length,files=t.filtered.length-dirs;let s=`${t.filtered.length} elementos`;if(dirs)s+=` · ${dirs} carpetas`;if(files)s+=` · ${files} archivos`;if(imgs)s+=` · ${imgs} imágenes`;if(t.sel.size)s+=`  |  ${t.sel.size} seleccionados`;document.getElementById('status').textContent=s}
 
 // Resource monitor — visible windows update every 10 seconds
 setInterval(async()=>{
@@ -756,7 +769,7 @@ setInterval(async()=>{
     if(el){
       const ramColor=r.rssMB>800?'#e81123':r.rssMB>500?'#f0ad4e':'var(--t3)';
       const cpuColor=r.loadPct>75?'#e81123':r.loadPct>50?'#f0ad4e':'var(--t3)';
-      el.innerHTML=`<span style="color:${ramColor}" title="RAM de la aplicación y WebKit (RSS)">RAM: ${escAttr(r.rssMB)}MB</span><span style="color:${cpuColor}" title="CPU de la aplicación; 100% equivale a un núcleo">CPU: ${escAttr(r.loadPct)}%</span><span style="color:var(--t3)" title="Thumbnails cached in memory">Cached: ${escAttr(r.cached)}</span><span style="color:var(--t3)" title="System free RAM">Free: ${escAttr(r.freeMB)}MB</span>`;
+      el.innerHTML=`<span style="color:${ramColor}" title="RAM de la aplicación y WebKit (RSS)">RAM: ${escAttr(r.rssMB)}MB</span><span style="color:${cpuColor}" title="CPU de la aplicación; 100% equivale a un núcleo">CPU: ${escAttr(r.loadPct)}%</span><span style="color:var(--t3)" title="Miniaturas en memoria">En caché: ${escAttr(r.cached)}</span><span style="color:var(--t3)" title="RAM libre del sistema">Libre: ${escAttr(r.freeMB)}MB</span>`;
     }
   }catch{}
 },10000);
@@ -790,13 +803,13 @@ async function addEntries(paths,t=ct()){
   }
   sortEnt(t);for(const pane of panes){if(tabOfPane(pane)===t)filterEnt(pane);}
 }
-async function newFolder(){const n=await uiPrompt('New folder name:','',{title:'New folder',acceptLabel:'Create'});if(n){if(n.includes('/')||n==='.'||n==='..')return showAppError('Enter a single folder name.');const t=ct(),np=t.path.replace(/\/$/,'')+'/'+n;const r=await api.mkdir(np);if(!r?.ok)return showAppError('Create folder failed: '+(r?.error||'Unknown error'));await addEntries([np],t)}}
+async function newFolder(){const n=await uiPrompt('Nombre de la carpeta:','',{title:'Nueva carpeta',acceptLabel:'Crear'});if(n){if(n.includes('/')||n==='.'||n==='..')return showAppError('Escribe un nombre de carpeta sin barras.');const t=ct(),np=t.path.replace(/\/$/,'')+'/'+n;const r=await api.mkdir(np);if(!r?.ok)return showAppError('No se pudo crear la carpeta: '+(r?.error||'Error desconocido'));await addEntries([np],t)}}
 function renameSel(){const t=ct(),name=[...t.sel][0];if(!name)return;startRename(name)}
 // In-place rename overlay (Windows Explorer F2 behaviour): edit the label, Enter commits, Esc cancels.
 async function startRename(name){
   const t=ct(); const e=t&&t.entries.find(x=>x.name===name); if(!e)return;
   const pane=focusedPane(); let tile=null; pane.el.querySelectorAll('.gi,.li,.ti').forEach(x=>{ if(!tile&&x.getAttribute('data-name')===name)tile=x; });
-  if(!tile){ const nn=await uiPrompt('Rename to:',name,{title:'Rename',acceptLabel:'Rename'}); if(nn&&nn!==name)api.smartRename(e.path,nn).then(r=>{ if(r&&r.ok)loadDir(); else if(r&&r.error)showAppError('Rename failed: '+r.error); }); return; }
+  if(!tile){ const nn=await uiPrompt('Nuevo nombre:',name,{title:'Renombrar',acceptLabel:'Renombrar'}); if(nn&&nn!==name)api.smartRename(e.path,nn).then(r=>{ if(r&&r.ok)loadDir(); else if(r&&r.error)showAppError('No se pudo renombrar: '+r.error); }); return; }
   const label=tile.querySelector('.fn,.tname,.ln span'); if(!label)return;
   const inp=document.createElement('input'); inp.className='rename-input'; inp.value=name; inp.spellcheck=false;
   label.replaceWith(inp); inp.focus();
@@ -804,7 +817,7 @@ async function startRename(name){
   let done=false;
   const commit=async(save)=>{ if(done)return; done=true; const nn=inp.value.trim();
     if(save&&nn&&nn!==name){ const r=await api.smartRename(e.path,nn);
-      if(!r?.ok){ showAppError('Rename failed: '+(r?.error||'Unknown error')); }
+      if(!r?.ok){ showAppError('No se pudo renombrar: '+(r?.error||'Error desconocido')); }
       else { const dir=e.path.slice(0,e.path.lastIndexOf('/')); e.name=nn; e.path=dir+'/'+nn; t.sel=new Set([nn]); } }
     sortEnt(t); filterEnt(focusedPane());
   };
@@ -814,18 +827,18 @@ async function startRename(name){
   inp.addEventListener('click',ev=>ev.stopPropagation());
   inp.addEventListener('dblclick',ev=>ev.stopPropagation());
 }
-async function deleteSel(){const t=ct();if(!t.sel.size)return;if(!await uiConfirm(`Move ${t.sel.size} item(s) to trash?`,{title:'Move to Trash',acceptLabel:'Move to Trash'}))return;const removed=[];for(const n of [...t.sel]){const e=t.entries.find(x=>x.name===n);if(!e)continue;const r=await api.trash(e.path);if(r?.ok){removed.push(n);t.sel.delete(n)}else showAppError('Trash failed: '+n+'\n'+(r?.error||'Unknown error'))}dropEntries(removed,t)}
+async function deleteSel(){const t=ct();if(!t.sel.size)return;if(!await uiConfirm(`¿Mover ${t.sel.size} elementos a la papelera?`,{title:'Mover a la papelera',acceptLabel:'Mover a la papelera'}))return;const removed=[];for(const n of [...t.sel]){const e=t.entries.find(x=>x.name===n);if(!e)continue;const r=await api.trash(e.path);if(r?.ok){removed.push(n);t.sel.delete(n)}else showAppError('No se pudo enviar a la papelera: '+n+'\n'+(r?.error||'Error desconocido'))}dropEntries(removed,t)}
 async function permanentlyDeleteEntries(entries,t=ct()){
   if(!entries.length)return;
   const preview=entries.slice(0,8).map(e=>e.name).join('\n')+(entries.length>8?'\n…':'');
-  if(!await uiConfirm(`Permanently delete ${entries.length} item(s)?\n\n${preview}\n\nFolders include all their contents. This bypasses Trash and cannot be undone.`,{title:'Delete Permanently',acceptLabel:'Delete permanently'}))return;
+  if(!await uiConfirm(`¿Eliminar permanentemente ${entries.length} elementos?\n\n${preview}\n\nSe incluye todo el contenido de las carpetas. No pasarán por la papelera y no se puede deshacer.`,{title:'Eliminar permanentemente',acceptLabel:'Eliminar permanentemente'}))return;
   const removed=[];
   for(const entry of entries){
     try{
       const r=await api.permanentDelete(entry.path,{confirm:true});
       if(r?.ok){removed.push(entry.name);t.sel.delete(entry.name);}
-      else showAppError('Permanent deletion failed: '+entry.name+'\n'+(r?.error||'Unknown error'));
-    }catch(error){showAppError('Permanent deletion failed: '+entry.name+'\n'+error.message);}
+      else showAppError('No se pudo eliminar: '+entry.name+'\n'+(r?.error||'Error desconocido'));
+    }catch(error){showAppError('No se pudo eliminar: '+entry.name+'\n'+error.message);}
   }
   dropEntries(removed,t);
 }
@@ -833,24 +846,25 @@ async function permDeleteSel(){const t=ct();await permanentlyDeleteEntries(t.ent
 async function cutSel(){const t=ct();const paths=[...t.sel].map(n=>t.entries.find(x=>x.name===n)?.path).filter(Boolean);if(!paths.length)return;await api.clipSet({paths,action:'cut'})}
 async function copySel(){const t=ct();const paths=[...t.sel].map(n=>t.entries.find(x=>x.name===n)?.path).filter(Boolean);if(!paths.length)return;await api.clipSet({paths,action:'copy'})}
 async function pasteHere(){
-  const target=ct(),dest=target.path;
-  const clip=await api.clipGet();
-  if(!clip||!clip.paths||!clip.paths.length)return;
-  const successPaths=[], destPaths=[];
-  for(const p of clip.paths){
-    const r=await (clip.action==='cut'?api.moveTo(p,dest):api.smartCopy(p,dest));
-    if(r&&r.ok&&r.action!=='skipped'){ successPaths.push(p); const dn=(r.action==='kept_both'&&r.newName)?r.newName:p.split('/').pop(); destPaths.push(dest.replace(/\/$/,'')+'/'+dn); }
-    else if(!r||!r.ok) showAppError('Failed to paste: '+p.split('/').pop()+'\n'+(r?.error||'Unknown error'));
-  }
-  if(clip.action==='cut'){
-    // moveTo is atomic on one filesystem; failed moves preserve their original and clipboard entry.
-    const moved=new Set(successPaths);
-    clip.paths=clip.paths.filter(path=>!moved.has(path));
-    await api.clipSet({paths:clip.paths,action:clip.paths.length?'cut':''});
-    for(const tab of tabs){if(tab===target)continue;for(const e of tab.entries){if(moved.has(e.path))tab.sel.delete(e.name);}dropEntries(successPaths,tab);}
-  }
-  await addEntries(destPaths,target); // show pasted files instantly (stats only the new files, not the whole dir)
+  const dest=ct()?.path,clip=await api.clipGet();
+  if(dest&&clip?.paths?.length)await Transfers.start(clip.paths,dest,clip.action==='cut'?'move':'copy');
 }
+async function applyTransferResult(result){
+  if(!result.ok||result.action==='skipped')return;
+  if(result.action==='moved'&&!result.sourceRetained){
+    const clip=await api.clipGet();
+    if(clip?.action==='cut'&&clip.paths?.includes(result.source)){
+      const paths=clip.paths.filter(path=>path!==result.source);
+      await api.clipSet({paths,action:paths.length?'cut':''});
+    }
+    for(const tab of tabs){
+      for(const entry of tab.entries)if(entry.path===result.source)tab.sel.delete(entry.name);
+      dropEntries([result.source],tab);
+    }
+  }
+  for(const tab of tabs)await addEntries([result.target],tab);
+}
+Transfers.configure({onResult:applyTransferResult});
 async function setTheme(theme){if(!['light','dark','dvg'].includes(theme))return;settings.theme=theme;applyTheme();renderTB();const r=await api.saveCfg('settings',settings);if(r?.ok===0)showAppError('No se pudo guardar el tema: '+r.error)}
 
 async function addFav(){const p=ct().path;if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);memory.favourites=bm.favourites;await api.memorySave(memory);renderSB()}}
@@ -895,7 +909,7 @@ function changeNetworkProtocol(){
   document.getElementById('nPass').value='';_netServers=[];invalidateNetworkShares();updateNetworkProtocol();
 }
 function clsMod(){const password=document.getElementById('nPass');if(password)password.value='';document.getElementById('modals').innerHTML='';editingNetwork=-1;_netServers=[];_enumShares=[];networkShareContext=null;networkShareRevision++;}
-function netMsg(msg){const el=document.getElementById('netStatus');if(el)el.textContent=msg}
+function netMsg(msg){const el=document.getElementById('netStatus');if(el){el.textContent=msg;delete el.dataset.errorCode;el.setAttribute('role','status');}}
 function invalidateNetworkShares(){_enumShares=[];networkShareContext=null;networkShareRevision++;const folders=document.getElementById('netShares');if(folders)folders.innerHTML='';netMsg('');}
 function networkIdentity(loc){return JSON.stringify([loc.type||'smb',loc.host,loc.port||netDefaultPort(loc.type),loc.user,loc.domain||'']);}
 function networkFolderName(share,type){return type==='sshfs'?(share==='.'?'Carpeta personal':share==='/'?'Raíz del servidor':share):share;}
@@ -956,7 +970,7 @@ function curNetLoc(){
   if(!Number.isInteger(port)||port<1||port>65535)throw new Error('El puerto debe ser un número entre 1 y 65535.');
   return{type,port,name:document.getElementById('nName').value,host:document.getElementById('nHost').value.trim(),domain:type==='sshfs'?'':document.getElementById('nDomain').value||'WORKGROUP',user:document.getElementById('nUser').value,pass:document.getElementById('nPass').value};
 }
-function showNetFail(r){netMsg((r.error||'No se pudo conectar.')+(r.detail?('\n\n'+r.detail):''));const id=['auth','account','pwexpired'].includes(r.code)?'nPass':r.code==='noshare'?'netBrowse':r.code==='offline'?'nHost':null;const status=document.getElementById('netStatus');if(id&&status?.dataset.busy)status.dataset.focus=id;else if(id){const field=document.getElementById(id);field?.focus();if(field?.select)field.select();}}
+function showNetFail(r){netMsg((r.error||'No se pudo conectar.')+(r.detail?('\n\n'+r.detail):''));const id=['auth','account','pwexpired'].includes(r.code)?'nPass':r.code==='noshare'?'netBrowse':r.code==='offline'?'nHost':null;const status=document.getElementById('netStatus');if(status){status.dataset.errorCode=r.code||'unknown';status.setAttribute('role','alert');}if(id&&status?.dataset.busy)status.dataset.focus=id;else if(id){const field=document.getElementById(id);field?.focus();if(field?.select)field.select();}}
 async function pickShares(){return networkTask(async active=>{
   invalidateNetworkShares();
   const loc=curNetLoc(),revision=networkShareRevision,identity=networkIdentity(loc);
@@ -985,19 +999,45 @@ async function useShare(shareIndex){return networkTask(async active=>{
   const existing=index>=0&&sameLocation(netLoc.locations[index])?index:netLoc.locations.findIndex(sameLocation);
   if(existing>=0)netLoc.locations[existing]=loc;else netLoc.locations.push(loc);
   const saved=await api.saveCfg('networks',netLoc);if(!active())return;if(saved?.ok===0)return showNetFail(saved);
-  renderSB();clsMod();nav(r.mountPath);
+  await NetworkManagement.refresh();renderSB();clsMod();nav(r.mountPath);
 });}
-async function rmNet(i){netLoc.locations.splice(i,1);await api.saveCfg('networks',netLoc);renderSB()}
+NetworkManagement.configure({
+  render(){if(ct())renderSB();},
+  onDisconnected(path){
+    for(let i=0;i<panes.length;i++){
+      const tab=tabOfPane(panes[i]);
+      if(tab&&(tab.path===path||tab.path.startsWith(path+'/')))navPane(i,qp.home).catch(showAppError);
+    }
+  }
+});
+// A local mount-table refresh is cheap; no probes or credentials are sent in the background.
+setInterval(()=>{if(!document.hidden&&netLoc.locations.length)NetworkManagement.refresh();},15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&netLoc.locations.length)NetworkManagement.refresh();});
+async function rmNet(i){
+  const loc=netLoc.locations[i];if(!loc)return;
+  if(!await uiConfirm('Se quitará el acceso guardado a «'+(loc.name||loc.host)+'». La conexión actual seguirá disponible.',{title:'Quitar acceso de red',acceptLabel:'Quitar acceso'}))return;
+  const index=netLoc.locations.indexOf(loc);if(index<0)return;
+  netLoc.locations.splice(index,1);await api.saveCfg('networks',netLoc);renderSB();
+}
+async function disconnectNet(i){
+  const loc=netLoc.locations[i];if(!loc)return;
+  const result=await NetworkManagement.unmount(loc);
+  if(!result?.ok)showAppError(result?.error||'No se pudo desconectar la carpeta.');
+}
 async function mountNet(i){
   const loc=netLoc.locations[i];if(!loc)return;
-  // If we have a saved mountPath that still exists, go directly there
-  if(loc.mountPath){try{const r=await api.stat(loc.mountPath);if(r?.ok&&r.stats.isDirectory){nav(loc.mountPath);return}}catch{}}
-  // Otherwise try to (re)mount — like Windows reconnecting a mapped drive on access.
-  if(loc.user||loc.type==='sshfs'){showNetDlg(loc,i);netMsg(loc.type==='sshfs'?'Pulsa Ver carpetas para conectar con tus llaves SSH, o introduce una contraseña.':'Introduce tu contraseña y pulsa Ver carpetas para volver a conectar.');document.getElementById('nPass').focus();return;}
-  const r=await api.netMount(loc);
-  if(r.ok){loc.mountPath=r.mountPath;await api.saveCfg('networks',netLoc);nav(r.mountPath)}
-  else if(r.code==='auth'||r.code==='account'){showNetDlg(loc,i);showNetFail(r)}
-  else showAppError('Could not connect to '+(loc.name||loc.host)+':\n\n'+(r.error||'')+(r.detail?('\n\n'+r.detail):''))
+  const snapshot=await NetworkManagement.refresh();
+  if(!snapshot?.ok)return showAppError(snapshot?.error||'No se pudo comprobar la conexión.');
+  const state=NetworkManagement.statusFor(loc);
+  if(state.state==='connected'){await nav(state.path);return;}
+  if(state.state==='disconnecting')return;
+  if(loc.user||loc.type==='sshfs'){
+    showNetDlg(loc,i);netMsg(loc.type==='sshfs'?'Pulsa Ver carpetas para conectar con tus llaves SSH, o introduce una contraseña.':'Introduce tu contraseña y pulsa Ver carpetas para volver a conectar.');document.getElementById('nPass').focus();return;
+  }
+  const result=await api.netMount(loc);
+  if(result?.ok){loc.mountPath=result.mountPath;await api.saveCfg('networks',netLoc);await NetworkManagement.refresh();await nav(result.mountPath);}
+  else if(result?.code==='auth'||result?.code==='account'){showNetDlg(loc,i);showNetFail(result);}
+  else showAppError('No se pudo conectar a '+(loc.name||loc.host)+': '+(result?.error||''));
 }
 
 // ═══ DRAG & DROP (pane-aware) ═══
@@ -1007,7 +1047,7 @@ function droppedPath(f){ try{ return api.pathForFile(f); }catch{ return f&&f.pat
 // EXTERNAL drops (from Nemo, desktop, other apps) onto a folder tile — real HTML5 drag events.
 function dov(ev){ev.preventDefault();ev.dataTransfer.dropEffect='copy';ev.currentTarget.classList.add('dov')}
 function dlv(ev){ev.currentTarget.classList.remove('dov')}
-async function drp(ev,dest){ev.preventDefault();ev.stopPropagation();ev.currentTarget.classList.remove('dov');const pane=paneOfEl(ev.currentTarget);const files=ev.dataTransfer.files;if(files&&files.length){for(const f of files){const fp=droppedPath(f);if(fp)await api.smartCopy(fp,dest)}if(pane)await loadDirInto(pane);}}
+async function drp(ev,dest){ev.preventDefault();ev.stopPropagation();ev.currentTarget.classList.remove('dov');const paths=Array.from(ev.dataTransfer.files||[]).map(droppedPath).filter(Boolean);await Transfers.start(paths,dest);}
 // GLOBAL GUARD: dropping a file on the toolbar/sidebar/titlebar would navigate to file:// and blank
 // the window. Block the default everywhere; real drop targets are wired per-pane in wirePane().
 window.addEventListener('dragover',e=>e.preventDefault());
@@ -1030,7 +1070,7 @@ function clearDropHi(){document.querySelectorAll('.gi.dov,.li.dov,.ti.dov').forE
 function wirePane(pane){
   const el=pane.el;
   el.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy'});
-  el.addEventListener('drop',async e=>{e.preventDefault();const t=tabOfPane(pane);const files=e.dataTransfer.files;if(files&&files.length&&t){for(const f of files){const fp=droppedPath(f);if(fp)await api.smartCopy(fp,t.path)}await loadDirInto(pane);}});
+  el.addEventListener('drop',async e=>{e.preventDefault();const t=tabOfPane(pane);if(t)await Transfers.start(Array.from(e.dataTransfer.files||[]).map(droppedPath).filter(Boolean),t.path);});
   el.addEventListener('mousedown',e=>{
     if(e.button!==0)return;
     const tile=e.target.closest('.gi,.li,.ti');
@@ -1098,9 +1138,7 @@ document.addEventListener('mouseup',async e=>{
   paths=paths.filter(p=>p&&p!==dest);
   if(!paths.length)return;
   const move=!e.ctrlKey; // default = move; hold Ctrl = copy
-  for(const p of paths){const r=await (move?api.moveTo(p,dest):api.smartCopy(p,dest));if(!r?.ok)showAppError((move?'Move failed: ':'Copy failed: ')+(r?.error||p));}
-  if(panes[st.srcPaneIdx])await loadDirInto(panes[st.srcPaneIdx]);                       // source files moved out
-  if(destPaneIdx>=0&&destPaneIdx!==st.srcPaneIdx)await loadDirInto(panes[destPaneIdx]);  // empty-area drop target
+  await Transfers.start(paths,dest,move?'move':'copy');
 });
 // The GTK pointer event hands off near the edge, while the compositor still owns the gesture.
 api.onNativeDrag(event=>{
@@ -1110,39 +1148,40 @@ api.onNativeDrag(event=>{
 
 // ═══ CONTEXT MENU ═══
 function showCtx(ev,path,isDir,isImage,isVideo){ev.preventDefault();ev.stopPropagation();const m=document.getElementById('ctx');let h='';
-h+=`<button class="ci" onclick="openItem('${esc(path)}',${isDir},${isImage});hideCtx()">${DvgIcons.action('folder')} Open</button>`;
-if(isDir)h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${DvgIcons.action('add')} Open in New Tab</button>`;
-if(isImage)h+=`<button class="ci" onclick="openItem('${esc(path)}',false,true);hideCtx()">${DvgIcons.action('image')} View in Photos</button>`;
-h+=`<button class="ci" onclick="api.openTerminal('${esc(isDir?path:ct().path)}');hideCtx()">${DvgIcons.action('terminal')} Terminal Here</button>`;
+h+=`<button class="ci" onclick="openItem('${esc(path)}',${isDir},${isImage});hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
+if(isDir)h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${DvgIcons.action('add')} Abrir en nueva pestaña</button>`;
+if(!isDir)h+=`<button class="ci" onclick="QuickPreview.open('${esc(path)}');hideCtx()">${DvgIcons.action('image')} Vista rápida <span style="margin-left:auto">Espacio</span></button>`;
+if(isImage)h+=`<button class="ci" onclick="openItem('${esc(path)}',false,true);hideCtx()">${DvgIcons.action('image')} Ver en Fotos</button>`;
+h+=`<button class="ci" onclick="api.openTerminal('${esc(isDir?path:ct().path)}');hideCtx()">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
 h+='<div class="csp"></div>';
-h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'cut'});hideCtx()">${DvgIcons.action('cut')} Cut</button>`;
-h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'copy'});hideCtx()">${DvgIcons.action('copy')} Copy</button>`;
+h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'cut'});hideCtx()">${DvgIcons.action('cut')} Cortar</button>`;
+h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'copy'});hideCtx()">${DvgIcons.action('copy')} Copiar</button>`;
 h+='<div class="csp"></div>';
-h+=`<button class="ci" onclick="renCtx('${esc(path)}')">${DvgIcons.action('rename')} Rename</button>`;
-h+=`<button class="ci" onclick="delCtx('${esc(path)}')">${DvgIcons.action('trash')} Trash</button>`;
-h+=`<button class="ci" onclick="permDelCtx('${esc(path)}')">${DvgIcons.action('warning')} Delete Permanently</button>`;
+h+=`<button class="ci" onclick="renCtx('${esc(path)}')">${DvgIcons.action('rename')} Renombrar</button>`;
+h+=`<button class="ci" onclick="delCtx('${esc(path)}')">${DvgIcons.action('trash')} Papelera</button>`;
+h+=`<button class="ci" onclick="permDelCtx('${esc(path)}')">${DvgIcons.action('warning')} Eliminar permanentemente</button>`;
 h+='<div class="csp"></div>';
-h+=`<button class="ci" onclick="selAbove();hideCtx()">${DvgIcons.action('up')} Select all above</button>`;
-h+=`<button class="ci" onclick="selBelow();hideCtx()">${DvgIcons.action('down')} Select all below</button>`;
-if(isDir){h+='<div class="csp"></div>';h+=`<button class="ci" onclick="addFavP('${esc(path)}')">${DvgIcons.action('star')} Favourite</button>`;h+=`<button class="ci" onclick="addBmP('${esc(path)}')">${DvgIcons.action('bookmark')} Bookmark</button>`}
-h+='<div class="csp"></div>';h+=`<button class="ci" onclick="showProps('${esc(path)}')">${DvgIcons.action('info')} Properties</button>`;
-h+=`<button class="ci" onclick="showOpenWith('${esc(path)}')">${DvgIcons.action('tools')} Open With...</button>`;
+h+=`<button class="ci" onclick="selAbove();hideCtx()">${DvgIcons.action('up')} Seleccionar anteriores</button>`;
+h+=`<button class="ci" onclick="selBelow();hideCtx()">${DvgIcons.action('down')} Seleccionar siguientes</button>`;
+if(isDir){h+='<div class="csp"></div>';h+=`<button class="ci" onclick="addFavP('${esc(path)}')">${DvgIcons.action('star')} Favorito</button>`;h+=`<button class="ci" onclick="addBmP('${esc(path)}')">${DvgIcons.action('bookmark')} Marcador</button>`}
+h+='<div class="csp"></div>';h+=`<button class="ci" onclick="showProps('${esc(path)}')">${DvgIcons.action('info')} Propiedades</button>`;
+h+=`<button class="ci" onclick="showOpenWith('${esc(path)}')">${DvgIcons.action('tools')} Abrir con…</button>`;
 m.innerHTML=h;m.style.left=Math.min(ev.clientX,innerWidth-220)+'px';m.style.top=Math.min(ev.clientY,innerHeight-300)+'px';m.style.display='block'}
 function hideCtx(){document.getElementById('ctx').style.display='none'}
 // Use mousedown instead of click — click fires after contextmenu and hides the menu immediately
 document.addEventListener('mousedown',e=>{if(e.button===0&&!e.target.closest('.ctx'))hideCtx()});
 function renCtx(p){hideCtx();startRename(p.split('/').pop())}
-async function delCtx(p){hideCtx();if(await uiConfirm(`Trash "${p.split('/').pop()}"?`,{title:'Move to Trash',acceptLabel:'Move to Trash'})){const r=await api.trash(p);if(!r?.ok)return showAppError('Trash failed: '+(r?.error||'Unknown error'));ct().sel=new Set();dropEntries([p])}}
+async function delCtx(p){hideCtx();if(await uiConfirm(`¿Enviar "${p.split('/').pop()}" a la papelera?`,{title:'Mover a la papelera',acceptLabel:'Mover a la papelera'})){const r=await api.trash(p);if(!r?.ok)return showAppError('No se pudo enviar a la papelera: '+(r?.error||'Error desconocido'));ct().sel=new Set();dropEntries([p])}}
 async function permDelCtx(p){hideCtx();const t=ct();const entry=t.entries.find(e=>e.path===p)||{path:p,name:p.split('/').pop()};await permanentlyDeleteEntries([entry],t);}
-async function showProps(p){hideCtx();const r=await api.stat(p);if(r.ok){const s=r.stats;await uiAlert(`Path: ${p}\nSize: ${fmt(s.size)}\nCreated: ${s.created?.split('T')[0]||'N/A'}\nModified: ${s.modified?.split('T')[0]||'N/A'}\nPermissions: ${s.permissions}`)}}
+async function showProps(p){hideCtx();const r=await api.stat(p);if(r.ok){const s=r.stats;await uiAlert(`Ruta: ${p}\nTamaño: ${fmt(s.size)}\nCreado: ${s.created?.split('T')[0]||'N/A'}\nModificado: ${s.modified?.split('T')[0]||'N/A'}\nPermisos: ${s.permissions}`)}}
 async function addFavP(p){if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
 async function addBmP(p){if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
 async function showOpenWith(p){
   hideCtx();const apps=await api.getAppsForFile(p);
-  if(!apps.length){showAppError('No applications found for this file type');return}
-  const m=document.getElementById('ctx');let h='<div style="padding:6px 16px;font-size:11px;color:var(--t3);font-weight:600">OPEN WITH</div>';
+  if(!apps.length){showAppError('No se encontraron aplicaciones para este tipo de archivo');return}
+  const m=document.getElementById('ctx');let h='<div style="padding:6px 16px;font-size:11px;color:var(--t3);font-weight:600">ABRIR CON</div>';
   for(const app of apps){h+=`<button class="ci" onclick="api.openWith('${esc(p)}','${esc(app.desktop)}');hideCtx()">${app.isDefault?DvgIcons.action('star'):''} ${escAttr(app.name)}</button>`}
-  h+=`<div class="csp"></div><button class="ci" onclick="api.openFile('${esc(p)}');hideCtx()">${DvgIcons.action('open')} System Default</button>`;
+  h+=`<div class="csp"></div><button class="ci" onclick="api.openFile('${esc(p)}');hideCtx()">${DvgIcons.action('open')} Aplicación predeterminada</button>`;
   m.innerHTML=h;m.style.display='block'}
 
 // ═══ KEYBOARD ═══
@@ -1151,13 +1190,14 @@ if(window.api&&window.api.onFullScreen) window.api.onFullScreen(on=>{ fxIsFS=on;
 document.addEventListener('keydown',e=>{
   if(e.key==='F11'){ e.preventDefault(); if(window.api&&api.winToggleFullScreen)api.winToggleFullScreen(); return; }
   if(e.key==='Escape'&&fxIsFS){ if(window.api&&api.winSetFullScreen)api.winSetFullScreen(false); return; }
-  if(document.querySelector('.modal-bg'))return;
+  if(document.querySelector('.modal-bg')||window.QuickPreview?.isOpen()||e.target.closest?.('.transfer-panel'))return;
   const inEditable=/^(input|textarea|select)$/i.test(e.target.tagName)||e.target.isContentEditable;
   // Address-bar / search shortcuts work regardless of focus
   if(e.ctrlKey&&(e.key==='l'||e.key==='L')){e.preventDefault();editAddress();return;}
   if(e.altKey&&(e.key==='d'||e.key==='D')){e.preventDefault();editAddress();return;}
   if(e.ctrlKey&&(e.key==='f'||e.key==='F')){e.preventDefault();const s=document.getElementById('searchBox');if(s){s.focus();s.select();}return;}
-  if(inEditable)return; // an input has focus — let it handle keys
+  if(inEditable||e.target.closest?.('button'))return; // preserve native control keys
+  if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();const t=ct(),entry=t?.filtered.find(item=>t.sel.has(item.name));if(entry&&!entry.isDirectory)QuickPreview.open(entry);return;}
   if(e.key==='Backspace'||(e.altKey&&e.key==='ArrowLeft')){e.preventDefault();goBack();return;}
   if(e.altKey&&e.key==='ArrowRight'){e.preventDefault();goFwd();return;}
   if(e.altKey&&e.key==='ArrowUp'){e.preventDefault();goUp();return;}
@@ -1202,7 +1242,7 @@ function typeAhead(ch){
 
 function showDebugLog(){
   const last50=debugLines.slice(-50).map(d=>JSON.stringify(d)).join('\n');
-  document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal" style="width:600px;max-height:80vh;overflow:auto"><h3>${DvgIcons.action('bug')} Thumbnail Debug Log (last 50)</h3><pre style="font-size:11px;color:var(--t2);white-space:pre-wrap;max-height:50vh;overflow:auto;background:var(--hv);padding:8px;border-radius:4px">${escAttr(last50||'No events logged yet')}</pre><div class="mbtns"><button class="mbtn s" onclick="clearThumbCache()">${DvgIcons.action('trash')} Clear Thumb Cache</button><button class="mbtn s" onclick="clsMod()">Close</button></div></div></div>`;
+  document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal" style="width:600px;max-height:80vh;overflow:auto"><h3>${DvgIcons.action('bug')} Registro de miniaturas (últimos 50 eventos)</h3><pre style="font-size:11px;color:var(--t2);white-space:pre-wrap;max-height:50vh;overflow:auto;background:var(--hv);padding:8px;border-radius:4px">${escAttr(last50||'Todavía no hay eventos')}</pre><div class="mbtns"><button class="mbtn s" onclick="clearThumbCache()">${DvgIcons.action('trash')} Limpiar miniaturas</button><button class="mbtn s" onclick="clsMod()">Cerrar</button></div></div></div>`;
 }
 
 async function clearThumbCache(){
@@ -1217,8 +1257,7 @@ api.onNativeDrop(async data=>{
   const ratio=devicePixelRatio||1, target=document.elementFromPoint(data.position.x/ratio,data.position.y/ratio);
   const tile=target?.closest('[data-isdir="1"]'), pane=paneOfEl(target)||focusedPane();
   if(!pane)return;const dest=tile?.dataset.path||tabOfPane(pane)?.path;if(!dest)return;
-  for(const path of data.paths){const r=await api.smartCopy(path,dest);if(!r?.ok)showAppError('Copy failed: '+(r?.error||path));}
-  await loadDirInto(pane);
+  await Transfers.start(data.paths,dest);
 }).catch(showAppError);
 init().catch(showAppError);
 </script>

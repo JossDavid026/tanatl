@@ -41,7 +41,7 @@ impl PartialEq for Snapshot {
 }
 
 fn changed() -> io::Error {
-    io::Error::other("Source changed during the operation; its remaining data was retained")
+    io::Error::other("Los datos cambiaron durante la operación; se conservó su contenido")
 }
 fn same_identity(a: &Metadata, b: &Metadata) -> bool {
     a.dev() == b.dev() && a.ino() == b.ino() && a.file_type() == b.file_type()
@@ -185,7 +185,7 @@ fn mount_id(path: &Path) -> io::Result<u64> {
     if stat.stx_mask & rustix::fs::StatxFlags::MNT_ID.bits() == 0 {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Filesystem mount identity is unavailable",
+            "No se pudo identificar el sistema de archivos",
         ));
     }
     Ok(stat.stx_mnt_id)
@@ -213,8 +213,31 @@ fn capture_with_policy(
         depth,
         &mut BTreeMap::new(),
         strict_metadata,
+        &mut |_, _| Ok(()),
     )
 }
+
+type ProgressCallback<'a> = dyn FnMut(u64, &Path) -> io::Result<()> + 'a;
+
+fn capture_controlled(
+    path: &Path,
+    device: u64,
+    destination: Option<&Path>,
+    strict_metadata: bool,
+    progress: &mut ProgressCallback<'_>,
+) -> io::Result<Snapshot> {
+    capture_inner(
+        path,
+        device,
+        mount_id(path)?,
+        destination,
+        0,
+        &mut BTreeMap::new(),
+        strict_metadata,
+        progress,
+    )
+}
+#[allow(clippy::too_many_arguments)]
 fn capture_inner(
     path: &Path,
     device: u64,
@@ -223,16 +246,18 @@ fn capture_inner(
     depth: usize,
     hardlinks: &mut BTreeMap<(u64, u64), PathBuf>,
     strict_metadata: bool,
+    progress: &mut ProgressCallback<'_>,
 ) -> io::Result<Snapshot> {
+    progress(0, path)?;
     if depth > 256 {
         return Err(io::Error::other(
-            "Directory nesting exceeds the safe operation limit",
+            "La carpeta supera el límite de profundidad",
         ));
     }
     let before = fs::symlink_metadata(path)?;
     if before.dev() != device || mount_id(path)? != mount {
         return Err(io::Error::other(
-            "Refusing to traverse a nested filesystem mount",
+            "No se pueden transferir montajes anidados dentro de una carpeta",
         ));
     }
     let attrs = attributes(path)?;
@@ -265,6 +290,7 @@ fn capture_inner(
                     depth + 1,
                     hardlinks,
                     strict_metadata,
+                    progress,
                 )?,
             );
         }
@@ -324,6 +350,14 @@ fn capture_inner(
             if length == 0 {
                 break;
             }
+            progress(
+                if destination.is_some() {
+                    length as u64
+                } else {
+                    0
+                },
+                path,
+            )?;
             hash.update(&buffer[..length]);
             if let Some(output) = output.as_mut() {
                 output.write_all(&buffer[..length])?;
@@ -338,7 +372,7 @@ fn capture_inner(
         Kind::File(hash.finalize().into())
     } else {
         return Err(io::Error::new(io::ErrorKind::Unsupported,
-            "Only regular files, directories and symbolic links can be transferred or permanently deleted"));
+            "Solo se pueden transferir o eliminar permanentemente archivos normales, carpetas y enlaces simbólicos"));
     };
     if !same_metadata(&before, &fs::symlink_metadata(path)?, true) || attrs != attributes(path)? {
         return Err(changed());
@@ -369,7 +403,7 @@ fn verify_copy_with_policy(
             || expected.attributes != actual.attributes)
     {
         return Err(io::Error::other(
-            "Copied metadata did not verify; source retained",
+            "No se verificaron los metadatos de la copia; se conservó el origen",
         ));
     }
     match (&expected.kind, &actual.kind) {
@@ -382,7 +416,7 @@ fn verify_copy_with_policy(
         (Kind::Link(a), Kind::Link(b)) if a == b => (),
         _ => {
             return Err(io::Error::other(
-                "Copied content did not verify; source retained",
+                "El contenido de la copia no se verificó; se conservó el origen",
             ))
         }
     }
@@ -477,7 +511,9 @@ fn publish(
             Err(error) => return Err(error.into()),
         }
     }
-    Err(io::Error::other("Too many destination name collisions"))
+    Err(io::Error::other(
+        "Hay demasiados archivos con el mismo nombre en el destino",
+    ))
 }
 
 pub(super) fn copy_or_move_across(
@@ -493,12 +529,16 @@ fn transfer_with_checkpoint(
     moving: bool,
     checkpoint: impl FnOnce() -> io::Result<()>,
 ) -> Result<Value, String> {
-    let source_parent = directory(source.parent().ok_or("Source parent unavailable")?)
-        .map_err(|e| e.to_string())?;
+    let source_parent = directory(
+        source
+            .parent()
+            .ok_or("No se pudo acceder a la carpeta de origen")?,
+    )
+    .map_err(|e| e.to_string())?;
     let destination_parent = directory(destination).map_err(|e| e.to_string())?;
     let name = source
         .file_name()
-        .ok_or("Cannot transfer a filesystem root")?;
+        .ok_or("No se puede transferir la raíz de un sistema de archivos")?;
     let source_path = anchored(&source_parent).join(name);
     let destination_path = anchored(&destination_parent);
     let stage = tempfile::Builder::new()
@@ -527,10 +567,12 @@ fn transfer_with_checkpoint(
             if fs::symlink_metadata(&staged).is_ok() {
                 if let Err(cleanup) = cleanup_owned_tree(&staged) {
                     let retained = stage.keep();
-                    return Err(format!("Transfer failed: {error}; source retained. Partial staging remains at {}: {cleanup}", destination.join(retained.file_name().unwrap()).display()));
+                    return Err(format!("La transferencia falló: {error}; se conservó el origen. La copia parcial está en {}: {cleanup}", destination.join(retained.file_name().unwrap()).display()));
                 }
             }
-            return Err(format!("Transfer failed; source retained: {error}"));
+            return Err(format!(
+                "La transferencia falló; se conservó el origen: {error}"
+            ));
         }
     };
     let published_result = publish(
@@ -544,16 +586,18 @@ fn transfer_with_checkpoint(
         Err(error) => {
             if let Err(cleanup) = cleanup_owned_tree(&staged) {
                 let retained = stage.keep();
-                return Err(format!("Publishing copy failed: {error}; source retained. Partial staging remains at {}: {cleanup}", destination.join(retained.file_name().unwrap()).display()));
+                return Err(format!("No se pudo publicar la copia: {error}; se conservó el origen. La copia parcial está en {}: {cleanup}", destination.join(retained.file_name().unwrap()).display()));
             }
-            return Err(format!("Publishing copy failed; source retained: {error}"));
+            return Err(format!(
+                "No se pudo publicar la copia; se conservó el origen: {error}"
+            ));
         }
     };
     let published = destination.join(&published_name);
     // A durable destination (including its directory entry) precedes retirement.
     destination_parent.sync_all().map_err(|e| {
         format!(
-            "Copy exists at {}; source retained because directory sync failed: {e}",
+            "La copia está en {}; se conservó el origen porque no se pudo sincronizar la carpeta: {e}",
             published.display()
         )
     })?;
@@ -566,9 +610,289 @@ fn transfer_with_checkpoint(
         json!({"ok":1,"action":"kept_both","newName":published_name.to_string_lossy()})
     };
     if !moving && metadata_warning {
-        result["metadataWarnings"] = json!(["The copy was verified, but destination ownership, permissions, timestamps, extended attributes or hardlink identity differ from the source."]);
+        result["metadataWarnings"] = json!(["El contenido de la copia se verificó, pero el propietario, los permisos, las fechas, los atributos extendidos o los enlaces físicos del destino difieren del origen."]);
     }
     Ok(result)
+}
+
+/// The decision is tied to the complete tree shown to the user, including inode
+/// identity. Reusing a stale conflict cannot authorize overwriting a new entry.
+pub(crate) struct ReplacementGuard(Box<Snapshot>);
+pub(crate) enum PublishChoice {
+    New,
+    KeepBoth,
+    Replace(ReplacementGuard),
+}
+pub(crate) struct TransferFailure {
+    pub message: String,
+    pub published: Option<Value>,
+}
+impl From<String> for TransferFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            published: None,
+        }
+    }
+}
+pub(crate) fn replacement_guard(
+    target: &Path,
+    progress: &mut ProgressCallback<'_>,
+) -> io::Result<ReplacementGuard> {
+    let metadata = fs::symlink_metadata(target)?;
+    capture_controlled(target, metadata.dev(), None, true, progress)
+        .map(|snapshot| ReplacementGuard(Box::new(snapshot)))
+}
+
+/// Copy and verify privately, then publish one complete entry. Cancellation is
+/// observed throughout hashing/copying and immediately before publication.
+/// `before_publish(true)` enters the commit boundary; `false` reopens cancellation
+/// when a cross-device rename must fall back to private copying.
+pub(crate) fn transfer_managed(
+    source: &Path,
+    destination: &Path,
+    moving: bool,
+    choice: PublishChoice,
+    progress: &mut ProgressCallback<'_>,
+    before_publish: &mut dyn FnMut(bool) -> io::Result<()>,
+) -> Result<Value, TransferFailure> {
+    let failure = |error: io::Error| {
+        TransferFailure::from(format!(
+            "No se completó la transferencia; se conservó el origen: {error}"
+        ))
+    };
+    let source_parent =
+        directory(source.parent().ok_or_else(|| {
+            TransferFailure::from("El origen no tiene carpeta padre".to_string())
+        })?)
+        .map_err(failure)?;
+    let destination_parent = directory(destination).map_err(failure)?;
+    let name = source.file_name().ok_or_else(|| {
+        TransferFailure::from("No se puede transferir la raíz del sistema".to_string())
+    })?;
+    let selected = anchored(&source_parent).join(name);
+    let target = anchored(&destination_parent).join(name);
+    if moving && !matches!(&choice, PublishChoice::Replace(_)) {
+        let metadata = fs::symlink_metadata(&selected).map_err(failure)?;
+        progress(0, source).map_err(failure)?;
+        before_publish(true).map_err(failure)?;
+        match rename_managed(
+            &selected,
+            &destination_parent,
+            name,
+            metadata.is_dir(),
+            matches!(&choice, PublishChoice::KeepBoth),
+        ) {
+            Ok(Some(published_name)) => {
+                let published_path = destination.join(published_name);
+                let result = json!({"ok":1,"source":source,"target":published_path,"action":"moved","sourceRetained":false});
+                if let Err(error) = destination_parent
+                    .sync_all()
+                    .and_then(|()| source_parent.sync_all())
+                {
+                    return Err(TransferFailure { message:format!("El archivo ya se movió a {}, pero no se pudieron sincronizar las carpetas: {error}",published_path.display()), published:Some(result) });
+                }
+                return Ok(result);
+            }
+            Ok(None) => before_publish(false).map_err(failure)?,
+            Err(error) => return Err(failure(error)),
+        }
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".fluent-transfer-")
+        .tempdir_in(anchored(&destination_parent))
+        .map_err(failure)?;
+    let staged = stage.path().join("payload");
+    let prepared = (|| -> io::Result<(Snapshot, bool)> {
+        let metadata = fs::symlink_metadata(&selected)?;
+        let snapshot =
+            capture_controlled(&selected, metadata.dev(), Some(&staged), moving, progress)?;
+        let copied = capture_controlled(
+            &staged,
+            fs::symlink_metadata(&staged)?.dev(),
+            None,
+            true,
+            progress,
+        )?;
+        verify_copy_with_policy(&snapshot, &copied, moving)?;
+        let metadata_warning = !metadata_copied_exactly(&snapshot, &copied);
+        verify_source(
+            &snapshot,
+            &capture_controlled(&selected, metadata.dev(), None, true, progress)?,
+            false,
+        )?;
+        progress(0, source)?;
+        Ok((snapshot, metadata_warning))
+    })();
+    let (snapshot, metadata_warning) = match prepared {
+        Ok(value) => value,
+        Err(error) => return Err(cleanup_transfer_failure(stage, &staged, destination, error)),
+    };
+    let staged_identity = fs::symlink_metadata(&staged).map_err(failure)?;
+    let mut previous = None;
+    let published = match choice {
+        PublishChoice::KeepBoth => before_publish(true).and_then(|()| {
+            publish(
+                &staged,
+                &destination_parent,
+                name,
+                snapshot.metadata.is_dir(),
+            )
+            .map(|(name, _)| name)
+        }),
+        PublishChoice::New => before_publish(true).and_then(|()| {
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                &staged,
+                &destination_parent,
+                name,
+                RenameFlags::NOREPLACE,
+            )
+            .map(|()| name.to_owned())
+            .map_err(Into::into)
+        }),
+        PublishChoice::Replace(expected) => {
+            (|| -> io::Result<OsString> {
+                if same_identity(&snapshot.metadata, &expected.0.metadata) {
+                    return Err(io::Error::other("No se puede reemplazar el archivo de origen; elige conservar ambos u omitir"));
+                }
+                let actual =
+                    capture_controlled(&target, expected.0.metadata.dev(), None, true, progress)?;
+                verify_source(&expected.0, &actual, false)?;
+                progress(0, source)?;
+                before_publish(true)?;
+                rustix::fs::renameat_with(
+                    rustix::fs::CWD,
+                    &staged,
+                    &destination_parent,
+                    name,
+                    RenameFlags::EXCHANGE,
+                )?;
+                // A concurrent replacement in the final check/exchange gap must
+                // be restored, never discarded by the staging destructor.
+                let verification = capture(&staged, expected.0.metadata.dev(), None, 0)
+                    .and_then(|actual| verify_source(&expected.0, &actual, true));
+                if let Err(error) = verification {
+                    let ours = fs::symlink_metadata(&target)?;
+                    if !same_identity(&staged_identity, &ours) {
+                        return Err(io::Error::other("El destino cambió durante el reemplazo"));
+                    }
+                    rustix::fs::renameat_with(
+                        rustix::fs::CWD,
+                        &staged,
+                        &destination_parent,
+                        name,
+                        RenameFlags::EXCHANGE,
+                    )?;
+                    return Err(error);
+                }
+                previous = Some(expected);
+                Ok(name.to_owned())
+            })()
+        }
+    };
+    let published_name = match published {
+        Ok(name) => name,
+        Err(error) => {
+            if let Ok(remaining) = fs::symlink_metadata(&staged) {
+                if !same_identity(&staged_identity, &remaining) {
+                    let retained = stage.keep();
+                    return Err(TransferFailure::from(format!("No se reemplazó el destino: {error}. Datos conservados para recuperación en {}", destination.join(retained.file_name().unwrap()).display())));
+                }
+            }
+            return Err(cleanup_transfer_failure(stage, &staged, destination, error));
+        }
+    };
+    let published_path = destination.join(&published_name);
+    let mut result = json!({"ok":1,"source":source,"target":published_path,"action":if moving {"moved"} else {"copied"},"sourceRetained":!moving});
+    let after_publish = (|| -> Result<(), String> {
+        destination_parent.sync_all().map_err(|e| {
+            format!("La copia existe, pero no se pudo sincronizar la carpeta de destino: {e}")
+        })?;
+        // Cancellation after publication keeps the original and records the
+        // existing result so retry cannot publish this item a second time.
+        progress(0, source)
+            .map_err(|e| format!("La copia ya existe; se conservó el origen: {e}"))?;
+        if moving {
+            retire_source(
+                &selected,
+                &source_parent,
+                source,
+                &snapshot,
+                &published_path,
+            )?;
+        }
+        Ok(())
+    })();
+    if let Some(expected) = previous {
+        if let Err(error) = remove_snapshot(&staged, &expected.0, true) {
+            let retained = stage.keep();
+            result["replacementRecovery"] = json!(destination
+                .join(retained.file_name().unwrap())
+                .join("payload"));
+            result["metadataWarnings"] = json!([format!(
+                "El destino anterior se conservó para recuperación: {error}"
+            )]);
+        }
+    }
+    if !moving && metadata_warning {
+        result["metadataWarnings"] = json!(["El contenido se verificó, pero el destino no conserva todos los permisos, fechas, atributos o enlaces del origen."]);
+    }
+    if let Err(message) = after_publish {
+        result["sourceRetained"] = json!(fs::symlink_metadata(source).is_ok());
+        return Err(TransferFailure {
+            message,
+            published: Some(result),
+        });
+    }
+    Ok(result)
+}
+fn rename_managed(
+    source: &Path,
+    destination: &File,
+    original_name: &OsStr,
+    is_dir: bool,
+    keep_both: bool,
+) -> io::Result<Option<OsString>> {
+    for number in 0..if keep_both { 10_000 } else { 1 } {
+        let name = if number == 0 {
+            original_name.to_owned()
+        } else {
+            duplicate_name(original_name, is_dir, number)
+        };
+        match rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            source,
+            destination,
+            &name,
+            RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => return Ok(Some(name)),
+            Err(rustix::io::Errno::XDEV) => return Ok(None),
+            Err(rustix::io::Errno::EXIST) if keep_both => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(io::Error::other(
+        "Hay demasiados archivos con el mismo nombre en el destino",
+    ))
+}
+
+fn cleanup_transfer_failure(
+    stage: tempfile::TempDir,
+    staged: &Path,
+    destination: &Path,
+    error: io::Error,
+) -> TransferFailure {
+    if fs::symlink_metadata(staged).is_ok() {
+        if let Err(cleanup) = cleanup_owned_tree(staged) {
+            let retained = stage.keep();
+            return TransferFailure::from(format!("Transferencia detenida: {error}; origen conservado. Copia parcial en {}: {cleanup}", destination.join(retained.file_name().unwrap()).display()));
+        }
+    }
+    TransferFailure::from(format!(
+        "No se completó la transferencia; origen conservado: {error}"
+    ))
 }
 
 fn retire_source(
@@ -585,7 +909,7 @@ fn retire_source(
         .tempdir_in(anchored(parent))
         .map_err(|e| {
             format!(
-                "Verified copy exists at {}; source retained at {}: {e}",
+                "La copia verificada está en {}; el origen se conservó en {}: {e}",
                 destination.display(),
                 original.display()
             )
@@ -604,7 +928,7 @@ fn retire_source(
         RenameFlags::NOREPLACE,
     ) {
         return Err(format!(
-            "Verified copy exists at {}; original retained: {error}",
+            "La copia verificada está en {}; se conservó el origen: {error}",
             destination.display()
         ));
     }
@@ -625,7 +949,7 @@ fn retire_source(
     })();
     cleanup.map_err(|error| {
         if original_removed {
-            return format!("Verified copy exists at {} and the source was removed, but final directory cleanup or sync failed: {error}", destination.display());
+            return format!("La copia verificada está en {} y se retiró el origen, pero falló la limpieza o sincronización final de la carpeta: {error}", destination.display());
         }
         // Restore the original name only if no deletion took place (the complete
         // snapshot still verifies) and nobody has reused that name.
@@ -634,7 +958,7 @@ fn retire_source(
         let restored = complete && rustix::fs::renameat_with(rustix::fs::CWD, &retired,
             rustix::fs::CWD, source_path, RenameFlags::NOREPLACE).is_ok();
         if restored { let _ = fs::remove_dir(&retirement_directory); }
-        format!("Verified copy exists at {}. Source retirement failed: {error}. Remaining original data: {}. Deletion may be partial; inspect both locations.", destination.display(), if restored { original } else { &recovery }.display())
+        format!("La copia verificada está en {}. No se pudo retirar completamente el origen: {error}. Datos restantes del origen: {}. El retiro puede ser parcial; revisa ambas ubicaciones.", destination.display(), if restored { original } else { &recovery }.display())
     })
 }
 
@@ -684,21 +1008,27 @@ fn delete_target(core: &ExplorerCore, path: &str) -> Result<PathBuf, String> {
     let input = Path::new(path);
     // Trailing slash on a symlink must never change deletion into a target walk.
     if path.is_empty() || path.contains('\0') || (path.ends_with('/') && path != "/") {
-        return Err("Deletion requires a non-empty path without a trailing slash or NUL".into());
+        return Err(
+            "Para eliminar, proporciona una ruta no vacía sin barra final ni bytes NUL".into(),
+        );
     }
     let name = input
         .file_name()
-        .ok_or("Refusing to delete a root or special directory")?;
+        .ok_or("No se puede eliminar la raíz del sistema ni una carpeta especial")?;
     let parent = fs::canonicalize(
         input
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new(".")),
     )
-    .map_err(|e| format!("Resolve deletion parent: {e}"))?;
+    .map_err(|e| format!("No se pudo resolver la carpeta del archivo que se eliminará: {e}"))?;
     let candidate = parent.join(name);
-    let metadata = fs::symlink_metadata(&candidate)
-        .map_err(|e| format!("Delete {}: {e}", candidate.display()))?;
+    let metadata = fs::symlink_metadata(&candidate).map_err(|e| {
+        format!(
+            "No se pudo acceder a {} para eliminarlo: {e}",
+            candidate.display()
+        )
+    })?;
     let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let home = resolved(&core.home_dir);
     let config = resolved(&core.config_dir);
@@ -744,7 +1074,7 @@ fn delete_target(core: &ExplorerCore, path: &str) -> Result<PathBuf, String> {
         .any(|path| candidate.starts_with(home.join(path)))
     {
         return Err(format!(
-            "Refusing permanent deletion of protected location {}",
+            "No se puede eliminar permanentemente la ubicación protegida {}",
             candidate.display()
         ));
     }
@@ -754,7 +1084,7 @@ fn delete_target(core: &ExplorerCore, path: &str) -> Result<PathBuf, String> {
             || mount_id(&candidate).map_err(|e| e.to_string())?
                 != mount_id(&parent).map_err(|e| e.to_string())?)
     {
-        return Err("Refusing permanent deletion of a filesystem mount point".into());
+        return Err("No se puede eliminar permanentemente un punto de montaje".into());
     }
     Ok(candidate)
 }
@@ -766,15 +1096,24 @@ pub(super) fn permanent_delete(core: &ExplorerCore, args: &[Value]) -> Result<Va
         .and_then(Value::as_bool)
         != Some(true)
     {
-        return Err("Permanent deletion requires explicit confirmation: {confirm:true}".into());
+        return Err(
+            "La eliminación permanente requiere confirmación explícita: {confirm:true}".into(),
+        );
     }
     let requested: Vec<&str> = match args.first() {
         Some(Value::String(path)) => vec![path],
         Some(Value::Array(paths)) if !paths.is_empty() && paths.len() <= 1000 => paths
             .iter()
-            .map(|path| path.as_str().ok_or("Every deletion path must be a string"))
+            .map(|path| {
+                path.as_str()
+                    .ok_or("Todas las rutas que se eliminarán deben ser texto")
+            })
             .collect::<Result<_, _>>()?,
-        _ => return Err("Provide one path or a non-empty array of at most 1000 paths".into()),
+        _ => {
+            return Err(
+                "Proporciona una ruta o una lista no vacía con un máximo de 1000 rutas".into(),
+            )
+        }
     };
     let paths = requested
         .iter()
@@ -786,7 +1125,9 @@ pub(super) fn permanent_delete(core: &ExplorerCore, args: &[Value]) -> Result<Va
             .enumerate()
             .any(|(other, candidate)| index != other && path.starts_with(candidate))
         {
-            return Err("Deletion selection contains duplicate or overlapping paths".into());
+            return Err(
+                "La selección para eliminar contiene rutas repetidas o superpuestas".into(),
+            );
         }
     }
     // Preflight the entire batch before the first irreversible unlink.
@@ -800,7 +1141,9 @@ pub(super) fn permanent_delete(core: &ExplorerCore, args: &[Value]) -> Result<Va
             Ok((parent, snapshot))
         })
         .collect::<io::Result<Vec<_>>>()
-        .map_err(|e| format!("Deletion preflight failed; nothing deleted: {e}"))?;
+        .map_err(|e| {
+            format!("Falló la comprobación previa de eliminación; no se eliminó nada: {e}")
+        })?;
     let mut deleted = Vec::new();
     let mut affected_inodes = BTreeSet::new();
     for (path, (parent, snapshot)) in paths.iter().zip(plans) {
@@ -811,7 +1154,7 @@ pub(super) fn permanent_delete(core: &ExplorerCore, args: &[Value]) -> Result<Va
                 remove_snapshot_affected(&selected, &snapshot, false, &mut affected_inodes)
             });
         if let Err(error) = removal {
-            return Err(format!("Permanent deletion failed at {}: {error}. This directory may be partly deleted. Completed paths: {}", path.display(), json!(deleted)));
+            return Err(format!("La eliminación permanente falló en {}: {error}. Esta carpeta puede estar parcialmente eliminada. Rutas ya eliminadas: {}", path.display(), json!(deleted)));
         }
         deleted.push(path.clone());
     }
@@ -834,6 +1177,252 @@ mod tests {
         }
         Some(other)
     }
+    #[test]
+    fn managed_cancel_mid_chunk_rolls_back_and_never_retires_source() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let Some(destination_volume) = separate_filesystem(root.path()) else {
+            return;
+        };
+        let destination = destination_volume.path().to_path_buf();
+        fs::write(&source, vec![42u8; 1024 * 1024]).unwrap();
+        let mut copied = 0;
+        let failure = transfer_managed(
+            &source,
+            &destination,
+            true,
+            PublishChoice::New,
+            &mut |bytes, _| {
+                copied += bytes;
+                if copied >= 256 * 1024 {
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "cancelada"))
+                } else {
+                    Ok(())
+                }
+            },
+            &mut |_| Ok(()),
+        )
+        .err()
+        .unwrap();
+        assert!(failure.published.is_none());
+        assert!(copied < 1024 * 1024);
+        assert_eq!(fs::read(&source).unwrap(), vec![42u8; 1024 * 1024]);
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    }
+    #[test]
+    fn managed_cancel_at_commit_preserves_original_and_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("file");
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(&source, b"new").unwrap();
+        fs::write(destination.join("file"), b"old").unwrap();
+        let guard = replacement_guard(&destination.join("file"), &mut |_, _| Ok(())).unwrap();
+        let failure = transfer_managed(
+            &source,
+            &destination,
+            true,
+            PublishChoice::Replace(guard),
+            &mut |_, _| Ok(()),
+            &mut |_| Err(io::Error::new(io::ErrorKind::Interrupted, "cancelada")),
+        )
+        .err()
+        .unwrap();
+        assert!(failure.published.is_none());
+        assert_eq!(fs::read(source).unwrap(), b"new");
+        assert_eq!(fs::read(destination.join("file")).unwrap(), b"old");
+        assert_eq!(fs::read_dir(destination).unwrap().count(), 1);
+    }
+    #[test]
+    fn managed_raced_new_target_is_not_overwritten_or_renamed_implicitly() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("file");
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(&source, b"new").unwrap();
+        let failure = transfer_managed(
+            &source,
+            &destination,
+            true,
+            PublishChoice::New,
+            &mut |_, _| Ok(()),
+            &mut |_| {
+                fs::write(destination.join("file"), b"raced")?;
+                Ok(())
+            },
+        )
+        .err()
+        .unwrap();
+        assert!(failure.published.is_none());
+        assert_eq!(fs::read(source).unwrap(), b"new");
+        assert_eq!(fs::read(destination.join("file")).unwrap(), b"raced");
+        assert!(!destination.join("file (1)").exists());
+    }
+
+    #[test]
+    fn replacement_race_in_commit_gap_restores_the_new_external_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("file");
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(&source, b"copy").unwrap();
+        fs::write(destination.join("file"), b"old").unwrap();
+        let guard = replacement_guard(&destination.join("file"), &mut |_, _| Ok(())).unwrap();
+        let failure = transfer_managed(
+            &source,
+            &destination,
+            true,
+            PublishChoice::Replace(guard),
+            &mut |_, _| Ok(()),
+            &mut |_| {
+                fs::write(
+                    destination.join("file"),
+                    b"external writer after verification",
+                )?;
+                Ok(())
+            },
+        )
+        .err()
+        .unwrap();
+        assert!(failure.published.is_none());
+        assert_eq!(fs::read(&source).unwrap(), b"copy");
+        assert_eq!(
+            fs::read(destination.join("file")).unwrap(),
+            b"external writer after verification"
+        );
+        assert_eq!(fs::read_dir(destination).unwrap().count(), 1);
+    }
+    #[test]
+    fn cancellation_during_staging_verification_cleans_only_our_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("file");
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(&source, b"original").unwrap();
+        let failure = transfer_managed(
+            &source,
+            &destination,
+            false,
+            PublishChoice::New,
+            &mut |_, path| {
+                if path.components().any(|part| {
+                    part.as_os_str()
+                        .to_string_lossy()
+                        .starts_with(".fluent-transfer-")
+                }) {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelada"));
+                }
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        )
+        .err()
+        .unwrap();
+        assert!(failure.published.is_none());
+        assert_eq!(fs::read(source).unwrap(), b"original");
+        assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn managed_same_filesystem_move_keeps_inode_and_never_allocates_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("file");
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(&source, b"original").unwrap();
+        let inode = fs::metadata(&source).unwrap().ino();
+        fs::write(destination.join("file"), b"existing").unwrap();
+        let mut commit_signals = Vec::new();
+        let result = transfer_managed(
+            &source,
+            &destination,
+            true,
+            PublishChoice::KeepBoth,
+            &mut |bytes, _| {
+                assert_eq!(bytes, 0);
+                Ok(())
+            },
+            &mut |committing| {
+                commit_signals.push(committing);
+                assert_eq!(fs::read_dir(&destination)?.count(), 1);
+                Ok(())
+            },
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(commit_signals, vec![true]);
+        assert!(!source.exists());
+        assert_eq!(
+            fs::metadata(destination.join("file (1)")).unwrap().ino(),
+            inode
+        );
+        assert_eq!(fs::read(destination.join("file")).unwrap(), b"existing");
+        assert_eq!(result["sourceRetained"], false);
+        assert_eq!(fs::read_dir(destination).unwrap().count(), 2);
+    }
+    #[test]
+    fn managed_cross_device_move_reopens_cancellation_after_rename_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let Some(destination) = separate_filesystem(root.path()) else {
+            return;
+        };
+        let source = root.path().join("file");
+        fs::write(&source, b"cross device").unwrap();
+        let mut commit_signals = Vec::new();
+        let result = transfer_managed(
+            &source,
+            destination.path(),
+            true,
+            PublishChoice::New,
+            &mut |_, _| Ok(()),
+            &mut |committing| {
+                commit_signals.push(committing);
+                Ok(())
+            },
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(commit_signals, vec![true, false, true]);
+        assert!(!source.exists());
+        assert_eq!(result["action"], "moved");
+        assert_eq!(
+            fs::read(destination.path().join("file")).unwrap(),
+            b"cross device"
+        );
+    }
+
+    #[test]
+    fn published_copy_is_reported_when_a_changed_original_cannot_be_retired() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("file");
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(&source, b"original").unwrap();
+        fs::write(destination.join("file"), b"previous").unwrap();
+        let guard = replacement_guard(&destination.join("file"), &mut |_, _| Ok(())).unwrap();
+        let failure = transfer_managed(
+            &source,
+            &destination,
+            true,
+            PublishChoice::Replace(guard),
+            &mut |_, _| {
+                if fs::read(destination.join("file")).is_ok_and(|bytes| bytes == b"original") {
+                    fs::write(&source, b"edited by another program")?;
+                }
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        )
+        .err()
+        .unwrap();
+        let published = failure.published.unwrap();
+        assert_eq!(published["target"], json!(destination.join("file")));
+        assert_eq!(published["sourceRetained"], true);
+        assert_eq!(fs::read(source).unwrap(), b"edited by another program");
+        assert_eq!(fs::read(destination.join("file")).unwrap(), b"original");
+        assert!(failure.message.contains("Datos restantes del origen"));
+    }
+
     #[test]
     fn actual_cross_device_move_preserves_tree_links_metadata_and_collisions() {
         let source_volume = tempfile::tempdir().unwrap();
@@ -931,7 +1520,7 @@ mod tests {
             fs::write(&source, "concurrent new content")
         })
         .unwrap_err();
-        assert!(error.contains("changed"), "{error}");
+        assert!(error.contains("cambiaron"), "{error}");
         assert_eq!(
             fs::read_to_string(&source).unwrap(),
             "concurrent new content"
@@ -1122,7 +1711,7 @@ mod tests {
             fs::write(stage.join("payload"), "corrupted bytes")
         })
         .unwrap_err();
-        assert!(error.contains("did not verify"), "{error}");
+        assert!(error.to_lowercase().contains("no se verific"), "{error}");
         assert_eq!(fs::read_to_string(source).unwrap(), "original bytes");
         assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
     }
@@ -1145,7 +1734,7 @@ mod tests {
             &destination.join("file.txt"),
         )
         .unwrap_err();
-        assert!(error.contains("Source changed"), "{error}");
+        assert!(error.contains("Los datos cambiaron"), "{error}");
         assert_eq!(fs::read_to_string(source).unwrap(), "new concurrent bytes");
         assert_eq!(
             fs::read_to_string(destination.join("file.txt")).unwrap(),
@@ -1168,8 +1757,8 @@ mod tests {
         fs::write(tree.join("z-locked/file"), "retained in both copies").unwrap();
         fs::set_permissions(tree.join("z-locked"), fs::Permissions::from_mode(0o500)).unwrap();
         let error = super::super::move_to(&tree, destination.path()).unwrap_err();
-        assert!(error.contains("Remaining original data:"), "{error}");
-        assert!(error.contains("Deletion may be partial"), "{error}");
+        assert!(error.contains("Datos restantes del origen:"), "{error}");
+        assert!(error.contains("El retiro puede ser parcial"), "{error}");
         let retained = fs::read_dir(root.path())
             .unwrap()
             .next()
@@ -1212,7 +1801,7 @@ mod tests {
         let error = core
             .call("permanentDelete", json!([tree, {"confirm":true}]))
             .unwrap_err();
-        assert!(error.contains("partly deleted"), "{error}");
+        assert!(error.contains("parcialmente eliminada"), "{error}");
         assert!(!tree.join("a-removed-first").exists());
         assert_eq!(
             fs::read_to_string(tree.join("z-locked/file")).unwrap(),

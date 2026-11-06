@@ -4,9 +4,11 @@ mod clipboard;
 mod files;
 pub mod media;
 mod network;
+mod quick_preview;
 pub mod search;
 mod sshfs;
 mod storage;
+mod transfers;
 
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Mutex};
@@ -16,16 +18,19 @@ pub struct ExplorerCore {
     pub config_dir: PathBuf,
     pub cache_dir: PathBuf,
     clipboard: Mutex<Value>,
+    transfers: transfers::TransferManager,
+    // Admission and unmount share this lock so an idle mount cannot become busy mid-unmount.
+    network_lifecycle: Mutex<()>,
 }
 
 impl ExplorerCore {
     pub fn new() -> Result<Self, String> {
-        let home = dirs::home_dir().ok_or("Home directory unavailable")?;
+        let home = dirs::home_dir().ok_or("La carpeta personal no está disponible")?;
         let config = dirs::config_dir()
-            .ok_or("Config directory unavailable")?
+            .ok_or("La carpeta de configuración no está disponible")?
             .join("fluent-explorer-tauri");
         let cache = dirs::cache_dir()
-            .ok_or("Cache directory unavailable")?
+            .ok_or("La carpeta de caché no está disponible")?
             .join("fluent-explorer-tauri");
         Self::with_dirs(home, config, cache)
     }
@@ -39,13 +44,71 @@ impl ExplorerCore {
             config_dir: config,
             cache_dir: cache,
             clipboard: Mutex::new(json!({"paths":[],"action":"","scope":"app"})),
+            transfers: transfers::TransferManager::new(),
+            network_lifecycle: Mutex::new(()),
         })
     }
 
     /// Arguments are the positional array used by the renderer's `window.api`.
     /// Operational errors remain errors, so adapters can render `{ok:0,error}`.
     pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
-        let args = args.as_array().ok_or("Arguments must be an array")?;
+        let args = args
+            .as_array()
+            .ok_or("Los argumentos deben ser una lista")?;
+        if method == "transferStart" || method == "transferRetry" {
+            let _guard = self
+                .network_lifecycle
+                .lock()
+                .map_err(|_| "No se pudo iniciar la transferencia.")?;
+            return self
+                .transfers
+                .call(method, args)
+                .expect("transfer admission method");
+        }
+        if let Some(result) = self.transfers.call(method, args) {
+            return result;
+        }
+        if method == "netUnmount" {
+            let _guard = self
+                .network_lifecycle
+                .lock()
+                .map_err(|_| "No se pudo desconectar la carpeta.")?;
+            let options = args.first().ok_or("Falta la carpeta de red.")?;
+            let path = options
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty() && !path.contains('\0'))
+                .ok_or("La ruta de red no es válida.")?;
+            if self.transfers.uses_path(std::path::Path::new(path)) {
+                return Ok(
+                    json!({"ok":0,"code":"busy","error":"Esta carpeta está en uso por una transferencia. Espera a que termine o cancélala antes de desconectar."}),
+                );
+            }
+            return Ok(
+                if options.get("type").and_then(Value::as_str) == Some("sshfs") {
+                    sshfs::unmount_path(self, path)
+                } else {
+                    network::unmount_path(path)
+                },
+            );
+        }
+        if method == "netStatus" {
+            let mut mounts = sshfs::list_mounted(self);
+            match network::mounted_snapshot() {
+                Ok(system_mounts) => {
+                    for mounted in system_mounts {
+                        if !mounts
+                            .iter()
+                            .any(|existing| existing["path"] == mounted["path"])
+                        {
+                            mounts.push(mounted);
+                        }
+                    }
+                    return Ok(json!({"ok":1,"mounts":mounts}));
+                }
+                Err(error) => return Ok(error),
+            }
+        }
         if method == "netListMounted" {
             let mut mounts = sshfs::list_mounted(self);
             for mounted in network::list_mounted() {
@@ -76,9 +139,10 @@ impl ExplorerCore {
         if let Some(result) = media::call(self, method, args) {
             return result;
         }
-        Err(format!(
-            "Unsupported operation in the initial Rust migration: {method}"
-        ))
+        if let Some(result) = quick_preview::call(self, method, args) {
+            return result;
+        }
+        Err(format!("Operación no disponible: {method}"))
     }
 }
 
@@ -86,12 +150,64 @@ pub(crate) fn string_arg(args: &[Value], index: usize) -> Result<&str, String> {
     args.get(index)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && !s.contains('\0'))
-        .ok_or_else(|| format!("Argument {index} must be a non-empty string without NUL bytes"))
+        .ok_or_else(|| {
+            format!("El argumento {index} debe ser un texto válido sin caracteres nulos")
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_disconnect_waits_for_transfer_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = ExplorerCore::with_dirs(
+            temp.path().into(),
+            temp.path().join("config"),
+            temp.path().join("cache"),
+        )
+        .unwrap();
+        let source = temp.path().join("example.txt");
+        let destination = temp.path().join("mounted");
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(&source, "source").unwrap();
+        std::fs::write(destination.join("example.txt"), "destination").unwrap();
+        let id = app
+            .call(
+                "transferStart",
+                json!([{"sources":[source],"destination":destination,"action":"copy"}]),
+            )
+            .unwrap()["id"]
+            .clone();
+        let result = app
+            .call("netUnmount", json!([{"path":destination,"type":"smb"}]))
+            .unwrap();
+        assert_eq!(result["code"], "busy");
+        app.call("transferCancel", json!([id])).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let list = app.call("transferList", json!([])).unwrap();
+            if list["jobs"][0]["state"] == "cancelled" {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Cancellation did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "source");
+        assert_eq!(
+            std::fs::read_to_string(destination.join("example.txt")).unwrap(),
+            "destination"
+        );
+        assert_ne!(
+            app.call("netUnmount", json!([{"path":destination,"type":"smb"}]))
+                .unwrap()["code"],
+            "busy"
+        );
+    }
 
     #[test]
     fn state_persists_across_core_instances() {
@@ -144,6 +260,6 @@ mod tests {
         assert!(app
             .call("notAnOperation", json!([]))
             .unwrap_err()
-            .contains("Unsupported"));
+            .contains("Operación no disponible"));
     }
 }

@@ -83,13 +83,13 @@ fn path_arg(args: &[Value]) -> Result<PathBuf, String> {
     let s = args
         .first()
         .and_then(Value::as_str)
-        .ok_or("Expected a filesystem path")?;
+        .ok_or("Se esperaba una ruta de archivo")?;
     if s.is_empty() || s.contains('\0') {
-        return Err("Invalid filesystem path".into());
+        return Err("La ruta del archivo no es válida".into());
     }
     let path = PathBuf::from(s);
     if !path.is_absolute() {
-        return Err("Expected an absolute filesystem path".into());
+        return Err("Se esperaba una ruta absoluta de archivo".into());
     }
     Ok(path)
 }
@@ -98,35 +98,35 @@ fn paths_arg(args: &[Value]) -> Result<Vec<&str>, String> {
     let paths = args
         .first()
         .and_then(Value::as_array)
-        .ok_or("Expected an array of image paths")?;
+        .ok_or("Se esperaba una lista de rutas de imágenes")?;
     if paths.len() > MAX_BATCH {
         return Err(format!(
-            "At most {MAX_BATCH} images may be requested at once"
+            "Sólo se pueden solicitar {MAX_BATCH} imágenes a la vez"
         ));
     }
     paths
         .iter()
         .map(|p| {
             p.as_str()
-                .ok_or_else(|| "Image paths must be strings".into())
+                .ok_or_else(|| "Las rutas de imágenes deben ser texto".into())
         })
         .collect()
 }
 
 fn regular_image(path: &Path) -> Result<(PathBuf, fs::Metadata), String> {
     if !path.is_absolute() {
-        return Err("Expected an absolute filesystem path".into());
+        return Err("Se esperaba una ruta absoluta de archivo".into());
     }
     let is_video = search::is_video(&extension(path));
     if !search::is_image(&extension(path)) && !is_video {
-        return Err("Unsupported image or video format".into());
+        return Err("El formato de imagen o video no es compatible".into());
     }
     let canonical = path
         .canonicalize()
-        .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+        .map_err(|e| format!("No se pudo abrir {}: {e}", path.display()))?;
     let metadata = fs::metadata(&canonical).map_err(|e| e.to_string())?;
     if !metadata.is_file() {
-        return Err("Image path must refer to a regular file".into());
+        return Err("La ruta de imagen debe corresponder a un archivo regular".into());
     }
     let max_input = if is_video {
         MAX_VIDEO_BYTES
@@ -134,7 +134,10 @@ fn regular_image(path: &Path) -> Result<(PathBuf, fs::Metadata), String> {
         MAX_INPUT_BYTES
     };
     if metadata.len() == 0 || metadata.len() > max_input {
-        return Err(format!("Image input must contain 1–{} bytes", max_input));
+        return Err(format!(
+            "El archivo de imagen debe contener entre 1 y {} bytes",
+            max_input
+        ));
     }
     Ok((canonical, metadata))
 }
@@ -197,7 +200,7 @@ fn check_dimensions(width: u32, height: u32, bytes: u64) -> Result<(), String> {
         || bytes > MAX_DECODED_BYTES
     {
         return Err(format!(
-            "Image exceeds decode limits ({MAX_PIXELS} pixels, {MAX_DECODED_BYTES} decoded bytes)"
+            "La imagen supera los límites de lectura ({MAX_PIXELS} píxeles, {MAX_DECODED_BYTES} bytes decodificados)"
         ));
     }
     Ok(())
@@ -206,14 +209,16 @@ fn check_dimensions(width: u32, height: u32, bytes: u64) -> Result<(), String> {
 fn read_input(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("Image must be a regular file".into());
+        return Err("La imagen debe ser un archivo regular".into());
     }
     let mut input = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut input)
         .map_err(|e| e.to_string())?;
     if input.is_empty() || input.len() as u64 > limit {
-        return Err(format!("Image input must contain 1–{limit} bytes"));
+        return Err(format!(
+            "El archivo de imagen debe contener entre 1 y {limit} bytes"
+        ));
     }
     Ok(input)
 }
@@ -234,7 +239,7 @@ fn decode_raster(input: Vec<u8>) -> Result<DynamicImage, String> {
                 | ImageFormat::Tiff
         )
     ) {
-        return Err("Unsupported or unrecognized image content".into());
+        return Err("El contenido de imagen no es compatible o no se reconoce".into());
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(32_768);
@@ -243,14 +248,14 @@ fn decode_raster(input: Vec<u8>) -> Result<DynamicImage, String> {
     reader.limits(limits);
     let mut decoder = reader
         .into_decoder()
-        .map_err(|e| format!("Image header decode failed: {e}"))?;
+        .map_err(|e| format!("No se pudo leer la cabecera de imagen: {e}"))?;
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height, decoder.total_bytes())?;
     let orientation = decoder
         .orientation()
-        .map_err(|e| format!("Invalid image orientation: {e}"))?;
-    let mut image =
-        DynamicImage::from_decoder(decoder).map_err(|e| format!("Image decode failed: {e}"))?;
+        .map_err(|e| format!("La orientación de imagen no es válida: {e}"))?;
+    let mut image = DynamicImage::from_decoder(decoder)
+        .map_err(|e| format!("No se pudo decodificar la imagen: {e}"))?;
     image.apply_orientation(orientation);
     Ok(image)
 }
@@ -278,7 +283,7 @@ fn decode_jpeg(path: &Path, side: u32) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     JpegEncoder::new_with_quality(&mut bytes, if side == THUMB_SIDE { 75 } else { 86 })
         .encode_image(&rgb)
-        .map_err(|e| format!("JPEG encode failed: {e}"))?;
+        .map_err(|e| format!("No se pudo codificar la imagen JPEG: {e}"))?;
     Ok(bytes)
 }
 
@@ -312,7 +317,8 @@ fn prune_cache(dir: &Path, incoming: u64) -> Result<CacheStats, String> {
         if total <= target {
             break;
         }
-        fs::remove_file(path).map_err(|e| format!("Cannot trim image cache: {e}"))?;
+        fs::remove_file(path)
+            .map_err(|e| format!("No se pudo reducir la caché de imágenes: {e}"))?;
         total = total.saturating_sub(size);
         count -= 1;
     }
@@ -324,15 +330,19 @@ fn prune_cache(dir: &Path, incoming: u64) -> Result<CacheStats, String> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let dir = path.parent().ok_or("Missing image cache directory")?;
+    let dir = path
+        .parent()
+        .ok_or("Falta la carpeta de caché de imágenes")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut state = CACHE_STATS
         .lock()
-        .map_err(|_| "Image cache accounting unavailable")?;
+        .map_err(|_| "No se pudo consultar el uso de la caché de imágenes")?;
     if state.as_ref().is_none_or(|s| s.dir != dir) {
         *state = Some(scan_cache(dir)?);
     }
-    let stats = state.as_mut().ok_or("Image cache accounting unavailable")?;
+    let stats = state
+        .as_mut()
+        .ok_or("No se pudo consultar el uso de la caché de imágenes")?;
     if stats.bytes.saturating_add((bytes.len() + 32) as u64) > MAX_CACHE_BYTES {
         *stats = prune_cache(dir, (bytes.len() + 32) as u64)?;
     }
@@ -373,7 +383,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 fn image_bytes(core: &ExplorerCore, path: &Path, side: u32) -> Result<Vec<u8>, String> {
     let _guard = DECODE_LOCK
         .lock()
-        .map_err(|_| "Image decoder lock is unavailable")?;
+        .map_err(|_| "El lector de imágenes no está disponible")?;
     let (canonical, meta) = regular_image(path)?;
     let cached = cache_path(core, &canonical, &meta, side);
     if let Some(bytes) = read_cached(&cached) {
@@ -384,7 +394,7 @@ fn image_bytes(core: &ExplorerCore, path: &Path, side: u32) -> Result<Vec<u8>, S
     // the original while the decoder was working.
     let new_meta = fs::metadata(&canonical).map_err(|e| e.to_string())?;
     if cache_path(core, &canonical, &new_meta, side) != cached {
-        return Err("Image changed while decoding; retry the request".into());
+        return Err("La imagen cambió durante la lectura; vuelve a intentarlo".into());
     }
     write_atomic(&cached, &bytes)?;
     Ok(bytes)
@@ -407,19 +417,21 @@ fn image_animation(path: &Path) -> Result<Value, String> {
     const MAX_FRAMES: u64 = 120;
     let _guard = DECODE_LOCK
         .lock()
-        .map_err(|_| "Image decoder lock is unavailable")?;
+        .map_err(|_| "El lector de imágenes no está disponible")?;
     if extension(path) != "gif" {
-        return Err("Animation requires a GIF file".into());
+        return Err("La animación requiere un archivo GIF".into());
     }
     let (canonical, metadata) = regular_image(path)?;
     if metadata.len() > MAX_ANIMATION_BYTES {
-        return Err("GIF animation exceeds 8 MiB".into());
+        return Err("La animación GIF supera el límite de 8 MiB".into());
     }
     let input = read_input(&canonical, MAX_ANIMATION_BYTES)?;
     let mut decoder = GifDecoder::new(Cursor::new(input)).map_err(|e| e.to_string())?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 || width > 512 || height > 512 {
-        return Err("GIF animation exceeds 512 pixels per side; use the still preview".into());
+        return Err(
+            "La animación GIF supera los 512 píxeles por lado; usa la vista previa estática".into(),
+        );
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(512);
@@ -441,10 +453,10 @@ fn image_animation(path: &Path) -> Result<Value, String> {
                 || started.elapsed().as_secs_f32() > 3.0
             {
                 return Err(
-                    "GIF animation exceeds the frame or work budget; use the still preview".into(),
+                    "La animación GIF supera el límite de cuadros o procesamiento; usa la vista previa estática".into(),
                 );
             }
-            let frame = frame.map_err(|e| format!("Invalid GIF animation: {e}"))?;
+            let frame = frame.map_err(|e| format!("La animación GIF no es válida: {e}"))?;
             let (numerator, denominator) = frame.delay().numer_denom_ms();
             let delay = if u64::from(numerator) < 40 * u64::from(denominator) {
                 Delay::from_numer_denom_ms(40, 1)
@@ -457,7 +469,7 @@ fn image_animation(path: &Path) -> Result<Value, String> {
         }
     }
     if count == 0 || output.len() as u64 > MAX_ANIMATION_BYTES {
-        return Err("GIF animation exceeds the output budget or has no frames".into());
+        return Err("La animación GIF supera el límite de salida o no contiene cuadros".into());
     }
     Ok(
         json!({"ok":1,"base64":STANDARD.encode(output),"mime":"image/gif","animated":count > 1,
@@ -505,7 +517,7 @@ fn natural_compare(a: &str, b: &str) -> std::cmp::Ordering {
 fn list_images(root: &Path, depth_limit: usize) -> Result<Value, String> {
     let meta = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
     if !meta.is_dir() {
-        return Err("Image folder must be a directory, not a symlink".into());
+        return Err("La carpeta de imágenes debe ser un directorio sin enlace simbólico".into());
     }
     fs::read_dir(root).map_err(|e| e.to_string())?;
     let mut queue = VecDeque::from([(root.to_path_buf(), 0_usize)]);
@@ -522,7 +534,7 @@ fn list_images(root: &Path, depth_limit: usize) -> Result<Value, String> {
             scanned += 1;
             if scanned > MAX_SCAN {
                 return Err(format!(
-                    "Image scan exceeds {MAX_SCAN} entries; choose a smaller folder"
+                    "La búsqueda de imágenes supera las {MAX_SCAN} entradas; elige una carpeta más pequeña"
                 ));
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -572,7 +584,7 @@ fn list_images(root: &Path, depth_limit: usize) -> Result<Value, String> {
 fn cached_thumbs(core: &ExplorerCore, paths: &[&str]) -> Result<Value, String> {
     let _guard = DECODE_LOCK
         .lock()
-        .map_err(|_| "Image decoder lock is unavailable")?;
+        .map_err(|_| "El lector de imágenes no está disponible")?;
     let mut result = Map::new();
     for raw in paths {
         if let Ok((path, meta)) = regular_image(Path::new(raw)) {
@@ -610,11 +622,18 @@ fn cache_folder(core: &ExplorerCore, folder: &Path, sync_only: bool) -> Result<V
     let mut count = 0;
     let mut failed = vec![];
     let generation = BATCH_ID.load(Ordering::Relaxed);
-    for item in items.as_array().ok_or("Invalid image listing")? {
+    for item in items
+        .as_array()
+        .ok_or("La lista de imágenes no es válida")?
+    {
         if generation != BATCH_ID.load(Ordering::Relaxed) {
             break;
         }
-        let path = Path::new(item["path"].as_str().ok_or("Invalid image path")?);
+        let path = Path::new(
+            item["path"]
+                .as_str()
+                .ok_or("La ruta de imagen no es válida")?,
+        );
         if sync_only {
             if let Ok((canonical, meta)) = regular_image(path) {
                 if read_cached(&cache_path(core, &canonical, &meta, THUMB_SIDE)).is_some() {
@@ -776,7 +795,7 @@ pub fn call(core: &ExplorerCore, method: &str, args: &[Value]) -> Option<Result<
                 if search::is_video(&extension(&p)) {
                     image_bytes(core, &p, THUMB_SIDE)
                 } else {
-                    Err("Expected a supported video file".into())
+                    Err("Se esperaba un archivo de video compatible".into())
                 }
             })
             .map(|b| data_url(&b)),
@@ -1025,7 +1044,7 @@ mod tests {
             }
         }
         fs::write(&path, bytes).unwrap();
-        assert!(image_animation(&path).unwrap_err().contains("budget"));
+        assert!(image_animation(&path).unwrap_err().contains("límite"));
     }
 
     #[test]

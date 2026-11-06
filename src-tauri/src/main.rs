@@ -70,7 +70,7 @@ async fn backend_call(
         {
             Ok(Ok(value)) => value,
             Ok(Err(error)) => json!({"ok":0,"error":error}),
-            Err(error) => json!({"ok":0,"error":format!("Worker failed: {error}")}),
+            Err(error) => json!({"ok":0,"error":format!("La operación falló: {error}")}),
         },
     )
 }
@@ -93,7 +93,7 @@ fn search_start(
     opts: Option<Value>,
 ) -> Result<(), String> {
     if !PathBuf::from(&root).is_absolute() {
-        return Err("Search requires an absolute folder".into());
+        return Err("La búsqueda necesita una ruta de carpeta absoluta".into());
     }
     let runtime = runtime.inner().clone();
     let key = format!("{}:{id}", window.label());
@@ -101,7 +101,7 @@ fn search_start(
     {
         let mut searches = runtime.searches.lock().unwrap();
         if searches.len() >= 16 {
-            return Err("Too many concurrent searches".into());
+            return Err("Hay demasiadas búsquedas en curso".into());
         }
         if let Some(previous) = searches.insert(key.clone(), cancel.clone()) {
             previous.store(true, Ordering::Relaxed);
@@ -166,7 +166,7 @@ async fn open_photos(
         &label,
         WebviewUrl::App(format!("photos.html?{query}").into()),
     )
-    .title("Fluent Photos")
+    .title("Fluent Fotos")
     .inner_size(1040.0, 660.0)
     .min_inner_size(700.0, 500.0)
     .decorations(false)
@@ -213,7 +213,7 @@ fn main() {
         #[cfg(not(any(debug_assertions, feature = "qa")))]
         ExplorerCore::new()
     }
-    .expect("Could not initialize Fluent Explorer directories");
+    .expect("No se pudieron preparar las carpetas de Fluent Explorer");
     let runtime = Arc::new(Runtime {
         core: Arc::new(core),
         searches: Mutex::new(HashMap::new()),
@@ -294,5 +294,5 @@ fn main() {
     ]);
     builder
         .run(tauri::generate_context!())
-        .expect("Fluent Explorer could not start");
+        .expect("No se pudo iniciar Fluent Explorer");
 }

@@ -13,7 +13,7 @@
       const form = document.createElement('form');
       const title = document.createElement('h2');
       title.id = 'ui-dialog-title';
-      title.textContent = options.title || (kind === 'prompt' ? 'New folder' : kind === 'confirm' ? 'Confirm' : 'File info');
+      title.textContent = options.title || (kind === 'prompt' ? 'Nueva carpeta' : kind === 'confirm' ? 'Confirmar' : 'Información del archivo');
       const description = document.createElement(kind === 'prompt' ? 'label' : 'p');
       description.id = 'ui-dialog-message'; description.textContent = String(message);
       form.append(title, description);
@@ -38,13 +38,13 @@
       if (kind !== 'alert') {
         cancel = document.createElement('button');
         cancel.type = 'button'; cancel.className = 'ui-dialog-cancel';
-        cancel.textContent = options.cancelLabel || 'Cancel';
+        cancel.textContent = options.cancelLabel || 'Cancelar';
         cancel.addEventListener('click', () => finish(kind === 'prompt' ? null : false));
         actions.append(cancel);
       }
       const accept = document.createElement('button');
       accept.type = 'submit'; accept.className = 'ui-dialog-accept';
-      accept.textContent = options.acceptLabel || 'OK';
+      accept.textContent = options.acceptLabel || 'Aceptar';
       actions.append(accept); form.append(actions); dialog.append(form); document.body.append(dialog);
       form.addEventListener('submit', event => {
         event.preventDefault();

@@ -19,7 +19,7 @@ fn demuxer(path: &Path) -> Result<&'static str, String> {
         "flv" => Ok("flv"),
         "mpeg" | "mpg" => Ok("mpeg"),
         "ts" => Ok("mpegts"),
-        _ => Err("Unsupported system codec container".into()),
+        _ => Err("El formato de contenedor no es compatible con el códec del sistema".into()),
     }
 }
 
@@ -79,7 +79,7 @@ fn run(mut command: Command, timeout: Duration, output_limit: u64) -> Result<Vec
     }
     let mut child = command
         .spawn()
-        .map_err(|e| format!("Optional system codec is unavailable: {e}"))?;
+        .map_err(|e| format!("El códec opcional del sistema no está disponible: {e}"))?;
     let started = Instant::now();
     let result = loop {
         match child.try_wait() {
@@ -87,21 +87,24 @@ fn run(mut command: Command, timeout: Duration, output_limit: u64) -> Result<Vec
                 break if status.success() {
                     Ok(())
                 } else {
-                    Err("System codec could not decode this media file".to_string())
+                    Err(
+                        "El códec del sistema no pudo decodificar este archivo multimedia"
+                            .to_string(),
+                    )
                 }
             }
             Err(error) => break Err(error.to_string()),
             Ok(None) => {}
         }
         if started.elapsed() >= timeout {
-            break Err("System codec exceeded its time limit".into());
+            break Err("El códec del sistema superó el límite de tiempo".into());
         }
         if output
             .metadata()
             .map(|m| m.len() > output_limit)
             .unwrap_or(true)
         {
-            break Err("System codec exceeded its output limit".into());
+            break Err("El códec del sistema superó el límite de salida".into());
         }
         std::thread::sleep(Duration::from_millis(10));
     };
@@ -119,7 +122,7 @@ fn run(mut command: Command, timeout: Duration, output_limit: u64) -> Result<Vec
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.is_empty() || bytes.len() as u64 > output_limit {
-        return Err("System codec produced invalid output".into());
+        return Err("El códec del sistema produjo una salida no válida".into());
     }
     Ok(bytes)
 }
@@ -182,9 +185,9 @@ fn decode_heif(path: &Path, side: u32) -> Result<image::DynamicImage, String> {
         .split_whitespace()
         .map(str::parse)
         .collect::<Result<_, _>>()
-        .map_err(|_| "Invalid HEIF dimensions")?;
+        .map_err(|_| "Las dimensiones HEIF no son válidas")?;
     if dimensions.len() != 2 {
-        return Err("Invalid HEIF primary image".into());
+        return Err("La imagen principal HEIF no es válida".into());
     }
     check_dimensions(
         dimensions[0],
@@ -222,11 +225,11 @@ pub(super) fn decode(path: &Path, side: u32) -> Result<image::DynamicImage, Stri
     let width = stream["width"]
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
-        .ok_or("Missing media width")?;
+        .ok_or("Falta el ancho del contenido multimedia")?;
     let height = stream["height"]
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
-        .ok_or("Missing media height")?;
+        .ok_or("Falta la altura del contenido multimedia")?;
     check_dimensions(width, height, u64::from(width) * u64::from(height) * 4)?;
     let mut decoder = command("ffmpeg", path)?;
     decoder
@@ -272,7 +275,7 @@ mod tests {
         let before = Instant::now();
         assert!(run(sleepy, Duration::from_millis(30), 1024)
             .unwrap_err()
-            .contains("time limit"));
+            .contains("límite de tiempo"));
         assert!(before.elapsed() < Duration::from_secs(1));
         let mut noisy = Command::new("head");
         noisy.args(["-c", "2000000", "/dev/zero"]);

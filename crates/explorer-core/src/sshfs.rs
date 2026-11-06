@@ -559,17 +559,18 @@ fn start(
 
 fn unmount(path: &Path) -> bool {
     Running::spawn(
-        Command::new("fusermount3")
-            .args(["-u", "-z", "--"])
-            .arg(path),
+        Command::new("fusermount3").args(["-u", "--"]).arg(path),
         None,
     )
     .and_then(|process| process.finish(Duration::from_secs(3)))
     .is_ok()
 }
 fn mount_entries() -> Vec<(PathBuf, String)> {
-    fs::read_to_string("/proc/self/mountinfo")
-        .unwrap_or_default()
+    parse_mount_entries(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+}
+
+fn parse_mount_entries(contents: &str) -> Vec<(PathBuf, String)> {
+    contents
         .lines()
         .filter_map(|line| {
             let (left, right) = line.split_once(" - ")?;
@@ -617,25 +618,164 @@ fn managed_mount_count(root: &Path) -> usize {
 }
 
 pub(crate) fn list_mounted(core: &ExplorerCore) -> Vec<Value> {
-    let Ok(root) = mounts_root(core) else {
+    let root = core.config_dir.join("sshfs").join("mounts");
+    if !existing_private_dir(&core.config_dir.join("sshfs")) || !existing_private_dir(&root) {
         return Vec::new();
+    }
+    mount_entries()
+        .into_iter()
+        .filter_map(|(path, source)| owned_mount_entry(&root, &path, &source))
+        .collect()
+}
+
+fn existing_private_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.is_dir()
+            && meta.uid() == rustix::process::getuid().as_raw()
+            && meta.mode() & 0o077 == 0
+    })
+}
+
+fn owned_mount_entry(root: &Path, path: &Path, source: &str) -> Option<Value> {
+    let id = source.strip_prefix("fluent-sshfs-")?;
+    if path.parent() != Some(root)
+        || path.file_name()?.to_str()? != id
+        || id.len() != 32
+        || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    // Status is read-only: don't create missing metadata or follow links, FIFOs,
+    // or devices. O_NONBLOCK prevents a replaced FIFO from trapping the worker.
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(root.join(format!("{id}.json")))
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file()
+        || meta.uid() != rustix::process::getuid().as_raw()
+        || meta.mode() & 0o077 != 0
+        || meta.nlink() != 1
+        || meta.len() > 8192
+    {
+        return None;
+    }
+    let mut contents = String::new();
+    (&mut file).take(8193).read_to_string(&mut contents).ok()?;
+    if contents.len() > 8192 {
+        return None;
+    }
+    let value: Value = serde_json::from_str(&contents).ok()?;
+    let loc = Location::parse(&value, true).ok()?;
+    if loc.id() != id || value["path"].as_str() != path.to_str() {
+        return None;
+    }
+    Some(
+        json!({"path":path,"mountPath":path,"type":"sshfs","host":loc.host,"port":loc.port,"user":loc.user,"share":loc.remote,"name":format!("{} — {}", loc.host, loc.remote),"status":"mounted","canUnmount":true}),
+    )
+}
+
+fn explicit_unmount_command(path: &Path) -> Command {
+    let mut command = Command::new("fusermount3");
+    command.args(["-u", "--"]).arg(path);
+    command
+}
+
+pub(crate) fn unmount_path(core: &ExplorerCore, path: &str) -> Value {
+    let Ok(_lock) = MOUNT_LOCK.try_lock() else {
+        return json!({"ok":0,"code":"busy","error":"Hay una conexión SSH en curso. Espera a que termine antes de desconectar."});
     };
-    mount_entries().into_iter().filter_map(|(path, source)| {
-        let id = source.strip_prefix("fluent-sshfs-")?;
-        if path.parent() != Some(root.as_path()) || id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
-        let mut file = private_file(&root.join(format!("{id}.json"))).ok()?;
-        if file.metadata().ok()?.len() > 8192 { return None; }
-        let mut contents = String::new(); file.read_to_string(&mut contents).ok()?;
-        let value: Value = serde_json::from_str(&contents).ok()?;
-        let loc = Location::parse(&value, true).ok()?;
-        if loc.id() != id || value["path"].as_str() != path.to_str() { return None; }
-        Some(json!({"path":path,"mountPath":path,"type":"sshfs","host":loc.host,"port":loc.port,"user":loc.user,"share":loc.remote,"name":format!("{} — {}", loc.host, loc.remote)}))
-    }).collect()
+    if !list_mounted(core)
+        .iter()
+        .any(|mount| mount["path"].as_str() == Some(path))
+    {
+        return json!({"ok":0,"code":"notmounted","error":"Esta carpeta no es un montaje SSHFS propio conectado. Actualiza el estado; los montajes externos se administran con su herramienta original."});
+    }
+    let path_ref = Path::new(path);
+    let result = Running::spawn(&mut explicit_unmount_command(path_ref), None)
+        .and_then(|process| process.finish(Duration::from_secs(5)));
+    match result {
+        Ok(_) if !any_mount_at(path_ref) => json!({"ok":1,"path":path,"unmounted":true}),
+        Err(code) if code == "timeout" => {
+            json!({"ok":0,"code":"timeout","error":"La desconexión SSHFS tardó demasiado. Actualiza el estado antes de volver a intentar."})
+        }
+        Err(code) if code == "proto" => failure("proto"),
+        _ => {
+            json!({"ok":0,"code":"busy","error":"No se pudo desconectar SSHFS. Cierra los archivos o terminales que lo utilicen, espera a que terminen las transferencias y vuelve a intentar. El montaje no se desconecta a la fuerza."})
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mounted_snapshot_does_not_create_storage_and_unmount_rejects_local_paths() {
+        let temporary = tempfile::tempdir().unwrap();
+        let core = ExplorerCore::with_dirs(
+            temporary.path().join("home"),
+            temporary.path().join("config"),
+            temporary.path().join("cache"),
+        )
+        .unwrap();
+        assert!(list_mounted(&core).is_empty());
+        assert!(!core.config_dir.join("sshfs").exists());
+        for path in ["/", "/tmp", core.config_dir.to_str().unwrap()] {
+            assert_eq!(unmount_path(&core, path)["code"], "notmounted");
+        }
+        assert!(!core.config_dir.join("sshfs").exists());
+    }
+    #[test]
+    fn owned_mount_identity_requires_private_exact_matching_metadata() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("mounts");
+        private_dir(&root).unwrap();
+        let loc = Location::parse(
+            &json!({"host":"example.org","user":"david","share":"photos"}),
+            true,
+        )
+        .unwrap();
+        let id = loc.id();
+        let path = root.join(&id);
+        let source = format!("fluent-sshfs-{id}");
+        let metadata = root.join(format!("{id}.json"));
+        assert!(owned_mount_entry(&root, &path, &source).is_none());
+        assert!(!metadata.exists());
+        let value =
+            json!({"path":path,"type":"sshfs","host":loc.host,"user":loc.user,"share":loc.remote});
+        private_file(&metadata)
+            .unwrap()
+            .write_all(value.to_string().as_bytes())
+            .unwrap();
+        let mount = owned_mount_entry(&root, &path, &source).unwrap();
+        assert_eq!(mount["canUnmount"], true);
+        assert_eq!(mount["status"], "mounted");
+        assert!(owned_mount_entry(&root, &path.join("subfolder"), &source).is_none());
+        assert!(owned_mount_entry(&root, &path, "external-sshfs").is_none());
+        assert!(
+            owned_mount_entry(&root, &path, &format!("fluent-sshfs-{}", "a".repeat(32))).is_none()
+        );
+        fs::set_permissions(&metadata, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(owned_mount_entry(&root, &path, &source).is_none());
+        fs::remove_file(&metadata).unwrap();
+        std::os::unix::fs::symlink(temporary.path().join("missing"), &metadata).unwrap();
+        assert!(owned_mount_entry(&root, &path, &source).is_none());
+    }
+    #[test]
+    fn mount_parser_and_explicit_unmount_never_use_forced_or_lazy_options() {
+        let entries = parse_mount_entries("10 2 0:4 / /tmp/mount\\040one rw - fuse.sshfs fluent-sshfs-test rw\n11 2 0:5 / /tmp/other rw - ext4 /dev/sda rw\n");
+        assert_eq!(
+            entries,
+            vec![(PathBuf::from("/tmp/mount one"), "fluent-sshfs-test".into())]
+        );
+        let command = explicit_unmount_command(Path::new("/tmp/mount one"));
+        assert_eq!(command.get_program(), "fusermount3");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            vec!["-u", "--", "/tmp/mount one"]
+        );
+    }
     #[test]
     fn locations_reject_injection_and_traversal_without_echoing_credentials() {
         for patch in [

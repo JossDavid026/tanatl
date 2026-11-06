@@ -68,15 +68,15 @@
   const api = {};
   const methods = ['readdir','readdirPaged','listImages','scanImages','getThumb','getVideoThumb','getCachedThumbs','generateThumbBatch','cancelThumbBatch','newBatchId','imageUrl','displayImage','homedir','quickPaths','openFile','trash','rename','smartRename','copy','smartCopy','moveTo','copyFile','mkdir','stat','openTerminal','getAppsForFile','openWith','getSortedList','clipSet','clipGet','loadCfg','saveCfg','sessionSave','sessionLoad','memoryLoad','memorySave','memoryCacheFolder','memorySyncFolder','netListMounted','getResourceUsage','clearThumbQueue','logClient','reportViewer'];
   const thumbnailMethods = new Set(['getThumb','getVideoThumb']);
-  methods.push('netMount','netProbe','netEnumShares','netScan','netTest','netTrustHost','permanentDelete');
+  methods.push('netMount','netProbe','netEnumShares','netScan','netTest','netTrustHost','netStatus','netUnmount','quickPreview','transferStart','transferList','transferCancel','transferRetry','transferResolve','permanentDelete');
   const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
   const launchMethods = new Set(['openFile','openTerminal','openWith']);
   for (const method of methods) api[method] = async (...args) => {
     const result = await call(method, ...args);
-    if(result?.ok===1&&result.metadataWarnings?.length)showError('Copy completed. Some file attributes could not be preserved:\n'+result.metadataWarnings.slice(0,8).join('\n'),true);
+    if(result?.ok===1&&result.metadataWarnings?.length)showError('Copia completada. Algunos atributos no se pudieron conservar:\n'+result.metadataWarnings.slice(0,8).join('\n'),true);
     if (result?.ok === 0) {
       if (thumbnailMethods.has(method)) { console.warn(`${method}: ${result.error}`); return null; }
-      if (valueMethods.has(method)) throw new Error(result.error || `${method} failed`);
+      if (valueMethods.has(method)) throw new Error(result.error || `No se pudo completar ${method}`);
       if (launchMethods.has(method)) showError(result.error);
     }
     return result;
@@ -93,7 +93,7 @@
     },
     imageAnimation: async path => {
       const result = await call('imageAnimation', path);
-      if(!result?.ok)throw new Error(result?.error||'Animation unavailable');
+      if(!result?.ok)throw new Error(result?.error||'Animación no disponible');
       return 'data:'+result.mime+';base64,'+result.base64;
     },
     openPhotos: (folder, image, sorted) => invoke('open_photos', { folder, image, sorted }),
@@ -128,7 +128,7 @@
     if (closing) return;
     closing = true;
     try {
-      if (beforeClose) await beforeClose();
+      if (beforeClose && await beforeClose() === false) return;
       allowClose = true;
       await current.close();
     } catch (error) { allowClose = false; showError(error); }

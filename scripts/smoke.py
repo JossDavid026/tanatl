@@ -41,6 +41,25 @@ def png(width=48, height=32):
     pixels = b''.join(b'\0' + bytes((166, 27, 36, 255)) * width for _ in range(height))
     return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!2I5B', width, height, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b'')
 
+def pdf():
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 144] >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 144 72] >>',
+    ]
+    content = bytearray(b'%PDF-1.4\n')
+    offsets = []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(content))
+        content.extend(f'{index} 0 obj\n'.encode() + obj + b'\nendobj\n')
+    xref = len(content)
+    content.extend(b'xref\n0 5\n0000000000 65535 f \n')
+    for offset in offsets:
+        content.extend(f'{offset:010} 00000 n \n'.encode())
+    content.extend(f'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode())
+    return content
+
 def main():
     binary = Path(os.environ.get('FLUENT_BINARY', REPO / 'src-tauri/target/debug/fluent-explorer-tauri'))
     if not binary.is_file():
@@ -55,6 +74,10 @@ def main():
         (files / 'Escritorio').mkdir()
         (files / 'Escritorio/desktop-fixture.txt').write_text('Localized desktop fixture')
         (files / 'hello.txt').write_text('hello world\n')
+        (files / 'preview.txt').write_text('<img data-preview-evil src=x> Texto literal')
+        (files / 'preview.pdf').write_bytes(pdf())
+        (files / 'collision-source').mkdir()
+        (files / 'collision-source/hello.txt').write_text('Replacement fixture\n')
         (files / 'nested/needle.txt').write_text('recursive match')
         (files / 'sample.png').write_bytes(png())
         (files / 'unsupported.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')

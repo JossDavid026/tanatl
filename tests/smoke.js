@@ -75,6 +75,49 @@
     await api.mkdir(root+'/moved');
     check('Atomic move succeeds', (await api.moveTo(root+'/created/'+both.newName,root+'/moved')).ok === 1);
     check('Move relocates rather than duplicates', (await api.stat(root+'/created/'+both.newName)).ok===0 && (await api.stat(root+'/moved/'+both.newName)).ok===1);
+    const waitFor=async(test,label)=>{for(let i=0;i<150;i++){if(await test())return;await sleep(50);}throw Error('Timed out: '+label);};
+    check('Explorer chrome is in Spanish',document.documentElement.lang==='es'&&document.getElementById('toolbar').textContent.includes('Pegar')&&document.getElementById('sidebar').textContent.includes('Acceso rápido'));
+    ct().sel=new Set(['preview.txt']);document.body.dispatchEvent(new KeyboardEvent('keydown',{key:' ',code:'Space',bubbles:true}));
+    await waitFor(()=>document.getElementById('quick-preview-text'),'Space text preview');
+    check('Space opens literal text without executing markup',QuickPreview.isOpen()&&document.getElementById('quick-preview-text').textContent.startsWith('<img data-preview-evil')&&!document.querySelector('[data-preview-evil]'));
+    document.getElementById('quick-preview').dispatchEvent(new KeyboardEvent('keydown',{key:' ',code:'Space',bubbles:true}));
+    check('Space closes quick preview',!QuickPreview.isOpen());
+    QuickPreview.open(root+'/sample.png');await waitFor(()=>document.getElementById('quick-preview-image'),'image preview');
+    check('Quick image preview decodes into a native canvas',document.getElementById('quick-preview-image').width===48);
+    QuickPreview.close();QuickPreview.open(root+'/preview.pdf');
+    await waitFor(()=>document.getElementById('quick-preview-page').textContent==='Página 1 de 2'&&!document.getElementById('quick-preview-next').disabled,'PDF first page');
+    check('PDF preview renders first page',document.getElementById('quick-preview-image').height>document.getElementById('quick-preview-image').width);
+    document.getElementById('quick-preview-next').click();
+    await waitFor(()=>document.getElementById('quick-preview-page').textContent==='Página 2 de 2'&&!document.getElementById('quick-preview-previous').disabled,'PDF next page');
+    check('PDF next-page button changes the rendered page',document.getElementById('quick-preview-image').width>document.getElementById('quick-preview-image').height);
+    document.getElementById('quick-preview').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    check('Escape releases quick preview',!QuickPreview.isOpen()&&!document.getElementById('quick-preview-image'));
+    await api.mkdir(root+'/transfers');
+    const waitJob=async(id,state)=>{let job;await waitFor(async()=>{await Transfers.refresh();job=Transfers.jobs.find(j=>j.id===id);return job?.state===state;},'transfer '+state);return job;};
+    let job=await Transfers.start([root+'/hello.txt'],root+'/transfers');await waitJob(job.id,'completed');
+    check('Transfer panel copies real files and reports completion',(await api.stat(root+'/transfers/hello.txt')).ok===1&&document.querySelector('.transfer-job-completed'));
+    job=await Transfers.start([root+'/hello.txt'],root+'/transfers');let conflict=await waitJob(job.id,'conflict');
+    check('Collision compares source and destination',document.querySelector('.transfer-conflict').textContent.includes('Origen')&&document.querySelector('.transfer-conflict').textContent.includes('Destino')&&conflict.conflict.source.size===12);
+    document.querySelector(`[data-transfer-key="keep_both-${job.id}"]`).click();await waitJob(job.id,'completed');
+    check('Conservar ambos creates an alternate file',(await api.readdir(root+'/transfers')).entries.length===2);
+    job=await Transfers.start([root+'/collision-source/hello.txt'],root+'/transfers');await waitJob(job.id,'conflict');
+    document.querySelector(`[data-transfer-key="replace-${job.id}"]`).click();await waitJob(job.id,'completed');
+    check('Reemplazar publishes the chosen source',(await api.quickPreview(root+'/transfers/hello.txt')).content==='Replacement fixture\n');
+    job=await Transfers.start([root+'/hello.txt'],root+'/transfers');await waitJob(job.id,'conflict');
+    document.querySelector(`[data-transfer-key="skip-${job.id}"]`).click();await waitJob(job.id,'completed');
+    check('Omitir preserves the existing destination',(await api.quickPreview(root+'/transfers/hello.txt')).content==='Replacement fixture\n');
+    job=await Transfers.start([root+'/hello.txt'],root+'/transfers');await waitJob(job.id,'conflict');
+    document.querySelector('.titlebar .wb .cl').click();
+    await waitFor(()=>document.getElementById('ui-dialog'),'close transfer guard');document.querySelector('.ui-dialog-cancel').click();await sleep(100);
+    check('Declining close keeps the app and pending transfer open',(await api.transferList()).jobs.find(j=>j.id===job.id).state==='conflict');
+    document.querySelector(`[data-transfer-key="cancel-${job.id}"]`).click();await waitJob(job.id,'cancelled');
+    check('Cancellation preserves source and destination',(await api.stat(root+'/hello.txt')).ok===1&&(await api.quickPreview(root+'/transfers/hello.txt')).content==='Replacement fixture\n');
+    document.querySelector(`[data-transfer-key="retry-${job.id}"]`).click();await waitJob(job.id,'conflict');
+    document.querySelector(`[data-transfer-key="skip-${job.id}"]`).click();await waitJob(job.id,'completed');
+    check('Retry returns pending item to collision decision',Transfers.jobs.find(j=>j.id===job.id).results.some(result=>result.action==='skipped'));
+    Transfers.hide();
+    const mounts=await api.netStatus();check('Network status reads a native mount snapshot',mounts.ok===1&&Array.isArray(mounts.mounts));
+    check('Network disconnect refuses local folders',(await api.netUnmount({path:root,type:'smb'})).ok===0&&(await api.stat(root+'/hello.txt')).ok===1);
     const thumb = await api.getThumb(root + '/sample.png');
     check('Rust generates thumbnail', typeof thumb === 'string' && thumb.startsWith('data:image/'));
     const bytes = await api.imageBytes(root + '/sample.png');
@@ -109,7 +152,7 @@
       document.getElementById('nPass').value='wrong-fixture-password';
       document.getElementById('netBrowse').click();
       for(let i=0;i<180&&document.getElementById('netStatus').dataset.busy;i++)await sleep(100);
-      check('Wrong credentials show an error without offering folders',!document.querySelector('[data-net-share]')&&document.getElementById('netStatus').textContent.includes('❌'));
+      check('Wrong credentials show an error without offering folders',!document.querySelector('[data-net-share]')&&['auth','account'].includes(document.getElementById('netStatus').dataset.errorCode));
       document.getElementById('nPass').value=loc.pass;
       document.getElementById('nPass').dispatchEvent(new Event('input',{bubbles:true}));
       document.getElementById('netBrowse').click();
@@ -122,6 +165,21 @@
       const saved=(await api.loadCfg('networks',{})).locations.find(location=>location.host===loc.host&&location.port===loc.port&&location.share===loc.share);
       check('Selected network folder is saved without its password',!!saved?.mountPath&&!saved.pass);
       check('Selected SMB folder opens in Explorer',ct().path===saved.mountPath&&(await api.readdir(saved.mountPath)).entries.some(entry=>entry.name==='fixture.txt'));
+      await NetworkManagement.refresh();
+      const savedIndex=netLoc.locations.findIndex(location=>location.mountPath===saved.mountPath);
+      check('Sidebar displays a connected SMB folder',NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='connected'&&!!document.querySelector(`[onclick="disconnectNet(${savedIndex})"]`));
+      document.querySelector(`[onclick="disconnectNet(${savedIndex})"]`).click();
+      await waitFor(()=>NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='disconnected','SMB sidebar disconnect');
+      check('Disconnect keeps the saved network access',netLoc.locations[savedIndex].mountPath===saved.mountPath);
+      await mountNet(savedIndex);
+      check('Reconnect asks for credentials without retaining the password',document.getElementById('nPass').value==='');
+      document.getElementById('nPass').value=loc.pass;document.getElementById('netBrowse').click();
+      await waitFor(()=>!document.getElementById('netStatus')?.dataset.busy,'SMB reconnect folders');
+      document.querySelector(`[data-net-share="${_enumShares.indexOf('FluentFixture')}"]`).click();
+      await waitFor(()=>!document.getElementById('nPass'),'SMB reconnect mount');
+      check('Sidebar reconnect opens the real SMB folder',(await api.readdir(ct().path)).entries.some(entry=>entry.name==='fixture.txt'));
+      await disconnectNet(savedIndex);
+
     }
     if(netFixture.sshPort){
       showNetDlg();
@@ -152,6 +210,16 @@
       check('Selecting an SSH folder mounts and opens it',!!saved?.mountPath&&ct().path===saved.mountPath&&(await api.readdir(saved.mountPath)).entries.some(entry=>entry.name==='nested.txt'));
       check('SSHFS bookmark preserves protocol and port without password',saved.port===loc.port&&saved.user===loc.user&&!saved.pass);
       check('SSHFS mounted list keeps its connection metadata',(await api.netListMounted()).some(mount=>mount.path===saved.mountPath&&mount.type==='sshfs'&&mount.host===loc.host&&mount.port===loc.port));
+      await NetworkManagement.refresh();
+      const savedIndex=netLoc.locations.findIndex(location=>location.mountPath===saved.mountPath);
+      document.querySelector(`[onclick="disconnectNet(${savedIndex})"]`).click();
+      await waitFor(()=>NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='disconnected','SSHFS sidebar disconnect');
+      check('Sidebar disconnect unmounts managed SSHFS',(await api.netListMounted()).every(mount=>mount.path!==saved.mountPath));
+      await mountNet(savedIndex);document.getElementById('nPass').value=loc.pass;
+      document.getElementById('netBrowse').click();await waitIdle();
+      document.querySelector(`[data-net-share="${_enumShares.indexOf('folder with spaces')}"]`).click();await waitIdle();
+      check('Sidebar reconnect reuses the trusted SSH identity',NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='connected'&&(await api.readdir(ct().path)).entries.some(entry=>entry.name==='nested.txt'));
+
       await nav(root);
     }
     await api.saveCfg('smoke', {text:'carmín', theme:'dvg'});

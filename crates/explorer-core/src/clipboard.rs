@@ -14,71 +14,75 @@ pub(crate) fn call(
     args: &[Value],
 ) -> Option<Result<Value, String>> {
     Some(match method {
-        "clipSet" => (|| {
-            let value = args.first().ok_or("Missing clipboard data")?;
-            let paths = value
-                .get("paths")
-                .and_then(Value::as_array)
-                .ok_or("Clipboard paths must be an array")?;
-            let action = value
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("copy");
-            if !["cut", "copy", ""].contains(&action) {
-                return Err("Clipboard action must be copy or cut".into());
-            }
-            let mut urls = Vec::new();
-            for path in paths {
-                let path = path.as_str().ok_or("Clipboard paths must be strings")?;
-                if path.contains('\0') || !Path::new(path).is_absolute() {
-                    return Err("Clipboard paths must be absolute paths without NUL bytes".into());
+        "clipSet" => {
+            (|| {
+                let value = args.first().ok_or("Faltan los datos del portapapeles")?;
+                let paths = value
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .ok_or("Las rutas del portapapeles deben ser una lista")?;
+                let action = value
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("copy");
+                if !["cut", "copy", ""].contains(&action) {
+                    return Err("La acción del portapapeles debe ser copiar o cortar".into());
                 }
-                urls.push(
-                    url::Url::from_file_path(path)
-                        .map_err(|_| "Invalid clipboard path")?
-                        .to_string(),
-                );
-            }
-            let mut data = json!({"paths":paths,"action":action,"scope":"app"});
-            let system = (|| -> Result<(), String> {
-                let mut child = Command::new("wl-copy")
-                    .args(["--type", FILES_MIME])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                let text = if urls.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "{}\n{}",
-                        if action == "cut" { "cut" } else { "copy" },
-                        urls.join("\n")
-                    )
-                };
-                let written = child
-                    .stdin
-                    .take()
-                    .ok_or("Missing clipboard pipe")?
-                    .write_all(text.as_bytes());
-                let status = child.wait().map_err(|e| e.to_string())?;
-                written.map_err(|e| e.to_string())?;
-                if !status.success() {
-                    return Err("wl-copy could not access the Wayland clipboard".into());
+                let mut urls = Vec::new();
+                for path in paths {
+                    let path = path
+                        .as_str()
+                        .ok_or("Las rutas del portapapeles deben ser texto")?;
+                    if path.contains('\0') || !Path::new(path).is_absolute() {
+                        return Err("Las rutas del portapapeles deben ser absolutas y no contener bytes NUL".into());
+                    }
+                    urls.push(
+                        url::Url::from_file_path(path)
+                            .map_err(|_| "La ruta del portapapeles no es válida")?
+                            .to_string(),
+                    );
                 }
-                Ok(())
-            })();
-            if system.is_ok() {
-                data["scope"] = json!("system");
-            }
-            let scope = data["scope"].clone();
-            *core
-                .clipboard
-                .lock()
-                .map_err(|_| "Clipboard lock poisoned")? = data;
-            Ok(json!({"ok":1,"scope":scope}))
-        })(),
+                let mut data = json!({"paths":paths,"action":action,"scope":"app"});
+                let system = (|| -> Result<(), String> {
+                    let mut child = Command::new("wl-copy")
+                        .args(["--type", FILES_MIME])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                    let text = if urls.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "{}\n{}",
+                            if action == "cut" { "cut" } else { "copy" },
+                            urls.join("\n")
+                        )
+                    };
+                    let written = child
+                        .stdin
+                        .take()
+                        .ok_or("No se pudo abrir el canal del portapapeles")?
+                        .write_all(text.as_bytes());
+                    let status = child.wait().map_err(|e| e.to_string())?;
+                    written.map_err(|e| e.to_string())?;
+                    if !status.success() {
+                        return Err("wl-copy no pudo acceder al portapapeles de Wayland".into());
+                    }
+                    Ok(())
+                })();
+                if system.is_ok() {
+                    data["scope"] = json!("system");
+                }
+                let scope = data["scope"].clone();
+                *core
+                    .clipboard
+                    .lock()
+                    .map_err(|_| "No se pudo acceder al portapapeles interno")? = data;
+                Ok(json!({"ok":1,"scope":scope}))
+            })()
+        }
         "clipGet" => (|| {
             // A successful read with no file URIs clears stale internal file selections.
             if let Ok(text) =
@@ -93,7 +97,7 @@ pub(crate) fn call(
             let mut fallback = core
                 .clipboard
                 .lock()
-                .map_err(|_| "Clipboard lock poisoned")?
+                .map_err(|_| "No se pudo acceder al portapapeles interno")?
                 .clone();
             fallback["scope"] = json!("app");
             Ok(fallback)

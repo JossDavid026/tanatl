@@ -4,7 +4,9 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
-## Versión 0.3.3
+## Versión 0.4.0
+
+**Transferencias con progreso y cancelación**, decisiones de colisión (Reemplazar/Omitir/Conservar ambos), estado y desconexión de SMB/SSHFS, **vista rápida con Espacio** para texto/imágenes/PDF y toda la interfaz en español. [Comportamiento, límites y verificación](docs/VERIFICACION-0.4.0.md).
 
 Corrige el falso aviso de cambio de llave SSH al conectar en el puerto 22. Los registros anteriores se adaptan conservando exactamente la huella ya confiada. [Verificación](docs/VERIFICACION-0.3.3.md).
 
@@ -19,7 +21,8 @@ Corrige el error `plugin:window|destroy not allowed by ACL` al cerrar Explorer o
 - Ventanas Explorer y Photos con backend Rust; sin Electron ni Node en ejecución.
 - Navegación, pestañas, dos paneles, historial, vistas, ordenamiento y búsqueda recursiva cancelable.
 - Crear carpetas, copiar, renombrar, mover dentro del mismo volumen o entre discos locales, papelera y borrado permanente con confirmación.
-- Copias con nombre alternativo ante colisiones; renombrado/movimiento sin sobrescribir.
+- Cola de copias y movimientos, cancelación/reintento y elección explícita ante colisiones; sin sobrescrituras silenciosas.
+- Vista rápida con Espacio para texto e imágenes, además de PDF paginado mediante Poppler.
 - Preferencias, temas, favoritos y sesión persistentes; guardado ordenado al cerrar.
 - Miniaturas y fotos JPEG, PNG, WebP, BMP, ICO, TIFF y SVG seguro; GIF animados con límites explícitos.
 - AVIF/HEIC/HEIF mediante ImageMagick 7 con libheif; miniaturas de vídeo mediante FFmpeg.
@@ -55,6 +58,8 @@ npm start
 `wl-clipboard` permite interoperar con el portapapeles de archivos en Wayland. Sin él, copiar/pegar dentro de la app sigue disponible. `xdg-utils`, `gio` y un terminal instalado atienden la apertura externa.
 
 Dependencias opcionales en Arch/CachyOS: `gvfs`, `gvfs-smb` y `smbclient` para SMB; `avahi` para descubrimiento mDNS; `ffmpeg` para vídeo; `imagemagick` con libheif para AVIF/HEIF. En Debian: `gvfs-backends`, `gvfs-fuse`, `smbclient` y `avahi-utils`; para HEIF se requiere un ejecutable **`magick` de ImageMagick 7**. Sin alguna herramienta, la operación correspondiente informa el requisito. El descubrimiento sólo encuentra servidores que se anuncian; siempre se puede escribir un nombre o IP.
+
+La vista rápida de PDF requiere `pdfinfo` y `pdftoppm` (Arch: `poppler`; Debian: `poppler-utils`). No requiere navegador externo ni conexión a Internet.
 
 SSHFS requiere `sshfs`, OpenSSH y `fusermount3` (Arch: `openssh`/`fuse3`; Debian: `openssh-client`/`fuse3`), y que el servidor permita SFTP. Usa conexión directa al host/IP; no interpreta alias, `ProxyJump` ni opciones de `~/.ssh/config`. Las llaves con frase de acceso deben estar cargadas en el agente SSH. Las huellas se guardan en un archivo privado de Fluent, independiente de `~/.ssh/known_hosts`. Los montajes permanecen disponibles al cerrar Explorer y se reutilizan al abrirlo; no se guardan contraseñas.
 

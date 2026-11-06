@@ -1,0 +1,199 @@
+/* The backend owns jobs. This view polls only while a job needs attention. */
+(() => {
+  'use strict';
+  const activeStates = new Set(['queued', 'planning', 'running', 'conflict']);
+  const labels = {queued:'En cola', planning:'Calculando tamaño', running:'Transfiriendo', conflict:'Elige qué hacer', completed:'Completada', failed:'No se pudo completar', cancelled:'Cancelada'};
+  let jobs = [], timer = null, polling = null, panel = null, opened = false, closing = false;
+  let callbacks = {}, pollFailures = 0, layoutSignature = '';
+  const delivered = new Set(), applyToAll = new Map();
+  const el = (tag, className, value) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (value !== undefined) node.textContent = String(value);
+    return node;
+  };
+  const bytes = value => {
+    const n = Number(value) || 0;
+    if (n < 1024) return `${n} B`;
+    const unit = Math.min(4, Math.floor(Math.log(n) / Math.log(1024)));
+    return `${(n / 1024 ** unit).toLocaleString('es-MX', {maximumFractionDigits:1})} ${['B','KB','MB','GB','TB'][unit]}`;
+  };
+  const duration = seconds => {
+    if (!Number.isFinite(seconds) || seconds < 0) return 'Calculando tiempo';
+    if (seconds < 60) return `Quedan ${Math.ceil(seconds)} s`;
+    if (seconds < 3600) return `Quedan ${Math.ceil(seconds / 60)} min`;
+    return `Quedan ${(seconds / 3600).toFixed(1)} h`;
+  };
+  const basename = path => String(path || '').split('/').filter(Boolean).pop() || '/';
+  function button(label, key, action, className = '') {
+    const node = el('button', `transfer-button ${className}`, label);
+    node.type = 'button'; node.dataset.transferKey = key;
+    node.addEventListener('click', async () => {
+      node.disabled = true;
+      try { await action(); } catch (error) { showAppError(error); }
+      finally { node.disabled = false; }
+    });
+    return node;
+  }
+  function ensurePanel() {
+    if (panel) return panel;
+    panel = el('section', 'transfer-panel'); panel.id = 'transfer-panel';
+    panel.setAttribute('aria-label', 'Transferencias'); panel.hidden = true;
+    panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); hide(); } });
+    document.body.append(panel);
+    return panel;
+  }
+  function summary(job) {
+    const state = labels[job.state] || job.state;
+    if (job.state !== 'running') return state;
+    const phase = job.phase === 'verifying' ? 'Verificando' : job.phase === 'publishing' ? 'Confirmando archivos' : 'Transfiriendo';
+    return `${phase} · ${bytes(job.speedBytesPerSecond)}/s · ${duration(job.etaSeconds)}`;
+  }
+  function updateProgress(card, job) {
+    const progress = card.querySelector('progress');
+    progress.max = Math.max(1, Number(job.bytesTotal) || 1);
+    if (job.state !== 'planning' && job.state !== 'queued') progress.value = job.state === 'completed' ? progress.max : Math.min(progress.max, Number(job.bytesDone) || 0);
+    progress.setAttribute('aria-label', 'Progreso');
+    const percent = job.bytesTotal > 0 ? Math.min(job.state === 'completed' ? 100 : 99, Math.floor(100 * job.bytesDone / job.bytesTotal)) : job.state === 'completed' ? 100 : 0;
+    card.querySelector('.transfer-count').textContent = `${percent}% · ${bytes(job.bytesDone)} de ${bytes(job.bytesTotal)} · ${job.filesDone || 0} de ${job.filesTotal || 0} archivos`;
+    card.querySelector('.transfer-state').textContent = summary(job);
+    const current = card.querySelector('.transfer-current');
+    if (current) current.textContent = activeStates.has(job.state) ? basename(job.currentPath || job.source) : '';
+  }
+  function comparison(title, item) {
+    const row = el('div', 'transfer-compare-item');
+    row.append(el('strong', '', title), el('span', 'transfer-path', item?.path));
+    const date = new Date(item?.modifiedAt);
+    row.append(el('span', 'transfer-muted', `${item?.kind === 'directory' ? 'Carpeta · ' : ''}${bytes(item?.size)} · ${Number.isNaN(date.getTime()) ? 'Fecha no disponible' : date.toLocaleString('es-MX')}`));
+    return row;
+  }
+  function conflictView(job) {
+    const conflict = job.conflict, box = el('div', 'transfer-conflict');
+    box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Archivo existente');
+    box.append(el('strong', '', `Ya existe «${basename(conflict.target?.path)}»`));
+    box.append(comparison('Origen', conflict.source), comparison('Destino', conflict.target));
+    if (conflict.sameEntry) box.append(el('p', 'transfer-muted', 'Es el mismo archivo de origen. Puedes crear otra copia u omitirlo.'));
+    else if (conflict.source?.kind === 'directory' || conflict.target?.kind === 'directory') box.append(el('p', 'transfer-muted', 'Reemplazar sustituye toda la carpeta del destino y su contenido.'));
+    const label = el('label', 'transfer-apply'), check = el('input'); check.type = 'checkbox';
+    check.checked = !!applyToAll.get(job.id); check.dataset.transferKey = `all-${job.id}`;
+    check.addEventListener('change', () => applyToAll.set(job.id, check.checked));
+    label.append(check, document.createTextNode('Aplicar a los demás conflictos de esta transferencia')); box.append(label);
+    const actions = el('div', 'transfer-actions');
+    for (const [choice, title] of [['keep_both','Conservar ambos'],['skip','Omitir'],['replace','Reemplazar']]) {
+      if (choice === 'replace' && conflict.sameEntry) continue;
+      actions.append(button(title, `${choice}-${job.id}`, async () => {
+        const result = await api.transferResolve(job.id, {conflictId:conflict.id, choice, applyToAll:check.checked});
+        if (!result?.ok) throw new Error(result?.error || 'No se pudo resolver el conflicto.');
+        await refresh();
+      }, choice === 'replace' ? 'transfer-replace' : ''));
+    }
+    box.append(actions); return box;
+  }
+  function render() {
+    const active = jobs.filter(job => activeStates.has(job.state));
+    const toggle = document.getElementById('transfer-toggle');
+    if (toggle) {
+      toggle.textContent = active.length ? `Transferencias (${active.length})` : 'Transferencias';
+      toggle.setAttribute('aria-expanded', String(opened));
+      toggle.classList.toggle('needs-attention', jobs.some(job => job.state === 'conflict' || job.state === 'failed'));
+    }
+    if (!opened) return;
+    ensurePanel();
+    const signature = JSON.stringify(jobs.map(({id,state,canCancel,canRetry,action,sources,destination,error,conflict,results}) => ({id,state,canCancel,canRetry,action,sources,destination,error,conflict,results})));
+    if (signature === layoutSignature && panel.querySelector('.transfer-list')) {
+      for (const card of panel.querySelectorAll('.transfer-job')) {
+        const job = jobs.find(job => job.id === card.dataset.jobId);
+        if (job) updateProgress(card, job);
+      }
+      return;
+    }
+    layoutSignature = signature;
+    const focusKey = panel.contains(document.activeElement) ? document.activeElement.dataset.transferKey : null;
+    const scroll = panel.querySelector('.transfer-list')?.scrollTop || 0;
+    panel.replaceChildren();
+    const heading = el('div', 'transfer-heading');
+    heading.append(el('h2', '', 'Transferencias'), button('Ocultar', 'hide', hide)); panel.append(heading);
+    const list = el('div', 'transfer-list');
+    if (!jobs.length) list.append(el('p', 'transfer-empty', 'Las copias y movimientos aparecerán aquí.'));
+    const priority = job => job.state === 'conflict' ? 0 : activeStates.has(job.state) ? 1 : 2;
+    for (const job of [...jobs].reverse().sort((left, right) => priority(left) - priority(right))) {
+      const card = el('article', `transfer-job transfer-job-${job.state}`); card.dataset.jobId = job.id;
+      const count = job.sources?.length || 1;
+      card.append(el('h3', '', `${job.action === 'move' ? 'Mover' : 'Copiar'} ${count > 1 ? `${count} elementos` : basename(job.sources?.[0] || job.source || job.currentPath)}`));
+      card.append(el('p', 'transfer-path', `A ${job.destination || '/'}`));
+      card.append(el('progress'), el('div', 'transfer-count'), el('p', 'transfer-state'), el('p', 'transfer-current transfer-path'));
+      updateProgress(card, job);
+      if (job.error) { const error = el('p', 'transfer-error', job.error); error.setAttribute('role', 'alert'); card.append(error); }
+      const warnings = job.results?.flatMap(result => result.metadataWarnings || []) || [];
+      if (warnings.length) card.append(el('p', 'transfer-muted', `Algunos atributos no se pudieron conservar: ${warnings.slice(0, 4).join('; ')}`));
+      if (job.conflict && job.state === 'conflict') card.append(conflictView(job));
+      const actions = el('div', 'transfer-actions');
+      if (activeStates.has(job.state)) {const cancel = button('Cancelar', `cancel-${job.id}`, () => action('transferCancel', job.id));cancel.disabled = job.canCancel === false;actions.append(cancel);}
+      if ((job.state === 'failed' || job.state === 'cancelled') && job.canRetry !== false) actions.append(button('Reintentar pendientes', `retry-${job.id}`, () => action('transferRetry', job.id)));
+      card.append(actions); list.append(card);
+    }
+    panel.append(list); list.scrollTop = scroll;
+    if (focusKey) Array.from(panel.querySelectorAll('[data-transfer-key]')).find(node => node.dataset.transferKey === focusKey)?.focus({preventScroll:true});
+  }
+  function show() { opened = true; ensurePanel().hidden = false; render(); }
+  function hide() { opened = false; if (panel) panel.hidden = true; render(); document.getElementById('transfer-toggle')?.focus(); }
+  async function reconcile() {
+    for (const job of jobs) for (const result of job.results || []) {
+      const key = `${job.id}\0${result.source}\0${result.target}\0${result.action}`;
+      if (delivered.has(key)) continue;
+      await callbacks.onResult?.(result, job);
+      delivered.add(key);
+    }
+    // Keep client bookkeeping bounded together with the backend history.
+    const ids = new Set(jobs.map(job => String(job.id)));
+    for (const key of delivered) if (!ids.has(key.split('\0')[0])) delivered.delete(key);
+    for (const id of applyToAll.keys()) if (!ids.has(String(id))) applyToAll.delete(id);
+  }
+  async function refresh() {
+    if (polling) return polling;
+    clearTimeout(timer); timer = null;
+    polling = (async () => {
+      const result = await api.transferList();
+      if (!result?.ok || !Array.isArray(result.jobs)) throw new Error(result?.error || 'No se pudo consultar las transferencias.');
+      jobs = result.jobs; pollFailures = 0;
+      await reconcile(); render();
+      if (jobs.some(job => activeStates.has(job.state))) timer = setTimeout(() => refresh().catch(reportPollingError), document.hidden ? 1500 : 500);
+      return jobs;
+    })().finally(() => { polling = null; });
+    return polling;
+  }
+  function reportPollingError(error) {
+    if (pollFailures++ === 0) showAppError(error);
+    if (pollFailures < 4) timer = setTimeout(() => refresh().catch(reportPollingError), 2000);
+  }
+  async function action(method, id) {
+    const result = await api[method](id);
+    if (!result?.ok) throw new Error(result?.error || 'No se pudo actualizar la transferencia.');
+    return refresh();
+  }
+  async function start(sources, destination, action = 'copy') {
+    if (closing) throw new Error('Espera a que termine el cierre de transferencias.');
+    if (!sources?.length) return null;
+    const result = await api.transferStart({sources, destination, action});
+    if (!result?.ok) { showAppError(result?.error || 'No se pudo iniciar la transferencia.'); return null; }
+    show(); await refresh(); return result;
+  }
+  async function beforeClose() {
+    await refresh();
+    if (!jobs.some(job => activeStates.has(job.state))) return true;
+    show();
+    const accepted = await uiConfirm('Hay transferencias pendientes. Para cerrar se cancelarán los elementos que aún no han terminado. Los archivos ya completados se conservarán.', {title:'Transferencias en curso', acceptLabel:'Cancelar transferencias y cerrar', cancelLabel:'Volver'});
+    if (!accepted) return false;
+    closing = true;
+    try {
+      for (const job of jobs.filter(job => activeStates.has(job.state) && job.canCancel !== false)) await action('transferCancel', job.id);
+      const deadline = Date.now() + 20000;
+      while (jobs.some(job => activeStates.has(job.state))) {
+        if (Date.now() >= deadline) throw new Error('La transferencia sigue liberando sus archivos. Espera un momento y vuelve a cerrar.');
+        await new Promise(resolve => setTimeout(resolve, 200)); await refresh();
+      }
+      return true;
+    } finally { closing = false; }
+  }
+  window.Transfers = {start, refresh, show, hide, beforeClose, configure(options) {callbacks = options || {};}, get jobs() {return jobs;}};
+})();

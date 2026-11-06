@@ -1,0 +1,37 @@
+{
+  "ok": true,
+  "syntheticLoopbackOnly": true,
+  "credentialsPersisted": false,
+  "fixtureMountsCleaned": true,
+  "temporaryConfigTreesRemoved": true,
+  "results": [
+    {
+      "busyOpenFilePreserved": null,
+      "host": "127.0.0.1",
+      "mountStatusUnmountReconnect": true,
+      "ok": true,
+      "port": 1457,
+      "preexistingMountsPreserved": true,
+      "rejectsArbitraryRootsAndSubdirectories": true,
+      "repeatedUnmountRejected": true,
+      "survivesCoreDrop": true,
+      "type": "smb",
+      "busyOpenFileNote": "El bloqueo de transferencias se comprueba en las pruebas de TransferManager; busy de descriptor abierto se probó sólo en SSHFS."
+    },
+    {
+      "busyOpenFilePreserved": true,
+      "host": "127.0.0.1",
+      "mountStatusUnmountReconnect": true,
+      "ok": true,
+      "port": 2237,
+      "preexistingMountsPreserved": true,
+      "rejectsArbitraryRootsAndSubdirectories": true,
+      "repeatedUnmountRejected": true,
+      "survivesCoreDrop": true,
+      "type": "sshfs"
+    }
+  ],
+  "fixtureServersStopped": true,
+  "temporarySambaPackagesRemoved": true,
+  "cleanupPreservedPreexistingMounts": true
+}

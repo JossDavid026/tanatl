@@ -21,6 +21,7 @@ use std::{
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_OUTPUT: usize = 256 * 1024;
 static MOUNT_CHECKS: AtomicUsize = AtomicUsize::new(0);
+static SNAPSHOT_CHECKS: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn call(method: &str, args: &[Value]) -> Option<Result<Value, String>> {
     let result = match method {
@@ -50,9 +51,9 @@ fn location(args: &[Value], require_share: bool) -> Result<Location, String> {
     let value = args
         .first()
         .and_then(Value::as_object)
-        .ok_or("Missing location")?;
+        .ok_or("Falta la ubicación de red")?;
     if value.get("type").and_then(Value::as_str).unwrap_or("smb") != "smb" {
-        return Err("Only SMB mounts are supported".into());
+        return Err("Este backend sólo admite conexiones SMB".into());
     }
     let field = |name: &str| -> Result<String, String> {
         match value.get(name) {
@@ -62,7 +63,7 @@ fn location(args: &[Value], require_share: bool) -> Result<Location, String> {
             {
                 Ok(text.clone())
             }
-            _ => Err(format!("Invalid {name}")),
+            _ => Err(format!("Campo de red no válido: {name}")),
         }
     };
     let host = validate_host(&field("host")?)?;
@@ -72,22 +73,22 @@ fn location(args: &[Value], require_share: bool) -> Result<Location, String> {
         || share.contains(['/', '\\'])
         || matches!(share.as_str(), "." | "..")
     {
-        return Err("Invalid share".into());
+        return Err("El recurso compartido no es válido".into());
     }
     let user = field("user")?;
     if user.contains(['%', '/', '\\']) || user.len() > 256 {
-        return Err("Invalid user".into());
+        return Err("El usuario de red no es válido".into());
     }
     let domain = field("domain")?;
     if domain.contains(['%', '/', '\\']) || domain.len() > 256 {
-        return Err("Invalid domain".into());
+        return Err("El dominio de red no es válido".into());
     }
     let port = match value.get("port") {
         None | Some(Value::Null) => 445,
         Some(value) => value
             .as_u64()
             .filter(|v| *v > 0 && *v <= u16::MAX as u64)
-            .ok_or("Invalid port")? as u16,
+            .ok_or("El puerto de red no es válido")? as u16,
     };
     Ok(Location {
         host,
@@ -101,7 +102,7 @@ fn location(args: &[Value], require_share: bool) -> Result<Location, String> {
 
 fn validate_host(value: &str) -> Result<String, String> {
     if value.chars().any(char::is_control) {
-        return Err("Invalid hostname".into());
+        return Err("El nombre del servidor no es válido".into());
     }
     let host = value.trim();
     let host = if host.starts_with('[') && host.ends_with(']') {
@@ -121,7 +122,7 @@ fn validate_host(value: &str) -> Result<String, String> {
             part.is_empty() || part.len() > 63 || part.starts_with('-') || part.ends_with('-')
         })
     {
-        return Err("Invalid hostname".into());
+        return Err("El nombre del servidor no es válido".into());
     }
     Ok(host.into())
 }
@@ -602,7 +603,7 @@ fn gvfs_entry(name: &str, path: &Path) -> Option<Value> {
     let share = fields.get("share").cloned().unwrap_or_default();
     let user = fields.get("user").cloned().unwrap_or_default();
     Some(
-        json!({"name":name,"path":path,"type":if kind=="smb-share" {"smb"} else {kind},"host":host,"share":share,"user":user,"port":fields.get("port").and_then(|v|v.parse::<u16>().ok()).unwrap_or(445)}),
+        json!({"name":name,"path":path,"mountPath":path,"type":if kind=="smb-share" {"smb"} else {kind},"host":host,"share":share,"user":user,"port":fields.get("port").and_then(|v|v.parse::<u16>().ok()).unwrap_or(445),"status":"mounted","canUnmount":kind=="smb-share"}),
     )
 }
 
@@ -707,12 +708,12 @@ fn kernel_mounts(contents: &str) -> Vec<Value> {
                 filesystem[0]
             };
             // Kernel mount options can contain passwords; only expose the mount source and path.
-            Some(json!({"name":source,"path":path,"type":kind,"host":"","share":"","user":""}))
+            Some(json!({"name":source,"path":path,"mountPath":path,"type":kind,"host":"","share":"","user":"","status":"mounted","canUnmount":false}))
         })
         .collect()
 }
 
-pub(crate) fn list_mounted() -> Vec<Value> {
+fn read_mounted() -> Vec<Value> {
     let mut mounts: Vec<_> = fs::read_dir(gvfs_base())
         .into_iter()
         .flatten()
@@ -725,6 +726,116 @@ pub(crate) fn list_mounted() -> Vec<Value> {
     mounts.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
     mounts.dedup_by(|left, right| left["path"] == right["path"]);
     mounts
+}
+
+/// A snapshot never stats a remote directory or starts authentication. A broken
+/// GVfs directory can still stall readdir; cap both the callers' wait and workers.
+pub(crate) fn mounted_snapshot() -> Result<Vec<Value>, Value> {
+    if SNAPSHOT_CHECKS
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < 2).then_some(count + 1)
+        })
+        .is_err()
+    {
+        return Err(snapshot_error());
+    }
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let worker = thread::Builder::new()
+        .name("network-mounted-snapshot".into())
+        .spawn(move || {
+            let mounts = read_mounted();
+            SNAPSHOT_CHECKS.fetch_sub(1, Ordering::AcqRel);
+            let _ = sender.send(mounts);
+        });
+    if worker.is_err() {
+        SNAPSHOT_CHECKS.fetch_sub(1, Ordering::AcqRel);
+        return Err(snapshot_error());
+    }
+    receiver
+        .recv_timeout(Duration::from_millis(700))
+        .map_err(|_| snapshot_error())
+}
+
+fn snapshot_error() -> Value {
+    failure(
+        "statusunavailable",
+        "No se pudo actualizar el estado de red. Espera un momento y vuelve a intentar.",
+    )
+}
+
+pub(crate) fn list_mounted() -> Vec<Value> {
+    mounted_snapshot().unwrap_or_default()
+}
+
+fn smb_unmount_candidate(path: &str, mounts: &[Value], base: &Path) -> Option<Value> {
+    // Never canonicalize through a remote filesystem, accept a subdirectory, or
+    // let path normalization change which mount the user explicitly selected.
+    let requested = Path::new(path);
+    if requested.parent() != Some(base)
+        || path.chars().any(char::is_control)
+        || requested.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
+        return None;
+    }
+    mounts
+        .iter()
+        .find(|mount| {
+            mount["path"].as_str() == Some(path)
+                && mount["type"] == "smb"
+                && mount["canUnmount"] == true
+        })
+        .cloned()
+}
+
+/// Unmount only an exact SMB root currently exposed by this user's GVfs. Kernel
+/// and external mounts need their owning system tool, never arbitrary umount.
+pub(crate) fn unmount_path(path: &str) -> Value {
+    let mounts = match mounted_snapshot() {
+        Ok(mounts) => mounts,
+        Err(error) => return error,
+    };
+    if smb_unmount_candidate(path, &mounts, &gvfs_base()).is_none() {
+        return failure("notmounted", "Esta carpeta no es un recurso SMB conectado que Fluent pueda desconectar. Actualiza el estado; los montajes del sistema se administran con su herramienta original.");
+    }
+    let result = gio_wait(NETWORK_TIMEOUT, |cancel, done| {
+        let monitor = gio::VolumeMonitor::get();
+        let mount = monitor.mounts().into_iter().find(|mount| {
+            let root = mount.root();
+            root.uri_scheme().as_deref() == Some("smb")
+                && root.path().as_deref() == Some(Path::new(path))
+        });
+        match mount {
+            Some(mount) => mount.unmount_with_operation(
+                gio::MountUnmountFlags::NONE,
+                gio::MountOperation::NONE,
+                Some(cancel),
+                done,
+            ),
+            None => done(Err(glib::Error::new(
+                gio::IOErrorEnum::NotMounted,
+                "Sin montaje",
+            ))),
+        }
+    });
+    match result {
+        Ok(()) => json!({"ok":1,"path":path,"unmounted":true}),
+        Err(error) => unmount_error(&error),
+    }
+}
+
+fn unmount_error(error: &glib::Error) -> Value {
+    match error.kind::<gio::IOErrorEnum>() {
+        Some(gio::IOErrorEnum::Busy) => failure("busy", "El recurso está en uso. Cierra los archivos o terminales que lo utilicen, espera a que terminen las transferencias y vuelve a desconectar."),
+        Some(gio::IOErrorEnum::PermissionDenied) => failure("denied", "No tienes permiso para desconectar este recurso. Usa la herramienta que lo conectó."),
+        Some(gio::IOErrorEnum::NotMounted | gio::IOErrorEnum::NotFound) => failure("notmounted", "El recurso ya no está conectado. Actualiza el estado de red."),
+        Some(gio::IOErrorEnum::TimedOut | gio::IOErrorEnum::Cancelled) => failure("timeout", "La desconexión tardó demasiado. Actualiza el estado antes de volver a intentar."),
+        _ => failure("unmount", "No se pudo desconectar el recurso. Cierra los archivos o terminales que lo utilicen y vuelve a intentar; el montaje se conserva."),
+    }
 }
 
 #[cfg(test)]
@@ -852,6 +963,51 @@ mod tests {
         assert!(!serde_json::to_string(&mounts)
             .unwrap()
             .contains("never-return"));
+        assert_eq!(mounts[0]["canUnmount"], false);
+        assert_eq!(mounts[0]["status"], "mounted");
+    }
+    #[test]
+    fn unmount_selection_requires_exact_gvfs_smb_root() {
+        let base = Path::new("/run/user/1000/gvfs");
+        let path = "/run/user/1000/gvfs/smb-share:server=nas,share=photos";
+        let mount = gvfs_entry("smb-share:server=nas,share=photos", Path::new(path)).unwrap();
+        assert!(smb_unmount_candidate(path, std::slice::from_ref(&mount), base).is_some());
+        for invalid in [
+            "/",
+            "/home/david",
+            "/run/user/1000/gvfs",
+            "/run/user/1000/gvfs/smb-share:server=nas,share=photos/subfolder",
+            "/run/user/1000/gvfs/smb-share:server=nas,share=photos/../other",
+            "/run/user/1000/gvfs/smb-share:server=nas,share=photos/",
+        ] {
+            assert!(
+                smb_unmount_candidate(invalid, std::slice::from_ref(&mount), base).is_none(),
+                "{invalid}"
+            );
+        }
+        let mut system_mount = mount.clone();
+        system_mount["canUnmount"] = json!(false);
+        assert!(smb_unmount_candidate(path, &[system_mount], base).is_none());
+        let mut sftp_mount = mount;
+        sftp_mount["type"] = json!("sftp");
+        assert!(smb_unmount_candidate(path, &[sftp_mount], base).is_none());
+        assert!(smb_unmount_candidate(path, &[], base).is_none());
+    }
+    #[test]
+    fn unmount_errors_are_spanish_actionable_and_do_not_echo_remote_details() {
+        for (kind, expected) in [
+            (gio::IOErrorEnum::Busy, "busy"),
+            (gio::IOErrorEnum::PermissionDenied, "denied"),
+            (gio::IOErrorEnum::NotMounted, "notmounted"),
+            (gio::IOErrorEnum::TimedOut, "timeout"),
+            (gio::IOErrorEnum::Failed, "unmount"),
+        ] {
+            let result = unmount_error(&glib::Error::new(kind, "contraseña-sintética"));
+            assert_eq!(result["ok"], 0);
+            assert_eq!(result["code"], expected);
+            assert!(!result.to_string().contains("sintética"));
+            assert!(!result["error"].as_str().unwrap().is_empty());
+        }
     }
     #[test]
     fn errors_are_actionable_and_never_echo_process_output() {

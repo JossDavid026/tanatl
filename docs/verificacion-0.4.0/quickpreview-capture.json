@@ -1,0 +1,26 @@
+{
+  "layout": {
+    "dialog": {
+      "height": 616,
+      "width": 980,
+      "x": 100,
+      "y": 32
+    },
+    "focusTrap": true,
+    "image": {
+      "height": 452.96875,
+      "width": 320.203125,
+      "x": 429.890625,
+      "y": 124.015625
+    },
+    "page": "Página 1 de 2"
+  },
+  "ok": true,
+  "phase": "ready",
+  "scene": "quickpreview",
+  "theme": "dvg",
+  "viewport": {
+    "height": 680,
+    "width": 1180
+  }
+}

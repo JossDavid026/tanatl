@@ -1,0 +1,53 @@
+{
+  "layout": {
+    "actions": [
+      {
+        "background": "rgb(59, 42, 42)",
+        "foreground": "rgb(255, 247, 230)",
+        "height": 31,
+        "label": "Conservar ambos",
+        "width": 119,
+        "x": 861,
+        "y": 534
+      },
+      {
+        "background": "rgb(59, 42, 42)",
+        "foreground": "rgb(255, 247, 230)",
+        "height": 31,
+        "label": "Omitir",
+        "width": 55,
+        "x": 986,
+        "y": 534
+      },
+      {
+        "background": "rgb(166, 27, 36)",
+        "foreground": "rgb(255, 247, 230)",
+        "height": 31,
+        "label": "Reemplazar",
+        "width": 87,
+        "x": 1047,
+        "y": 534
+      }
+    ],
+    "conflict": {
+      "height": 267.390625,
+      "width": 406,
+      "x": 741,
+      "y": 310.609375
+    },
+    "panel": {
+      "height": 533.890625,
+      "width": 440,
+      "x": 724,
+      "y": 106.109375
+    }
+  },
+  "ok": true,
+  "phase": "ready",
+  "scene": "transfers",
+  "theme": "dvg",
+  "viewport": {
+    "height": 680,
+    "width": 1180
+  }
+}

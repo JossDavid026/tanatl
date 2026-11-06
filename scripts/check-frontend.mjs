@@ -1,4 +1,7 @@
 import './check-assets.mjs';
+import './check-network-management.mjs';
+import './check-quick-preview.mjs';
+import './check-transfers-ui.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -9,6 +12,7 @@ const scriptOf = name => [...read(`frontend/${name}`).matchAll(/<script\b([^>]*)
 for (const name of ['explorer.html', 'photos.html']) new vm.Script(scriptOf(name), { filename:name });
 new vm.Script(read('frontend/bridge.js'), { filename:'bridge.js' });
 new vm.Script(read('frontend/dialogs.js'), { filename:'dialogs.js' });
+for(const file of ['transfers.js','network-management.js','quick-preview.js'])new vm.Script(read('frontend/'+file),{filename:file});
 for(const name of ['explorer.html','photos.html'])assert(!/\b(?:prompt|confirm|alert)\(/.test(scriptOf(name)),`${name} must use asynchronous app dialogs`);
 
 const events = new Map();
@@ -72,6 +76,9 @@ assert.equal(closed,1,'OS close should resume exactly once after save');
 context.uiConfirm=async()=>true;context.uiPrompt=async()=>null;context.uiAlert=async()=>{};context.showAppError=()=>{};
 let rendererCloseSave;
 api.beforeClose=callback=>{rendererCloseSave=callback;};
+context.Transfers={configure(){},beforeClose:async()=>true};
+vm.runInContext(read('frontend/network-management.js'),context);
+api.netStatus=async()=>({ok:1,mounts:[]});
 vm.runInContext(scriptOf('explorer.html').replace('init().catch(showAppError);',''),context);
 const sessionStarts=[],sessionFinishes=[],releaseWrites=[];
 api.sessionSave=async snapshot=>{
@@ -145,7 +152,7 @@ api.permanentDelete=async(path,options)=>{permanentRequests.push({path,confirm:o
 context.uiConfirm=async()=>false;
 await context.permDeleteSel();
 assert.equal(permanentRequests.length,0,'Cancelled permanent deletion never reaches the backend');
-context.uiConfirm=async(message)=>{assert.match(message,/cannot be undone/);return true;};
+context.uiConfirm=async(message)=>{assert.match(message,/no se puede deshacer/);return true;};
 await context.permDeleteSel();
 assert.deepEqual(permanentRequests,[{path:'/a',confirm:true},{path:'/b',confirm:true}]);
 assert.deepEqual(Array.from(context.testTab.entries,e=>e.name),['b'],'Failed permanent deletion must remain visible');
@@ -506,36 +513,34 @@ for(const mutation of ['protocol','password','close']){
 }
 context.uiConfirm=async()=>true;
 
-let clipboard={paths:['/a','/b','/c'],action:'cut'}, trashed=[],movedPaths=[],copyRequests=0;
+let clipboard={paths:['/a','/b','/c'],action:'cut'},trashed=[],transferRequests=[];
 api.clipGet=async()=>clipboard;
 api.clipSet=async value=>{clipboard=value;return {ok:1};};
-api.smartCopy=async()=>{copyRequests++;return {ok:1};};
-api.moveTo=async path=>{movedPaths.push(path);return path==='/a'?{ok:1,action:'kept_both',newName:'a (2)'}:{ok:0,error:'move failed'};};
+api.smartCopy=async()=>{throw Error('UI must use the queue');};
+api.moveTo=async()=>{throw Error('UI must use the queue');};
 api.trash=async path=>{trashed.push(path);return path==='/a'?{ok:1}:{ok:0,error:'trash failed'};};
-vm.runInContext('tabs=[];',context);
-vm.runInContext('addEntries=async()=>{};',context);
+context.Transfers.start=async(sources,destination,action='copy')=>{transferRequests.push(JSON.parse(JSON.stringify({sources,destination,action})));};
+vm.runInContext('tabs=[];addEntries=async()=>{};',context);
 await context.pasteHere();
-assert.deepEqual(movedPaths,['/a','/b','/c'],'Cut must use the atomic move command');
-assert.equal(copyRequests,0,'Cut must not copy before moving');
+assert.deepEqual(transferRequests[0],{sources:['/a','/b','/c'],destination:'/dest',action:'move'});
 assert.deepEqual(trashed,[],'Cut must never trash originals');
-assert.deepEqual(Array.from(clipboard.paths),['/b','/c'],'Failed cut operations must remain on clipboard');
-clipboard={paths:['/a'],action:'copy'};movedPaths=[];
+assert.deepEqual(Array.from(clipboard.paths),['/a','/b','/c'],'Queued cut keeps all originals until confirmed');
+await context.applyTransferResult({ok:1,source:'/a',target:'/dest/a (2)',action:'moved',sourceRetained:false});
+await context.applyTransferResult({ok:1,source:'/b',target:'/dest/b',action:'moved',sourceRetained:true});
+assert.deepEqual(Array.from(clipboard.paths),['/b','/c'],'Only successfully retired sources leave clipboard');
+clipboard={paths:['/a'],action:'copy'};
 await context.pasteHere();
-assert.equal(copyRequests,1,'Copy must retain smartCopy behavior');
-assert.deepEqual(movedPaths,[],'Copy must never invoke moveTo');
+assert.equal(transferRequests.at(-1).action,'copy');
 vm.runInContext(`
   tabs=[{id:1,path:'/source',entries:[{name:'a',path:'/source/a'}],sel:new Set(['a'])},{id:2,path:'/target'}];
   panes=[{tabId:1},{tabId:2}];loadDirInto=async()=>{};
   globalThis.startTestDrag=()=>{dragState={srcPath:'/source/a',srcName:'a',srcPaneIdx:0,active:true,dropTile:{getAttribute:()=>'/target'}};};
 `,context);
-context.startTestDrag();
-await documentListeners.get('mouseup')[0]({ctrlKey:false});
-assert.deepEqual(movedPaths,['/source/a'],'Internal drag move must use moveTo');
-assert.equal(copyRequests,1,'Internal drag move must not copy the source');
+context.startTestDrag();await documentListeners.get('mouseup')[0]({ctrlKey:false});
+assert.deepEqual(transferRequests.at(-1),{sources:['/source/a'],destination:'/target',action:'move'});
 assert.deepEqual(trashed,[],'Internal drag move must not trash the source');
-context.startTestDrag();
-await documentListeners.get('mouseup')[0]({ctrlKey:true});
-assert.equal(copyRequests,2,'Ctrl-drag must use smartCopy');
+context.startTestDrag();await documentListeners.get('mouseup')[0]({ctrlKey:true});
+assert.equal(transferRequests.at(-1).action,'copy','Ctrl-drag routes to copy queue');
 
 let added=0;
 context.uiPrompt=async()=> 'new folder';

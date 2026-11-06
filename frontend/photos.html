@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es-MX">
 <head>
 <meta charset="UTF-8">
 
-<title>WinPhotos</title>
+<title>Fluent Fotos</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:'Segoe UI Variable','Segoe UI',Ubuntu,'Noto Sans',system-ui,sans-serif;font-size:13px;color:#e0e0e0;background:#111;overflow:hidden;height:100vh;user-select:none}
@@ -70,11 +70,11 @@ body.fs .titlebar, body.fs .bar, body.fs .statusbar{display:none}
 </head>
 <body class="photos-shell">
 <div id="app">
-  <div class="titlebar"><div class="tl"><img class="app-mark" src="assets/brand/app-mark.svg" alt="" aria-hidden="true"><span id="ttl">WinPhotos</span></div><div class="wb"><button aria-label="Minimize" title="Minimize" onclick="api.winMin()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button><button aria-label="Maximize" title="Maximize" onclick="api.winMax()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button><button class="cl" aria-label="Close" title="Close" onclick="api.winClose()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></div>
+  <div class="titlebar"><div class="tl"><img class="app-mark" src="assets/brand/app-mark.svg" alt="" aria-hidden="true"><span id="ttl">Fluent Fotos</span></div><div class="wb"><button aria-label="Minimizar" title="Minimizar" onclick="api.winMin()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button><button aria-label="Maximizar" title="Maximizar" onclick="api.winMax()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button><button class="cl" aria-label="Cerrar" title="Cerrar" onclick="api.winClose()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></div>
   <div class="bar" id="bar"></div>
   <div class="gallery" id="gallery"></div>
   <div class="viewer" id="viewer"></div>
-  <div class="dropzone" id="dropzone">Drop image here to add to folder</div>
+  <div class="dropzone" id="dropzone">Suelta una imagen aquí para agregarla a la carpeta</div>
   <div class="statusbar" id="status"></div>
 </div>
 <script src="bridge.js"></script>
@@ -99,7 +99,7 @@ async function init(){
 
   if(!curFolder) {
     curFolder = await api.pickFolder();
-    if(!curFolder){ document.getElementById('gallery').innerHTML='<div class="gload">No folder selected</div>'; return; }
+    if(!curFolder){ document.getElementById('gallery').innerHTML='<div class="gload">No se seleccionó ninguna carpeta</div>'; return; }
   }
 
   renderBar();
@@ -138,25 +138,25 @@ async function init(){
   }
 
   if(images.length) renderGallery();
-  else document.getElementById('gallery').innerHTML=`<div class="gload">${DvgIcons.asset('folder-pictures')}No images here. Click "Scan Subfolders" to search deeper.</div>`;
+  else document.getElementById('gallery').innerHTML=`<div class="gload">${DvgIcons.asset('folder-pictures')}No hay imágenes aquí. Haz clic en «Buscar en subcarpetas» para ampliar la búsqueda.</div>`;
   updStat(); updTitle();
 }
 
 function renderBar(){
   document.getElementById('bar').innerHTML=`
-    <button class="btn ${mode==='gallery'?'a':''}" onclick="toGallery()">${DvgIcons.action('image')} Gallery</button>
-    <button class="btn ${mode==='viewer'?'a':''}" onclick="if(images.length)showViewer(vi)">${DvgIcons.action('eye')} Viewer</button>
+    <button class="btn ${mode==='gallery'?'a':''}" onclick="toGallery()">${DvgIcons.action('image')} Galería</button>
+    <button class="btn ${mode==='viewer'?'a':''}" onclick="if(images.length)showViewer(vi)">${DvgIcons.action('eye')} Visor</button>
     <div class="sp"></div>
-    <button class="fbtn" onclick="deepScan()">${DvgIcons.action('search')} Scan Subfolders</button>
+    <button class="fbtn" onclick="deepScan()">${DvgIcons.action('search')} Buscar en subcarpetas</button>
     <button class="fbtn" onclick="changeFolder()">${DvgIcons.action('folder')} ${escAttr(curFolder.split('/').pop()||'/')}</button>
-    <button class="fbtn" title="Refresh" aria-label="Refresh" onclick="doRefresh()">${DvgIcons.action('refresh')}</button><label class="theme-label" for="themeSelect">Tema</label><select id="themeSelect" aria-label="Tema de la aplicación" onchange="setTheme(this.value)"><option value="light"${settings.theme==='light'?' selected':''}>Claro</option><option value="dark"${settings.theme==='dark'?' selected':''}>Oscuro</option><option value="dvg"${settings.theme==='dvg'?' selected':''}>DVG OS</option></select>`;
+    <button class="fbtn" title="Actualizar" aria-label="Actualizar" onclick="doRefresh()">${DvgIcons.action('refresh')}</button><label class="theme-label" for="themeSelect">Tema</label><select id="themeSelect" aria-label="Tema de la aplicación" onchange="setTheme(this.value)"><option value="light"${settings.theme==='light'?' selected':''}>Claro</option><option value="dark"${settings.theme==='dark'?' selected':''}>Oscuro</option><option value="dvg"${settings.theme==='dvg'?' selected':''}>DVG OS</option></select>`;
 }
 
 // ═══ GALLERY ═══
 function renderGallery(){
   const el=document.getElementById('gallery');
   if(galIO)galIO.disconnect();
-  if(!images.length){ el.innerHTML=`<div class="gload">${DvgIcons.asset('folder-pictures')}No images</div>`; return; }
+  if(!images.length){ el.innerHTML=`<div class="gload">${DvgIcons.asset('folder-pictures')}No hay imágenes</div>`; return; }
   galCycle++;
   const groups={};
   for(const img of images){ const d=img.modifiedDate; if(!groups[d])groups[d]=[]; groups[d].push(img); }
@@ -203,7 +203,7 @@ function loadGalThumbs(){
 }
 
 async function deepScan(){
-  document.getElementById('gallery').innerHTML=`<div class="gload">${DvgIcons.action('search')} Scanning subfolders...</div>`;
+  document.getElementById('gallery').innerHTML=`<div class="gload">${DvgIcons.action('search')} Buscando en subcarpetas…</div>`;
   images = await api.scanImages(curFolder, 4);
   images.sort((a,b) => b.modified.localeCompare(a.modified));
   renderGallery(); updStat();
@@ -248,7 +248,7 @@ if(window.api&&window.api.onFullScreen) window.api.onFullScreen(on=>{
 async function deleteCurrent(){
   const img=images[vi]; if(!img) return;
   const r=await api.trash(img.path);
-  if(!r?.ok){showAppError('Trash failed: '+(r?.error||'Unknown error'));return;}
+  if(!r?.ok){showAppError('No se pudo enviar a la papelera: '+(r?.error||'Error desconocido'));return;}
   if(r&&r.ok){
     images.splice(vi,1); delete preloaded[img.path];
     if(!images.length){ toGallery(); return; }
@@ -263,21 +263,21 @@ function buildDOM(){
     <div class="vtop">
       <div class="vinfo"><span>${DvgIcons.action('image')}</span><span class="fn" id="vfn"></span><span class="fc" id="vfc"></span></div>
       <div style="display:flex;gap:4px;align-items:center">
-        <button class="vb" title="Zoom out (−)" onclick="zOut()">${DvgIcons.action('minimize')}</button>
+        <button class="vb" title="Alejar (−)" onclick="zOut()">${DvgIcons.action('minimize')}</button>
         <span class="zl" id="zl">100%</span>
-        <button class="vb" title="Zoom in (+)" onclick="zIn()">${DvgIcons.action('add')}</button>
+        <button class="vb" title="Acercar (+)" onclick="zIn()">${DvgIcons.action('add')}</button>
         <div class="vsep"></div>
-        <button class="vb" id="infoBtn" title="File information" aria-label="File information" onclick="infoOn=!infoOn;updUI()">${DvgIcons.action('info')}</button>
-        <button class="vb" id="filmBtn" title="Toggle filmstrip (F)" onclick="toggleFilm()">${DvgIcons.action('film')}</button>
-        <button class="vb" id="fitBtn" title="Fit / Fill (use the whole screen)" onclick="toggleFitFill()">${DvgIcons.action('fit')}</button>
-        <button class="vb" id="immBtn" title="Fullscreen (F11 / double-click image)" onclick="toggleFullScreen()">${DvgIcons.action('fullscreen')}</button>
-        <button class="vb" title="Back to gallery (Esc)" onclick="toGallery()">${DvgIcons.action('close')}</button>
+        <button class="vb" id="infoBtn" title="Información del archivo" aria-label="Información del archivo" onclick="infoOn=!infoOn;updUI()">${DvgIcons.action('info')}</button>
+        <button class="vb" id="filmBtn" title="Mostrar u ocultar tira de imágenes (F)" onclick="toggleFilm()">${DvgIcons.action('film')}</button>
+        <button class="vb" id="fitBtn" title="Ajustar / Rellenar (usar toda la pantalla)" onclick="toggleFitFill()">${DvgIcons.action('fit')}</button>
+        <button class="vb" id="immBtn" title="Pantalla completa (F11 / doble clic en la imagen)" onclick="toggleFullScreen()">${DvgIcons.action('fullscreen')}</button>
+        <button class="vb" title="Volver a la galería (Esc)" onclick="toGallery()">${DvgIcons.action('close')}</button>
       </div>
     </div>
     <div class="vmain" id="vmain" ondblclick="toggleFullScreen()">
       <div class="vbg" id="vbg"></div>
-      ${images.length>1?`<button class="arr l" title="Previous (←)" onclick="event.stopPropagation();goPrev()">${DvgIcons.action('chevronLeft')}</button>`:''}
-      ${images.length>1?`<button class="arr r" id="arrR" title="Next (→)" onclick="event.stopPropagation();goNext()">${DvgIcons.action('chevronRight')}</button>`:''}
+      ${images.length>1?`<button class="arr l" title="Anterior (←)" onclick="event.stopPropagation();goPrev()">${DvgIcons.action('chevronLeft')}</button>`:''}
+      ${images.length>1?`<button class="arr r" id="arrR" title="Siguiente (→)" onclick="event.stopPropagation();goNext()">${DvgIcons.action('chevronRight')}</button>`:''}
       <canvas id="vcanvas" draggable="true"></canvas>
       <img id="gifImg" class="hid" draggable="true">
       <div id="viewerError" class="viewer-error" role="alert" hidden></div>
@@ -409,7 +409,7 @@ function showViewerFailure(img,error){
   if(vcanvas)vcanvas.classList.add('hid');
   if(gifImg){gifImg.classList.add('hid');gifImg.removeAttribute('src');}
   const backdrop=document.getElementById('vbg');if(backdrop)backdrop.style.backgroundImage='none';
-  const message='No se pudo abrir '+img.name+': '+(error?.message||String(error||'No image data'));
+  const message='No se pudo abrir '+img.name+': '+(error?.message||String(error||'No se recibieron datos de imagen'));
   const notice=document.getElementById('viewerError');
   if(notice){notice.textContent=message;notice.hidden=false;}
   try{logClientErr('decode',img.path,error);}catch{}
@@ -444,7 +444,7 @@ async function display(idx){
         let bm=null,error;
         try{
           const r=await api.imageBytes(img.path);
-          if(!r?.ok||!r.buf)throw new Error(r?.error||'No image data');
+          if(!r?.ok||!r.buf)throw new Error(r?.error||'No se recibieron datos de imagen');
           bm=await createImageBitmap(new Blob([r.buf],{type:r.mime||'image/jpeg'}));
         }catch(e){error=e;}
         if(epoch!==viewerEpoch){if(bm)bm.close();if(displayTarget!=null&&mode==='viewer'){vi=displayTarget;continue;}break;}
@@ -482,7 +482,7 @@ function applyFitFill(){
   panX=0; panY=0; // re-centre when switching fit/fill — the base scale just changed
   drawBM(); // raster path redraws with the new scale
   const b=document.getElementById('fitBtn');
-  if(b){ b.innerHTML=DvgIcons.action(fillMode?'fill':'fit'); b.classList.toggle('act',fillMode); b.title=fillMode?'Fill (cropped to screen) — click for Fit':'Fit (whole image) — click for Fill'; }
+  if(b){ b.innerHTML=DvgIcons.action(fillMode?'fill':'fit'); b.classList.toggle('act',fillMode); b.title=fillMode?'Rellenar (recortada a la pantalla) · clic para Ajustar':'Ajustar (imagen completa) · clic para Rellenar'; }
 }
 function toggleFitFill(){ fillMode=!fillMode; applyFitFill(); }
 function setFitFill(f){ fillMode=f; applyFitFill(); }
@@ -494,18 +494,18 @@ function updUI(){
   const img=images[vi]; if(!img)return;
   if(window.api&&api.reportViewer) api.reportViewer({ i: vi, total: images.length, name: img.name });
   document.getElementById('vfn').textContent=img.name;
-  document.getElementById('vfc').textContent=`${vi+1} of ${images.length}`;
+  document.getElementById('vfc').textContent=`${vi+1} de ${images.length}`;
   document.getElementById('zl').textContent=Math.round(zoom*100)+'%';
   const ib=document.getElementById('infoBtn'); if(ib) ib.className=infoOn?'vb act':'vb';
   const ar=document.getElementById('arrR'); if(ar) ar.style.right=infoOn?'296px':'20px';
   const ipc=document.getElementById('ipc');
   if(infoOn){
-    ipc.innerHTML=`<div class="ipanel"><h3>File info</h3>
-      <div class="ir"><div class="il">Name</div><div class="iv">${escAttr(img.name)}</div></div>
-      <div class="ir"><div class="il">Type</div><div class="iv">${escAttr(img.ext.toUpperCase())} Image</div></div>
-      <div class="ir"><div class="il">Size</div><div class="iv">${fmt(img.size)}</div></div>
-      <div class="ir"><div class="il">Date</div><div class="iv">${escAttr(img.modifiedDate)}</div></div>
-      <div class="ir"><div class="il">Path</div><div class="iv">${escAttr(img.path)}</div></div>
+    ipc.innerHTML=`<div class="ipanel"><h3>Información del archivo</h3>
+      <div class="ir"><div class="il">Nombre</div><div class="iv">${escAttr(img.name)}</div></div>
+      <div class="ir"><div class="il">Tipo</div><div class="iv">${escAttr(img.ext.toUpperCase())} · Imagen</div></div>
+      <div class="ir"><div class="il">Tamaño</div><div class="iv">${fmt(img.size)}</div></div>
+      <div class="ir"><div class="il">Fecha</div><div class="iv">${escAttr(img.modifiedDate)}</div></div>
+      <div class="ir"><div class="il">Ruta</div><div class="iv">${escAttr(img.path)}</div></div>
     </div>`;
   } else ipc.innerHTML='';
   updStat();
@@ -606,18 +606,18 @@ document.addEventListener('wheel', e => {
 }, { passive:false });
 
 function fmt(b){if(!b)return'—';if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';if(b<1073741824)return(b/1048576).toFixed(1)+' MB';return(b/1073741824).toFixed(1)+' GB'}
-function fmtDate(d){const now=new Date().toISOString().split('T')[0];if(d===now)return'Today';const y=new Date(Date.now()-864e5).toISOString().split('T')[0];if(d===y)return'Yesterday';return new Date(d+'T00:00:00').toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'})}
+function fmtDate(d){const now=new Date().toISOString().split('T')[0];if(d===now)return'Hoy';const y=new Date(Date.now()-864e5).toISOString().split('T')[0];if(d===y)return'Ayer';return new Date(d+'T00:00:00').toLocaleDateString('es-MX',{weekday:'long',year:'numeric',month:'long',day:'numeric'})}
 function escAttr(s){return String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\r/g,'&#13;').replace(/\n/g,'&#10;')}
 function esc(s){return escAttr(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'))}
-function updStat(){document.getElementById('status').textContent=mode==='gallery'?`${images.length} images in ${curFolder.split('/').pop()||'/'}`:`${vi+1} of ${images.length} · ${images[vi]?.name||''}`}
-function updTitle(){document.getElementById('ttl').textContent='WinPhotos — '+(curFolder.split('/').pop()||'/')}
+function updStat(){document.getElementById('status').textContent=mode==='gallery'?`${images.length} imágenes en ${curFolder.split('/').pop()||'/'}`:`${vi+1} de ${images.length} · ${images[vi]?.name||''}`}
+function updTitle(){document.getElementById('ttl').textContent='Fluent Fotos — '+(curFolder.split('/').pop()||'/')}
 
 if(window.api&&window.api.onRefresh) window.api.onRefresh(()=>doRefresh());
 api.onNativeDrop(async data=>{
   const zone=document.getElementById('dropzone');
   zone.classList.toggle('show',data.type==='enter'||data.type==='over');
   if(data.type!=='drop'||!data.paths?.length||!curFolder)return;
-  for(const path of data.paths){const r=await api.copyFile(path,curFolder);if(!r?.ok)showAppError('Copy failed: '+(r?.error||path));}
+  for(const path of data.paths){const r=await api.copyFile(path,curFolder);if(!r?.ok)showAppError('No se pudo copiar: '+(r?.error||path));}
   await doRefresh();
 }).catch(showAppError);
 init().catch(showAppError);

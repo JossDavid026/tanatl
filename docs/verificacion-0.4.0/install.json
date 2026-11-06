@@ -1,0 +1,12 @@
+{
+  "version": "0.4.0",
+  "sha256": "9585b4f643f92da254f429a801e87d001f0d6fcca69631c83c774f871a1dcc7a",
+  "bytes": 12438552,
+  "configPreserved": true,
+  "sshTrustPreserved": true,
+  "xdgUserDirsPreserved": true,
+  "qaHarnessIncluded": false,
+  "coreTests": 106,
+  "nativeChecks": 86,
+  "networkLifecycle": true
+}

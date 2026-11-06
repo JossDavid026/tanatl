@@ -25,13 +25,13 @@ pub(crate) fn call(
             save(
                 &core.config_dir,
                 string_arg(args, 0)?,
-                args.get(1).ok_or("Missing config data")?,
+                args.get(1).ok_or("Faltan los datos de configuración")?,
             )
         })(),
         "sessionLoad" => load(&core.config_dir, "session", Value::Null),
         "sessionSave" | "sessionSaveSync" => args
             .first()
-            .ok_or_else(|| "Missing session data".into())
+            .ok_or_else(|| "Faltan los datos de la sesión".into())
             .and_then(|v| save(&core.config_dir, "session", v)),
         "memoryLoad" => load(
             &core.config_dir,
@@ -43,7 +43,7 @@ pub(crate) fn call(
                 .first()
                 .and_then(Value::as_object)
                 .cloned()
-                .ok_or("Memory must be an object")?;
+                .ok_or("La memoria debe ser un objeto")?;
             data.insert("version".into(), json!(1));
             data.insert(
                 "lastSaved".into(),
@@ -62,7 +62,10 @@ fn filename(name: &str) -> Result<String, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
-        return Err("Invalid config name: use letters, digits, underscores and hyphens".into());
+        return Err(
+            "El nombre de configuración no es válido: usa letras, números, guiones bajos y guiones"
+                .into(),
+        );
     }
     Ok(format!("{name}.json"))
 }
@@ -76,10 +79,10 @@ fn load(dir: &Path, name: &str, default: Value) -> Result<Value, String> {
     {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(default),
-        Err(e) => return Err(format!("Read {}: {e}", path.display())),
+        Err(e) => return Err(format!("No se pudo leer {}: {e}", path.display())),
     };
     let data: Value = serde_json::from_reader(file)
-        .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))?;
+        .map_err(|e| format!("El JSON de {} no es válido: {e}", path.display()))?;
     if name == "networks" {
         let clean = network_preferences(&data);
         // Migrate legacy Electron preferences before returning them to the renderer.
@@ -127,7 +130,9 @@ fn network_preferences(data: &Value) -> Value {
 fn save(dir: &Path, name: &str, data: &Value) -> Result<Value, String> {
     let path = dir.join(filename(name)?);
     if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err("Refusing to replace symlink config file".into());
+        return Err(
+            "No se puede reemplazar un archivo de configuración que sea un enlace simbólico".into(),
+        );
     }
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     let clean;
@@ -142,10 +147,10 @@ fn save(dir: &Path, name: &str, data: &Value) -> Result<Value, String> {
         .and_then(|_| file.as_file().sync_all())
         .map_err(|e| e.to_string())?;
     file.persist(&path)
-        .map_err(|e| format!("Save {}: {e}", path.display()))?;
+        .map_err(|e| format!("No se pudo guardar {}: {e}", path.display()))?;
     fs::File::open(dir)
         .and_then(|f| f.sync_all())
-        .map_err(|e| format!("Sync config directory: {e}"))?;
+        .map_err(|e| format!("No se pudo sincronizar la carpeta de configuración: {e}"))?;
     Ok(json!({"ok":1}))
 }
 
