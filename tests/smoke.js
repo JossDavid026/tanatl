@@ -32,6 +32,12 @@
     check('Webview does not run Electron or Node', !window.require && !!window.__TAURI__);
     const r = await api.readdir(root);
     check('Directory metadata', r.ok && r.entries.find(e => e.name === 'hello.txt')?.size === 12);
+    const desktopLink=[...document.querySelectorAll('#sidebar .si')].find(element=>element.textContent.trim()==='Escritorio');
+    check('Quick access resolves the existing localized desktop',qp.desktop===root+'/Escritorio'&&!!desktopLink);
+    desktopLink.click();
+    for(let i=0;i<50&&!ct().entries.some(entry=>entry.name==='desktop-fixture.txt');i++)await sleep(50);
+    check('Escritorio sidebar click opens the real folder',ct().path===root+'/Escritorio'&&ct().entries.some(entry=>entry.name==='desktop-fixture.txt'));
+    await nav(root);
     document.querySelector('.vt button:nth-child(2)').click(); await sleep(100);
     check('Toolbar click works under shipped CSP', ct().vm==='list');
     document.querySelector('.vt button:first-child').click(); await sleep(100);

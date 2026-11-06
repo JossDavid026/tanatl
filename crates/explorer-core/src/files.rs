@@ -175,9 +175,27 @@ fn read_dir(path: &Path, page: Option<(usize, usize)>) -> Result<Value, String> 
 }
 
 fn quick_paths(core: &ExplorerCore) -> Value {
-    let resolve =
-        |dir: Option<PathBuf>, fallback: &str| dir.unwrap_or_else(|| core.home_dir.join(fallback));
-    json!({"home":core.home_dir,"desktop":resolve(dirs::desktop_dir(),"Desktop"),"documents":resolve(dirs::document_dir(),"Documents"),"downloads":resolve(dirs::download_dir(),"Downloads"),"music":resolve(dirs::audio_dir(),"Music"),"pictures":resolve(dirs::picture_dir(),"Pictures"),"videos":resolve(dirs::video_dir(),"Videos"),"trash":dirs::data_dir().unwrap_or_else(||core.home_dir.join(".local/share")).join("Trash/files")})
+    let system_home = dirs::home_dir().as_ref() == Some(&core.home_dir);
+    let resolve = |configured: Option<PathBuf>, names: &[&str]| {
+        configured
+            .filter(|path| system_home && path != &core.home_dir && path.is_dir())
+            .or_else(|| {
+                names
+                    .iter()
+                    .map(|name| core.home_dir.join(name))
+                    .find(|path| path.is_dir())
+            })
+    };
+    json!({
+        "home":core.home_dir,
+        "desktop":resolve(dirs::desktop_dir(), &["Desktop", "Escritorio"]),
+        "documents":resolve(dirs::document_dir(), &["Documents", "Documentos"]),
+        "downloads":resolve(dirs::download_dir(), &["Downloads", "Descargas"]),
+        "music":resolve(dirs::audio_dir(), &["Music", "Música", "Musica"]),
+        "pictures":resolve(dirs::picture_dir(), &["Pictures", "Imágenes", "Imagenes"]),
+        "videos":resolve(dirs::video_dir(), &["Videos", "Vídeos"]),
+        "trash":dirs::data_dir().unwrap_or_else(||core.home_dir.join(".local/share")).join("Trash/files")
+    })
 }
 
 fn copy(source: &Path, destination_dir: &Path, files_only: bool) -> Result<Value, String> {

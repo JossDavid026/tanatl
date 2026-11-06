@@ -528,7 +528,11 @@ function renderSB(){
   const t=ct(),sb=document.getElementById('sidebar');
   const quick=[{n:'Home',i:'folder-home',p:qp.home},{n:'Desktop',i:'computer',p:qp.desktop},{n:'Documents',i:'folder-documents',p:qp.documents},{n:'Downloads',i:'folder-downloads',p:qp.downloads},{n:'Music',i:'folder-music',p:qp.music},{n:'Pictures',i:'folder-pictures',p:qp.pictures},{n:'Videos',i:'folder-videos',p:qp.videos},{n:'Trash',i:'trash',p:qp.trash}];
   let h='<div class="st">Quick Access</div>';
-  for(const q of quick)h+=`<div class="si${t.path===q.p?' a':''}" onclick="nav('${esc(q.p)}')"><span class="ico">${DvgIcons.asset(q.i)}</span>${q.n}</div>`;
+  for(const q of quick){
+    if(!q.p)continue;
+    const name=q.p===qp.home||q.p===qp.trash?q.n:(q.p.split('/').filter(Boolean).pop()||q.n);
+    h+=`<div class="si${t.path===q.p?' a':''}" onclick="nav('${esc(q.p)}')"><span class="ico">${DvgIcons.asset(q.i)}</span>${escAttr(name)}</div>`;
+  }
   h+=`<div class="st">Favourites <button title="Add favourite" aria-label="Add favourite" onclick="addFav()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<bm.favourites.length;i++){
     const f=bm.favourites[i],n=f.split('/').filter(Boolean).pop()||'/';

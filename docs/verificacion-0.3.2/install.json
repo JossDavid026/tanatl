@@ -1,0 +1,10 @@
+{
+  "version": "0.3.2",
+  "sha256": "3697d8a9fa6c07ef5e013acbf4c637ed396fd7c4e7e9295282edca4b252d8b2a",
+  "bytes": 12244256,
+  "configPreserved": true,
+  "xdgUserDirsPreserved": true,
+  "qaHarnessIncluded": false,
+  "coreTests": 75,
+  "nativeChecks": 46
+}

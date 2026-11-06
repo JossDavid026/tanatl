@@ -18,6 +18,7 @@ Migración progresiva del proyecto MIT `ssfahim/fluent-explorer` (base `fdbed65`
 - Red: `avahi-browse --parsable` aún traduce tipos de servicio; conservar `--no-db-lookup` para recibir `_smb._tcp`. Clasificar errores GIO por código antes del texto localizado. Buscar servidores no debe cambiar el host ni enviar credenciales hasta que el usuario seleccione uno.
 - Conexión de red: David eligió conservar el formulario de servidor/credenciales y eliminar Share Name. Ver carpetas enumera y cada carpeta se monta al seleccionarla. Invalidar listas/respuestas al cambiar servidor, puerto, usuario, dominio o contraseña; no reintroducir entrada manual del recurso como requisito.
 - SSHFS: backend real `sshfs.rs`, conexión directa, contraseñas sólo por stdin y llaves/agente con campo vacío. Confirmar la huella exacta antes de fijarla; jamás aceptar automáticamente una llave cambiada. Los montajes sobreviven al cierre; las pruebas deben desmontar sus fixtures antes de borrar los directorios temporales.
+- Accesos rápidos: respetar rutas XDG existentes y el nombre real de la carpeta. SistemasGR tiene XDG_DESKTOP_DIR apuntando a HOME (desactivado), pero ~/Escritorio sí existe; no inventar ~/Desktop ni modificar la configuración XDG del usuario. Los fixtures con home propio no deben importar carpetas personales del sistema.
 - No versionar credenciales, cachés, `target`, node_modules ni perfiles de usuario.
 
 Continuidad autorizada por David: repositorio privado `git.dvguzman.com/DavidGC026/fluent-explorer-tauri`, rama `main`.

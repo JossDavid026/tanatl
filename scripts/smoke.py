@@ -52,6 +52,8 @@ def main():
         files = root / 'files'
         files.mkdir()
         (files / 'nested').mkdir()
+        (files / 'Escritorio').mkdir()
+        (files / 'Escritorio/desktop-fixture.txt').write_text('Localized desktop fixture')
         (files / 'hello.txt').write_text('hello world\n')
         (files / 'nested/needle.txt').write_text('recursive match')
         (files / 'sample.png').write_bytes(png())
