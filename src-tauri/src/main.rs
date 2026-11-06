@@ -190,7 +190,8 @@ async fn open_photos(
 fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
     let path = std::env::var("FLUENT_SMOKE_REPORT").map_err(|_| "Smoke harness is not active")?;
     std::fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).map_err(|e| e.to_string())?;
-    if std::env::var_os("FLUENT_PREVIEW").is_none() {
+    // The close regression must exit through the shipped titlebar/ACL path.
+    if std::env::var_os("FLUENT_PREVIEW").is_none() && report["expectClose"] != true {
         app.exit(if report["ok"].as_bool() == Some(true) {
             0
         } else {

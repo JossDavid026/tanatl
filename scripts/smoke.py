@@ -55,6 +55,15 @@ def main():
         if not report.exists():
             raise SystemExit('No native report; see .artifacts/smoke-runtime.log')
         data = json.loads(report.read_text())
+        if data.get('ok') and data.get('expectClose'):
+            saved = json.loads((root / 'config/session.json').read_text())
+            if saved != data['expectedSession'] or process.returncode != 0:
+                data.update(ok=False, error='Titlebar close did not preserve the final session or exit normally')
+            else:
+                data['results'].extend([
+                    'Explorer close button exits the native app normally',
+                    'Closing flushes the final session after an older snapshot',
+                ])
         (artifacts / 'smoke.json').write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
         print(json.dumps(data, indent=2, ensure_ascii=False))
         raise SystemExit(0 if data.get('ok') and process.returncode == 0 else 1)

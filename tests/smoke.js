@@ -19,7 +19,7 @@
         if(gifImg.getAttribute('src')||liveBM)throw Error('Hidden viewer retained animation or bitmap');
       }
       await window.__TAURI__.event.emitTo('main','smoke-photo',{ok:true,width});
-      await window.__TAURI__.window.getCurrentWindow().close();
+      document.querySelector('.titlebar .wb .cl').click();
     } catch(error) { await window.__TAURI__.event.emitTo('main','smoke-photo',{ok:false,error:String(error)}); }
     return;
   }
@@ -114,7 +114,15 @@
       await api.openPhotos(root,root+'/sample.png',paths);
     });
     check('Separate Photos window renders real image', true);
-    await window.__TAURI__.core.invoke('smoke_report', {report:{ok:true,results}});
+    for(let i=0;i<50&&(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-'));i++)await sleep(100);
+    check('Photos close button actually destroys its window',!(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-')));
+    await nav(root+'/nested');
+    clearTimeout(_sessTmr);
+    const expectedSession=sessionData();
+    // Store an intentionally stale snapshot. The real close handler must replace it.
+    await queueSessionSave({tabs:[],panes:[]});
+    await window.__TAURI__.core.invoke('smoke_report', {report:{ok:true,results,expectClose:true,expectedSession}});
+    document.querySelector('.titlebar .wb .cl').click();
   } catch (error) {
     await window.__TAURI__.core.invoke('smoke_report', {report:{ok:false,results,error:String(error),stack:error.stack}});
   }

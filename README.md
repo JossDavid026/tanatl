@@ -4,7 +4,9 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
-## Versión 0.2.0
+## Versión 0.2.1
+
+Corrige el error `plugin:window|destroy not allowed by ACL` al cerrar Explorer o Photos. La prueba nativa verifica que ambas ventanas desaparezcan, que el proceso termine normalmente y que se conserve la última sesión. [Detalle y resultados](docs/VERIFICACION-0.2.1.md).
 
 - Ventanas Explorer y Photos con backend Rust; sin Electron ni Node en ejecución.
 - Navegación, pestañas, dos paneles, historial, vistas, ordenamiento y búsqueda recursiva cancelable.
@@ -94,6 +96,8 @@ Desde otra laptop: clonar el repo, instalar dependencias y ejecutar `npm ci`. Lo
 
 [Resultados del 6 de noviembre de 2026](docs/VERIFICACION.md): 30 pruebas Rust, 24 comprobaciones nativas, capturas individuales y consumo del proceso completo, incluido WebKit.
 
-[Continuación 0.2.0 del 6 de noviembre de 2026](docs/VERIFICACION-0.2.0.md): operaciones entre discos, SMB, formatos, arrastre y resultados actuales.
+[Continuación 0.2.0 del 6 de noviembre de 2026](docs/VERIFICACION-0.2.0.md): operaciones entre discos, SMB, formatos, arrastre y mediciones.
+
+[Corrección 0.2.1 del 6 de noviembre de 2026](docs/VERIFICACION-0.2.1.md): cierre de ventanas y persistencia final de la sesión.
 
 ![Fluent Explorer con el tema DVG OS y dos paneles](docs/capturas/01-dvg.png)

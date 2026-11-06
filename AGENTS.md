@@ -14,6 +14,7 @@ Migración progresiva del proyecto MIT `ssfahim/fluent-explorer` (base `fdbed65`
 - Configuración y caché propias en directorios XDG `fluent-explorer-tauri`; nunca guardar contraseñas de red.
 - Comprobar `npm test`, `cargo check --manifest-path src-tauri/Cargo.toml`, `npm run build:debug` y `npm run test:smoke`.
 - Las pruebas de interfaz usan archivos temporales, no los documentos personales de David.
+- Cierre: Tauri `onCloseRequested` termina llamando `destroy`; conservar `core:window:allow-destroy` para `main`/`photos-*`. El smoke debe salir por el botón real, comprobar la desaparición de Photos y leer la sesión final; no sustituir ese cierre por `app.exit`.
 - No versionar credenciales, cachés, `target`, node_modules ni perfiles de usuario.
 
 Continuidad autorizada por David: repositorio privado `git.dvguzman.com/DavidGC026/fluent-explorer-tauri`, rama `main`.
