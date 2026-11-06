@@ -130,6 +130,49 @@ fn failure(code: &str, message: &str) -> Value {
     json!({"ok":0,"code":code,"error":message})
 }
 
+fn missing_share_error() -> Value {
+    failure("noshare", "No se encontró el recurso compartido. En Share Name escribe el recurso, no el nombre del servidor; usa Show Shares para elegir uno disponible.")
+}
+
+fn backend_error() -> Value {
+    failure("proto", "No hay un backend SMB compatible. Comprueba que GVfs SMB está instalado y activo en la sesión.")
+}
+
+fn permission_error() -> Value {
+    failure(
+        "denied",
+        "Acceso denegado. Revisa las credenciales y los permisos del recurso.",
+    )
+}
+
+fn offline_error() -> Value {
+    failure("offline", "No fue posible contactar al servidor dentro del tiempo permitido. Revisa el host y el puerto SMB.")
+}
+
+fn mount_error(error: &glib::Error) -> Value {
+    // GIO messages are localized; their stable error codes must take precedence.
+    match error.kind::<gio::IOErrorEnum>() {
+        Some(gio::IOErrorEnum::NotFound) => missing_share_error(),
+        Some(gio::IOErrorEnum::NotSupported) => backend_error(),
+        Some(gio::IOErrorEnum::PermissionDenied) => permission_error(),
+        Some(
+            gio::IOErrorEnum::TimedOut
+            | gio::IOErrorEnum::HostNotFound
+            | gio::IOErrorEnum::HostUnreachable
+            | gio::IOErrorEnum::NetworkUnreachable
+            | gio::IOErrorEnum::ConnectionRefused
+            | gio::IOErrorEnum::NotConnected
+            | gio::IOErrorEnum::BrokenPipe
+            | gio::IOErrorEnum::Cancelled,
+        ) => offline_error(),
+        Some(gio::IOErrorEnum::FailedHandled) => failure(
+            "auth",
+            "No se aceptaron las credenciales. Revisa usuario, dominio y contraseña.",
+        ),
+        _ => classified_error(error.message()),
+    }
+}
+
 fn classified_error(text: &str) -> Value {
     let message = text.to_uppercase();
     let contains = |patterns: &[&str]| patterns.iter().any(|part| message.contains(part));
@@ -165,14 +208,11 @@ fn classified_error(text: &str) -> Value {
         "NO SUCH FILE",
         "DOES NOT EXIST",
     ]) {
-        ("noshare", "El recurso compartido no existe en el servidor.")
+        return missing_share_error();
     } else if contains(&["PERMISSION DENIED", "ACCESS_DENIED", "ACCESS DENIED"]) {
-        (
-            "denied",
-            "Acceso denegado. Revisa las credenciales y los permisos del recurso.",
-        )
+        return permission_error();
     } else if contains(&["NOT SUPPORTED", "PROTOCOL", "NEGOTIATE", "DIALECT"]) {
-        ("proto", "No hay un backend SMB compatible. Comprueba que GVfs SMB está instalado y activo en la sesión.")
+        return backend_error();
     } else if contains(&[
         "CANCELLED",
         "TIMED OUT",
@@ -188,7 +228,7 @@ fn classified_error(text: &str) -> Value {
         "FAILED TO CONNECT",
         "FAILED TO RETRIEVE SHARE LIST",
     ]) {
-        ("offline", "No fue posible contactar al servidor dentro del tiempo permitido. Revisa el host y el puerto SMB.")
+        return offline_error();
     } else {
         ("unknown", "No se pudo conectar al recurso SMB. Revisa el servidor, el recurso y las credenciales.")
     };
@@ -323,16 +363,7 @@ fn mount(loc: &Location) -> Value {
     });
     operation.set_password(None);
     match mounted {
-        Err(error) if !error.matches(gio::IOErrorEnum::AlreadyMounted) => {
-            if error.matches(gio::IOErrorEnum::FailedHandled) {
-                failure(
-                    "auth",
-                    "No se aceptaron las credenciales. Revisa usuario, dominio y contraseña.",
-                )
-            } else {
-                classified_error(error.message())
-            }
-        }
+        Err(error) if !error.matches(gio::IOErrorEnum::AlreadyMounted) => mount_error(&error),
         _ => {
             // GVfs may complete before its FUSE directory is published. Bound that wait as well.
             for _ in 0..20 {
@@ -480,12 +511,23 @@ fn parse_shares(output: &str) -> Vec<String> {
         .collect()
 }
 
-fn scan() -> Value {
+fn discovery_command() -> Command {
     let mut command = Command::new("avahi-browse");
     command
-        .args(["--terminate", "--resolve", "--parsable", "_smb._tcp"])
+        .args([
+            "--terminate",
+            "--resolve",
+            "--parsable",
+            // Without this, Avahi replaces _smb._tcp with a translated display name.
+            "--no-db-lookup",
+            "_smb._tcp",
+        ])
         .env("LC_ALL", "C");
-    match run_process(&mut command, None, Duration::from_secs(5)) {
+    command
+}
+
+fn scan() -> Value {
+    match run_process(&mut discovery_command(), None, Duration::from_secs(5)) {
         Err(_) => failure("nodiscovery", "El descubrimiento mDNS requiere avahi-browse y el servicio Avahi. También puedes escribir el host directamente."),
         Ok(output) if !output.success && !output.timed_out => failure("nodiscovery", "Avahi no está disponible en esta sesión. Escribe el host directamente o activa el servicio mDNS."),
         Ok(output) if output.timed_out && parse_discovery(&output.output).is_empty() => failure("discoverytimeout", "El descubrimiento mDNS agotó 5 segundos sin respuestas. Puedes escribir el host directamente."),
@@ -494,28 +536,41 @@ fn scan() -> Value {
 }
 
 fn parse_discovery(output: &str) -> Vec<Value> {
-    let mut discovered = BTreeMap::new();
+    // IpAddr ordering puts IPv4 first while retaining every distinct address/port.
+    let mut discovered = BTreeSet::new();
     for line in output.lines().take(1024) {
         let parts: Vec<_> = line.split(';').collect();
         if parts.len() < 9 || parts[0] != "=" || parts[4] != "_smb._tcp" {
             continue;
         }
-        let hostname = parts[6].trim_end_matches('.');
-        let address = parts[7];
-        if validate_host(hostname).is_err() || address.parse::<IpAddr>().is_err() {
+        let hostname = parts[6].strip_suffix('.').unwrap_or(parts[6]);
+        let Ok(hostname) = validate_host(hostname) else {
+            continue;
+        };
+        let Ok(address) = parts[7].parse::<IpAddr>() else {
+            continue;
+        };
+        // Link-local IPv6 requires an interface scope, which Location cannot accept.
+        if matches!(address, IpAddr::V6(address) if address.is_unicast_link_local()) {
             continue;
         }
         let Ok(port) = parts[8].parse::<u16>() else {
             continue;
         };
-        discovered
-            .entry((hostname.to_string(), address.to_string()))
-            .or_insert_with(|| json!({"hostname":hostname,"address":address,"port":port}));
+        if port == 0 {
+            continue;
+        }
+        discovered.insert((hostname.to_ascii_lowercase(), address, port));
         if discovered.len() == 64 {
             break;
         }
     }
-    discovered.into_values().collect()
+    discovered
+        .into_iter()
+        .map(|(hostname, address, port)| {
+            json!({"hostname":hostname,"address":address.to_string(),"port":port})
+        })
+        .collect()
 }
 
 fn gvfs_base() -> PathBuf {
@@ -731,6 +786,52 @@ mod tests {
         );
     }
     #[test]
+    fn discovery_normalizes_endpoints_and_preserves_distinct_addresses_and_ports() {
+        let output = concat!(
+            "=;eth0;IPv6;NAS;_smb._tcp;local;NAS.local.;fda1:0000::0010;445;\n",
+            "=;wlan0;IPv4;NAS;_smb._tcp;local;nas.local;192.0.2.10;445;\n",
+            "=;eth0;IPv4;NAS;_smb._tcp;local;NAS.local.;192.0.2.10;445;\n",
+            "=;wlan0;IPv6;NAS;_smb._tcp;local;nas.local.;192.0.2.10;445;\n",
+            "=;eth0;IPv4;NAS;_smb._tcp;local;nas.local;192.0.2.10;1445;\n",
+            "=;wlan0;IPv4;NAS;_smb._tcp;local;nas.local;192.0.2.11;445;\n",
+        );
+        assert_eq!(
+            parse_discovery(output),
+            vec![
+                json!({"hostname":"nas.local","address":"192.0.2.10","port":445}),
+                json!({"hostname":"nas.local","address":"192.0.2.10","port":1445}),
+                json!({"hostname":"nas.local","address":"192.0.2.11","port":445}),
+                json!({"hostname":"nas.local","address":"fda1::10","port":445}),
+            ]
+        );
+    }
+    #[test]
+    fn discovery_rejects_invalid_hosts_addresses_and_ports() {
+        let output = concat!(
+            "=;eth0;IPv4;NAS;_smb._tcp;local;nas.local..;192.0.2.10;445;\n",
+            "=;eth0;IPv4;NAS;_smb._tcp;local;nas/evil;192.0.2.10;445;\n",
+            "=;eth0;IPv4;NAS;_smb._tcp;local;nas.local;not-an-ip;445;\n",
+            "=;eth0;IPv4;NAS;_smb._tcp;local;nas.local;192.0.2.10;0;\n",
+            "=;eth0;IPv4;NAS;_smb._tcp;local;nas.local;192.0.2.10;65536;\n",
+            "=;eth0;IPv6;NAS;_smb._tcp;local;nas.local;fe80::10;445;\n",
+        );
+        assert!(parse_discovery(output).is_empty());
+    }
+    #[test]
+    #[ignore = "requires an explicitly selected SMB server announced on the local network"]
+    fn discovers_expected_local_smb_server() {
+        let expected = std::env::var("FLUENT_DISCOVERY_EXPECT_HOST")
+            .expect("set FLUENT_DISCOVERY_EXPECT_HOST to the expected hostname or IP address");
+        let result = scan();
+        let servers = result.as_array().expect("discovery must succeed");
+        assert!(
+            servers
+                .iter()
+                .any(|server| { server["hostname"] == expected || server["address"] == expected }),
+            "expected SMB server was not discovered: {result}"
+        );
+    }
+    #[test]
     fn parses_exact_gvfs_identity_and_ignores_unrelated_entries() {
         let entry = gvfs_entry(
             "smb-share:server=NAS,share=family%20photos,user=david,port=1445",
@@ -765,6 +866,80 @@ mod tests {
             assert_eq!(result["code"], expected);
             assert!(!result.to_string().contains("secret"));
         }
+    }
+    #[test]
+    fn mount_errors_use_gio_codes_in_spanish_and_never_echo_remote_messages() {
+        for (kind, message, expected) in [
+            (
+                gio::IOErrorEnum::NotFound,
+                "No existe el archivo o el directorio",
+                "noshare",
+            ),
+            (
+                gio::IOErrorEnum::PermissionDenied,
+                "Permiso denegado",
+                "denied",
+            ),
+            (
+                gio::IOErrorEnum::NotSupported,
+                "La ubicación indicada no está soportada",
+                "proto",
+            ),
+            (
+                gio::IOErrorEnum::TimedOut,
+                "Tiempo de espera agotado",
+                "offline",
+            ),
+            (
+                gio::IOErrorEnum::HostNotFound,
+                "Servidor desconocido",
+                "offline",
+            ),
+            (
+                gio::IOErrorEnum::HostUnreachable,
+                "Servidor inaccesible",
+                "offline",
+            ),
+            (
+                gio::IOErrorEnum::NetworkUnreachable,
+                "Red inaccesible",
+                "offline",
+            ),
+            (
+                gio::IOErrorEnum::ConnectionRefused,
+                "Conexión rehusada",
+                "offline",
+            ),
+            (gio::IOErrorEnum::NotConnected, "Sin conexión", "offline"),
+            (gio::IOErrorEnum::BrokenPipe, "Tubería rota", "offline"),
+            (
+                gio::IOErrorEnum::Cancelled,
+                "Operación cancelada",
+                "offline",
+            ),
+            (
+                gio::IOErrorEnum::FailedHandled,
+                "Operación abortada",
+                "auth",
+            ),
+            (
+                gio::IOErrorEnum::Failed,
+                "Error remoto desconocido",
+                "unknown",
+            ),
+            (gio::IOErrorEnum::Failed, "NT_STATUS_LOGON_FAILURE", "auth"),
+        ] {
+            let error = glib::Error::new(kind, &format!("{message} secreto-sintetico"));
+            let result = mount_error(&error);
+            assert_eq!(result["code"], expected, "{kind:?}");
+            assert!(!result.to_string().contains("secreto-sintetico"));
+        }
+        let missing = mount_error(&glib::Error::new(
+            gio::IOErrorEnum::NotFound,
+            "NT_STATUS_LOGON_FAILURE",
+        ));
+        assert_eq!(missing["code"], "noshare", "GIO codes take precedence");
+        assert!(missing["error"].as_str().unwrap().contains("Show Shares"));
     }
     #[test]
     fn subprocess_deadline_kills_and_reaps_child() {

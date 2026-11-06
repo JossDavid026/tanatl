@@ -67,10 +67,23 @@
     check('Invalid network host is rejected',(await api.netTest('smb://user:password@example.com')).ok===0);
     showNetDlg();await sleep(50);
     check('SMB dialog exposes active connection controls',!document.querySelector('.mbtns .p').disabled&&document.querySelector('#nPass').type==='password');
+    const netFixture=await api.loadCfg('smoke-network',{});
+    if(netFixture.discoveryHost){
+      document.getElementById('nHost').value='unchanged.example';
+      document.getElementById('nShare').value='old-fixture-share';
+      document.getElementById('nPass').value='old-fixture-password';
+      document.querySelector('button[onclick="scanNet()"]').click();
+      for(let i=0;i<70&&document.getElementById('netStatus').dataset.busy;i++)await sleep(100);
+      const index=_netServers.findIndex(server=>server.address===netFixture.discoveryHost||server.hostname===netFixture.discoveryHost);
+      check('Find Servers discovers the expected real SMB advertisement',index>=0);
+      check('Discovery keeps the current host until a server is selected',document.getElementById('nHost').value==='unchanged.example');
+      document.querySelector(`[data-net-server="${index}"]`).click();
+      check('Discovered server is selectable under shipped CSP',document.getElementById('nHost').value===(_netServers[index].address||_netServers[index].hostname));
+      check('Selecting another server clears the previous share and password',!document.getElementById('nShare').value&&!document.getElementById('nPass').value);
+    }
     clsMod();
     await api.saveCfg('networks',{locations:[{type:'smb',host:'fixture',share:'test',user:'fixture',pass:'fixture-only-password'}]});
     check('Native persistence never stores SMB passwords',!(await api.loadCfg('networks',{})).locations[0].pass);
-    const netFixture=await api.loadCfg('smoke-network',{});
     if(netFixture.port){
       const loc={type:'smb',host:'127.0.0.1',port:netFixture.port,share:'FluentFixture',user:'root',domain:'WORKGROUP',pass:'FluentFixtureOnly-2026'};
       const shares=await api.netEnumShares(loc);

@@ -824,12 +824,13 @@ async function rmFav(i){bm.favourites.splice(i,1);await api.saveCfg('bookmarks',
 async function addBm(){const p=ct().path;if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}}
 async function rmBmk(i){bm.bookmarks.splice(i,1);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}
 
-let editingNetwork=-1,editingNetworkPort=null;
-function showNetDlg(loc=null,index=-1){editingNetwork=index;editingNetworkPort=loc?.port||null;document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="network-title"><h3 id="network-title">🌐 Network Locations</h3><p style="font-size:12px;color:var(--t2)">Connect to a Windows or Samba share. Passwords are used for this connection only and are never saved.</p>
+let editingNetwork=-1,editingNetworkPort=null,_netServers=[];
+function showNetDlg(loc=null,index=-1){editingNetwork=index;editingNetworkPort=loc?.port||null;_netServers=[];_enumShares=[];document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="network-title"><h3 id="network-title">🌐 Network Locations</h3><p style="font-size:12px;color:var(--t2)">Connect to a Windows or Samba share. Passwords are used for this connection only and are never saved.</p>
 <label>Type</label><select id="nType"><option value="smb">SMB/CIFS (Windows/Samba)</option></select>
 <label>Display Name</label><input type="text" id="nName" placeholder="My Home Server">
 <label>Host (IP address or hostname)</label><input type="text" id="nHost" placeholder="192.168.1.100">
-<label>Share Name</label><input type="text" id="nShare" placeholder="shared">
+<label>Share Name</label><input type="text" id="nShare" placeholder="home, Public, shared..." aria-describedby="nShareHint">
+<p id="nShareHint" style="font-size:12px;color:var(--t2);margin:4px 0">Shared folder name, not the server name. Use Show Shares to choose one.</p>
 <label>Domain / Workgroup</label><input type="text" id="nDomain" placeholder="WORKGROUP" value="WORKGROUP">
 <label>Username (leave empty for guest access)</label><input type="text" id="nUser">
 <label>Password</label><input type="password" id="nPass" autocomplete="off">
@@ -845,7 +846,7 @@ function showNetDlg(loc=null,index=-1){editingNetwork=index;editingNetworkPort=l
   if(loc)for(const [id,key] of [['nName','name'],['nHost','host'],['nShare','share'],['nDomain','domain'],['nUser','user']]){if(loc[key])document.getElementById(id).value=loc[key];}
   document.getElementById('nHost').focus();
 }
-function clsMod(){const password=document.getElementById('nPass');if(password)password.value='';document.getElementById('modals').innerHTML='';editingNetwork=-1;editingNetworkPort=null;}
+function clsMod(){const password=document.getElementById('nPass');if(password)password.value='';document.getElementById('modals').innerHTML='';editingNetwork=-1;editingNetworkPort=null;_netServers=[];_enumShares=[];}
 function netMsg(msg){const el=document.getElementById('netStatus');if(el)el.textContent=msg}
 async function networkTask(task){
   const status=document.getElementById('netStatus');if(!status||status.dataset.busy)return;
@@ -855,8 +856,29 @@ async function networkTask(task){
   try{await task(active);}catch(error){if(active())showNetFail({error:error.message||String(error)});}
   finally{delete status.dataset.busy;controls.forEach(e=>e.disabled=false);if(active()&&status.dataset.focus){const field=document.getElementById(status.dataset.focus);field?.focus();if(field?.select)field.select();delete status.dataset.focus;}}
 }
-async function scanNet(){return networkTask(async active=>{netMsg('Looking for announced SMB servers...');const h=await api.netScan();if(!active())return;if(!Array.isArray(h))return showNetFail(h);if(h.length){netMsg('Found: '+h.map(x=>(x.hostname||'')+(x.address?' ('+x.address+')':'')).join(', '));document.getElementById('nHost').value=h[0].address||h[0].hostname||'';}else netMsg('No SMB announcements found. You can still enter a server name or IP address.');});}
-async function testHost(){return networkTask(async active=>{const host=document.getElementById('nHost').value.trim();if(!host)return netMsg('Enter a host first');netMsg('Checking SMB on '+host+'...');const r=await api.netTest(host);if(!active())return;if(r.ok)netMsg('✅ SMB is reachable on '+host);else showNetFail(r);});}
+async function scanNet(){return networkTask(async active=>{
+  _netServers=[];netMsg('Looking for announced SMB servers...');
+  const servers=await api.netScan();if(!active())return;
+  if(!Array.isArray(servers))return showNetFail(servers);
+  _netServers=servers;
+  if(!servers.length)return netMsg('No SMB announcements found. You can still enter a server name or IP address.');
+  document.getElementById('netStatus').innerHTML='Select a server:<br>'+servers.map((server,index)=>{
+    const host=server.address||server.hostname,port=server.port||445;
+    const label=(server.hostname&&server.hostname!==host?server.hostname+' ('+host+')':host)+(port!==445?' · port '+port:'');
+    return `<button class="tb" data-net-server="${index}" style="background:var(--hv);margin:3px 3px 0 0" onclick="useServer(${index})">🖥 ${escAttr(label)}</button>`;
+  }).join('');
+});}
+function useServer(index){
+  const server=_netServers[index];if(!server)return;
+  const host=server.address||server.hostname,port=server.port||445;
+  if(document.getElementById('nHost').value.trim()!==host||(editingNetworkPort||445)!==port){
+    document.getElementById('nShare').value='';document.getElementById('nPass').value='';_enumShares=[];
+  }
+  document.getElementById('nHost').value=host;editingNetworkPort=port===445?null:port;
+  if(!document.getElementById('nName').value)document.getElementById('nName').value=server.hostname||host;
+  netMsg('Selected '+host+'. Use Show Shares to choose a shared folder.');
+}
+async function testHost(){return networkTask(async active=>{const host=document.getElementById('nHost').value.trim();if(!host)return netMsg('Enter a host first');netMsg('Checking SMB on '+host+'...');const r=await api.netProbe({type:'smb',host,port:editingNetworkPort||445});if(!active())return;if(r.ok)netMsg('✅ SMB is reachable on '+host);else showNetFail(r);});}
 async function showMounted(){return networkTask(async active=>{netMsg('Checking mounted shares...');const m=await api.netListMounted();if(!active())return;if(!m.length)return netMsg('No network shares currently mounted.');netMsg('Already mounted:\n'+m.map(x=>'• '+x.name).join('\n'));for(const x of m){if(!netLoc.locations.find(l=>l.mountPath===x.path))netLoc.locations.push({type:x.type||'smb',name:x.name,host:x.host||'',share:x.share||'',user:x.user||'',...(x.port?{port:x.port}:{}),mountPath:x.path});}const saved=await api.saveCfg('networks',netLoc);if(saved?.ok===0&&active())return showNetFail(saved);renderSB();});}
 function curNetLoc(){return{type:document.getElementById('nType').value,name:document.getElementById('nName').value,host:document.getElementById('nHost').value.trim(),share:document.getElementById('nShare').value.trim(),domain:document.getElementById('nDomain').value||'WORKGROUP',user:document.getElementById('nUser').value,pass:document.getElementById('nPass').value,...(editingNetworkPort?{port:editingNetworkPort}:{})}}
 // Windows-style failure handling: show the friendly message and focus the field the user must fix

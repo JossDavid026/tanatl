@@ -166,6 +166,36 @@ api.netScan=async()=>({ok:0,code:'nodiscovery',error:'Discovery unavailable; ent
 await context.scanNet();
 assert.match(document.getElementById('netStatus').textContent,/Discovery unavailable/,'Discovery failures need a useful visible message');
 
+// Discovery offers a choice; credentials and share selection belong to a specific server.
+document.getElementById('nHost').value='original-server';
+document.getElementById('nShare').value='original-share';
+document.getElementById('nPass').value='original-password';
+api.netScan=async()=>[
+  {hostname:'first.local',address:'192.0.2.10',port:445},
+  {hostname:'NAS <img data-evil src=x>',address:'192.0.2.20',port:1445},
+];
+await context.scanNet();
+assert.equal(document.getElementById('nHost').value,'original-server','Discovering servers must not silently replace the selected server');
+assert.equal(document.getElementById('nPass').value,'original-password','Discovery alone must not discard a typed password');
+assert.match(document.getElementById('netStatus').innerHTML,/useServer\(1\)/,'Every server needs a selectable result');
+assert(!document.getElementById('netStatus').innerHTML.includes('<img'),'Discovered names cannot inject markup');
+context.useServer(1);
+assert.equal(document.getElementById('nHost').value,'192.0.2.20');
+assert.equal(document.getElementById('nShare').value,'','Changing server clears the previous share');
+assert.equal(document.getElementById('nPass').value,'','Changing server clears the previous password');
+assert.equal(context.curNetLoc().port,1445,'Use the selected service port');
+let probedServer;
+api.netProbe=async loc=>{probedServer=loc;return {ok:1};};
+await context.testHost();
+assert.equal(probedServer.port,1445,'Test Connection checks the selected port');
+document.getElementById('nPass').value='selected-password';
+context.useServer(1);
+assert.equal(document.getElementById('nPass').value,'selected-password','Reselecting the same server preserves credentials');
+context.clsMod();
+document.getElementById('nHost').value='new-dialog-server';
+context.useServer(1);
+assert.equal(document.getElementById('nHost').value,'new-dialog-server','Closed dialogs discard their discovered server choices');
+
 let clipboard={paths:['/a','/b','/c'],action:'cut'}, trashed=[],movedPaths=[],copyRequests=0;
 api.clipGet=async()=>clipboard;
 api.clipSet=async value=>{clipboard=value;return {ok:1};};
@@ -320,4 +350,4 @@ assert.equal(dialog.children[0].children[1].textContent,'Queued information');
 dialog.children[0].handlers.submit({preventDefault(){}});
 await queuedResult;
 assert.equal(modalDocument.body.children.length,0);
-console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, SMB password exclusion and discovery errors.`);
+console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, SMB password exclusion, discovery errors and explicit server/port selection.`);

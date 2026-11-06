@@ -40,9 +40,14 @@ def main():
             subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=red:s=64x48:r=1','-t','1','-threads','1','-c:v','mpeg4',str(files/'video.mp4')],check=True,timeout=10)
         (files / 'evil&\"\'><img data-evil src=x onerror=\"window.__injected=1\">.txt').write_text('literal name')
         report = root / 'report.json'
+        network_fixture = {}
         if os.environ.get('FLUENT_SMB_FIXTURE_PORT'):
+            network_fixture['port'] = int(os.environ['FLUENT_SMB_FIXTURE_PORT'])
+        if os.environ.get('FLUENT_DISCOVERY_EXPECT_HOST'):
+            network_fixture['discoveryHost'] = os.environ['FLUENT_DISCOVERY_EXPECT_HOST']
+        if network_fixture:
             (root / 'config').mkdir(exist_ok=True)
-            (root / 'config/smoke-network.json').write_text(json.dumps({'port':int(os.environ['FLUENT_SMB_FIXTURE_PORT'])}))
+            (root / 'config/smoke-network.json').write_text(json.dumps(network_fixture))
         env = os.environ.copy()
         env.update(FLUENT_SMOKE_ROOT=str(root), FLUENT_SMOKE_REPORT=str(report))
         env.update(XDG_CONFIG_HOME=str(root/'xdg-config'), XDG_CACHE_HOME=str(root/'xdg-cache'), XDG_DATA_HOME=str(root/'xdg-data'))
