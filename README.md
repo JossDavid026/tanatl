@@ -45,9 +45,11 @@ npm run test:smoke
 npm run build
 ```
 
-El ejecutable optimizado queda en `src-tauri/target/release/fluent-explorer-tauri`. La compilación habitual no incluye el arnés de pruebas. Para medir la interfaz real con archivos temporales:
+El ejecutable optimizado queda en `src-tauri/target/release/fluent-explorer-tauri`. La compilación habitual no incluye el arnés de pruebas.
 
 Para agregarlo al menú del usuario: `python3 scripts/install-local.py`. La primera instalación selecciona DVG OS; las preferencias existentes se conservan.
+
+Para medir la interfaz real con archivos temporales:
 
 ```sh
 cargo build --release --features qa --manifest-path src-tauri/Cargo.toml
@@ -77,3 +79,9 @@ La política de contenido conserva hashes/nonces de Tauri para los bloques de sc
 - **IdeapadS81:** `/home/david/Proyectos/fluent-explorer`.
 
 Desde otra laptop: clonar el repo, instalar dependencias y ejecutar `npm ci`. Los archivos de bloqueo de npm/Cargo están versionados. Los binarios deben compilarse para las bibliotecas de cada distribución.
+
+## Capturas y mediciones
+
+[Resultados del 6 de noviembre de 2026](docs/VERIFICACION.md): 30 pruebas Rust, 24 comprobaciones nativas, capturas individuales y consumo del proceso completo, incluido WebKit.
+
+![Fluent Explorer con el tema DVG OS y dos paneles](docs/capturas/01-dvg.png)

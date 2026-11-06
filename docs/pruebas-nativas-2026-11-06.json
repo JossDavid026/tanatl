@@ -1,0 +1,29 @@
+{
+  "ok": true,
+  "results": [
+    "Rust IPC lists real fixture files",
+    "Webview does not run Electron or Node",
+    "Directory metadata",
+    "Toolbar click works under shipped CSP",
+    "Names cannot inject HTML",
+    "Themed dialog creates a real folder",
+    "Theme light applies and persists",
+    "Theme dark applies and persists",
+    "Theme dvg applies and persists",
+    "Create directory",
+    "Copy file",
+    "Collision keeps both",
+    "Rename copied file",
+    "Refuse traversal rename",
+    "Atomic move succeeds",
+    "Move relocates rather than duplicates",
+    "Rust generates thumbnail",
+    "Photo bytes decode in WebKit",
+    "Configuration persists",
+    "Tabs navigate",
+    "Confirmed trash updates the real directory",
+    "Session saves",
+    "Recursive search streams results",
+    "Separate Photos window renders real image"
+  ]
+}

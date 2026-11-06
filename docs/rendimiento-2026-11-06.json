@@ -1,0 +1,1518 @@
+{
+  "host": "IdeapadS81",
+  "cpu": "AMD A4-9125 RADEON R3, 4 COMPUTE CORES 2C+2G",
+  "logicalCpus": 2,
+  "memoryMethod": "sum process-tree PSS; RSS also reported",
+  "cpuMethod": "process-tree CPU ticks / wall time; 100% = one core",
+  "imageCount": 72,
+  "binary": ".artifacts/bin/fluent-explorer-qa",
+  "scenes": [
+    {
+      "name": "01-dvg",
+      "config": {
+        "theme": "dvg",
+        "scene": "projects",
+        "split": true
+      },
+      "readySeconds": 5.51,
+      "screenshot": ".artifacts/01-dvg.png",
+      "samples": [
+        {
+          "timestamp": 2754.221637755,
+          "rssMiB": 511.1640625,
+          "pssMiB": 289.748046875,
+          "ticks": 508,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2755.252828063,
+          "rssMiB": 511.1640625,
+          "pssMiB": 289.748046875,
+          "ticks": 508,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2756.296988745,
+          "rssMiB": 511.16796875,
+          "pssMiB": 289.751953125,
+          "ticks": 508,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2757.32894005,
+          "rssMiB": 511.1015625,
+          "pssMiB": 289.685546875,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 3.8761518887758117,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2758.364926152,
+          "rssMiB": 507.9765625,
+          "pssMiB": 286.3076171875,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2759.39830105,
+          "rssMiB": 507.9765625,
+          "pssMiB": 286.3076171875,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2760.434877244,
+          "rssMiB": 507.9453125,
+          "pssMiB": 286.2763671875,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2761.46726589,
+          "rssMiB": 507.9453125,
+          "pssMiB": 286.2763671875,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2762.508188236,
+          "rssMiB": 507.8984375,
+          "pssMiB": 286.2294921875,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2763.541291643,
+          "rssMiB": 507.8984375,
+          "pssMiB": 286.2294921875,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2764.579590629,
+          "rssMiB": 507.8984375,
+          "pssMiB": 286.2294921875,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2765.616782468,
+          "rssMiB": 507.8984375,
+          "pssMiB": 286.2294921875,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2766.650254075,
+          "rssMiB": 507.88671875,
+          "pssMiB": 286.2177734375,
+          "ticks": 512,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2767.683757178,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 2.902748904469311,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2768.715663329,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2769.750559922,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2770.78369718,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2771.820560392,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2772.85179688,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2773.882698262,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2774.914653912,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2775.948328802,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2776.979556897,
+          "rssMiB": 507.62109375,
+          "pssMiB": 285.9521484375,
+          "ticks": 515,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2778.014115566,
+          "rssMiB": 507.6171875,
+          "pssMiB": 285.9482421875,
+          "ticks": 518,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 2.8997872135175156,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2779.045789669,
+          "rssMiB": 507.6171875,
+          "pssMiB": 285.9482421875,
+          "ticks": 518,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        }
+      ],
+      "summary": {
+        "ready": {
+          "durationSeconds": 25,
+          "pssMiBMean": 286.7,
+          "pssMiBPeak": 289.8,
+          "rssMiBMean": 508.3,
+          "cpuPercentMean": 0.39,
+          "cpuPercentPeak": 3.88
+        }
+      },
+      "settledSample": {
+        "seconds": 15,
+        "pssMiB": 286.0,
+        "rssMiB": 507.7,
+        "cpuPercent": 0.39
+      }
+    },
+    {
+      "name": "02-claro",
+      "config": {
+        "theme": "light",
+        "scene": "projects"
+      },
+      "readySeconds": 3.26,
+      "screenshot": ".artifacts/02-claro.png",
+      "samples": [
+        {
+          "timestamp": 2784.458706555,
+          "rssMiB": 466.8203125,
+          "pssMiB": 249.40625,
+          "ticks": 178,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2785.489386989,
+          "rssMiB": 466.8203125,
+          "pssMiB": 249.40625,
+          "ticks": 179,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.9702328355247964,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2786.522984531,
+          "rssMiB": 466.8203125,
+          "pssMiB": 249.40625,
+          "ticks": 179,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2787.556321487,
+          "rssMiB": 466.8203125,
+          "pssMiB": 249.40625,
+          "ticks": 179,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2788.588113315,
+          "rssMiB": 466.8203125,
+          "pssMiB": 249.40625,
+          "ticks": 179,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2789.623422826,
+          "rssMiB": 466.734375,
+          "pssMiB": 249.3203125,
+          "ticks": 179,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2790.65436662,
+          "rssMiB": 463.44140625,
+          "pssMiB": 245.8359375,
+          "ticks": 182,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 2.909954953373543,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2791.689453327,
+          "rssMiB": 463.28125,
+          "pssMiB": 245.552734375,
+          "ticks": 182,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        }
+      ],
+      "summary": {
+        "ready": {
+          "durationSeconds": 8,
+          "pssMiBMean": 248.5,
+          "pssMiBPeak": 249.4,
+          "rssMiBMean": 465.9,
+          "cpuPercentMean": 0.49,
+          "cpuPercentPeak": 2.91
+        }
+      },
+      "settledSample": {
+        "seconds": 8,
+        "pssMiB": 248.5,
+        "rssMiB": 465.9,
+        "cpuPercent": 0.49
+      }
+    },
+    {
+      "name": "03-imagenes",
+      "config": {
+        "theme": "dark",
+        "scene": "images",
+        "exercise": true
+      },
+      "readySeconds": 3.81,
+      "screenshot": ".artifacts/03-imagenes.png",
+      "samples": [
+        {
+          "timestamp": 2798.024465061,
+          "rssMiB": 499.5390625,
+          "pssMiB": 281.26953125,
+          "ticks": 335,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 40.169665764999905,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2799.055411834,
+          "rssMiB": 499.953125,
+          "pssMiB": 281.68359375,
+          "ticks": 354,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 18.429661450615008,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2800.088970852,
+          "rssMiB": 499.953125,
+          "pssMiB": 281.68359375,
+          "ticks": 354,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2801.151348687,
+          "rssMiB": 500.19921875,
+          "pssMiB": 281.9541015625,
+          "ticks": 366,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 11.295416380745486,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2802.196934782,
+          "rssMiB": 500.3046875,
+          "pssMiB": 282.0595703125,
+          "ticks": 488,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 116.68097020742184,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2803.245556717,
+          "rssMiB": 501.16796875,
+          "pssMiB": 282.677734375,
+          "ticks": 589,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 96.3168866003144,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2804.283551417,
+          "rssMiB": 498.19921875,
+          "pssMiB": 279.6474609375,
+          "ticks": 687,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 94.41281347581837,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2805.376234657,
+          "rssMiB": 497.60546875,
+          "pssMiB": 279.0537109375,
+          "ticks": 794,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 97.92407907711285,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2806.414757221,
+          "rssMiB": 497.2109375,
+          "pssMiB": 278.6591796875,
+          "ticks": 850,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 53.92275713714009,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2807.457689147,
+          "rssMiB": 497.66796875,
+          "pssMiB": 279.1162109375,
+          "ticks": 897,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 45.06526152694703,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2808.490528414,
+          "rssMiB": 497.66015625,
+          "pssMiB": 279.1083984375,
+          "ticks": 909,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 11.618458344304493,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2809.525239107,
+          "rssMiB": 497.6796875,
+          "pssMiB": 279.1279296875,
+          "ticks": 916,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 6.765176051003663,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2810.560513006,
+          "rssMiB": 497.74609375,
+          "pssMiB": 279.1943359375,
+          "ticks": 916,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2811.628643874,
+          "rssMiB": 496.97265625,
+          "pssMiB": 278.4208984375,
+          "ticks": 942,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 24.341586577946718,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2812.675636077,
+          "rssMiB": 498.125,
+          "pssMiB": 279.529296875,
+          "ticks": 987,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 42.98026276705003,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2813.710342357,
+          "rssMiB": 496.31640625,
+          "pssMiB": 277.7646484375,
+          "ticks": 1023,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 34.792482365135776,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2814.740855992,
+          "rssMiB": 496.30859375,
+          "pssMiB": 277.7568359375,
+          "ticks": 1024,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.9703898774713328,
+          "phase": "browsing"
+        },
+        {
+          "timestamp": 2815.785995265,
+          "rssMiB": 496.3046875,
+          "pssMiB": 277.7529296875,
+          "ticks": 1033,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 8.61129251622608,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2816.831073842,
+          "rssMiB": 496.26953125,
+          "pssMiB": 277.7177734375,
+          "ticks": 1075,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 40.1883656639184,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2817.872870868,
+          "rssMiB": 496.26953125,
+          "pssMiB": 277.7177734375,
+          "ticks": 1118,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 41.274834662465565,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2818.906888836,
+          "rssMiB": 496.28515625,
+          "pssMiB": 277.7333984375,
+          "ticks": 1146,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 27.078833121406344,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2819.937291476,
+          "rssMiB": 496.15625,
+          "pssMiB": 277.6044921875,
+          "ticks": 1146,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2820.966434504,
+          "rssMiB": 496.15625,
+          "pssMiB": 277.6044921875,
+          "ticks": 1146,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2821.999591167,
+          "rssMiB": 496.15625,
+          "pssMiB": 277.6044921875,
+          "ticks": 1146,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2823.036924056,
+          "rssMiB": 496.1171875,
+          "pssMiB": 277.5654296875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 1.9280213914050004,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2824.067794839,
+          "rssMiB": 496.1015625,
+          "pssMiB": 277.5498046875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2825.099863137,
+          "rssMiB": 496.1015625,
+          "pssMiB": 277.5498046875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2826.138684641,
+          "rssMiB": 496.1015625,
+          "pssMiB": 277.5498046875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2827.169609542,
+          "rssMiB": 496.1015625,
+          "pssMiB": 277.5498046875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2828.202514964,
+          "rssMiB": 496.1015625,
+          "pssMiB": 277.5498046875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2829.237374994,
+          "rssMiB": 496.1015625,
+          "pssMiB": 277.5498046875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2830.265536709,
+          "rssMiB": 496.1015625,
+          "pssMiB": 277.5498046875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2831.298431576,
+          "rssMiB": 496.1015625,
+          "pssMiB": 277.5498046875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2832.331242699,
+          "rssMiB": 496.1015625,
+          "pssMiB": 277.5498046875,
+          "ticks": 1148,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2833.365665922,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.5576171875,
+          "ticks": 1149,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.9667223025985981,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2834.400614289,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.5576171875,
+          "ticks": 1150,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.9662317772421287,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2835.429953744,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.5576171875,
+          "ticks": 1150,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2836.477578093,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.5576171875,
+          "ticks": 1150,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2837.507185109,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.5576171875,
+          "ticks": 1150,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2838.541880355,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.5576171875,
+          "ticks": 1150,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2839.572686001,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.5576171875,
+          "ticks": 1150,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2840.606531818,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.5576171875,
+          "ticks": 1150,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2841.640568301,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.5576171875,
+          "ticks": 1150,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2842.67441942,
+          "rssMiB": 496.109375,
+          "pssMiB": 277.48828125,
+          "ticks": 1150,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2843.708079866,
+          "rssMiB": 496.1171875,
+          "pssMiB": 277.49609375,
+          "ticks": 1152,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 1.934871366839766,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2844.793594149,
+          "rssMiB": 496.1171875,
+          "pssMiB": 277.49609375,
+          "ticks": 1152,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        },
+        {
+          "timestamp": 2845.853562988,
+          "rssMiB": 496.1171875,
+          "pssMiB": 277.49609375,
+          "ticks": 1152,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "idle"
+        }
+      ],
+      "summary": {
+        "browsing": {
+          "durationSeconds": 14,
+          "pssMiBMean": 279.6,
+          "pssMiBPeak": 282.7,
+          "rssMiBMean": 498.1,
+          "cpuPercentMean": 45.51,
+          "cpuPercentPeak": 116.68
+        },
+        "idle": {
+          "durationSeconds": 30,
+          "pssMiBMean": 277.6,
+          "pssMiBPeak": 277.8,
+          "rssMiBMean": 496.1,
+          "cpuPercentMean": 4.1,
+          "cpuPercentPeak": 41.27
+        },
+        "ready": {
+          "durationSeconds": 3,
+          "pssMiBMean": 281.5,
+          "pssMiBPeak": 281.7,
+          "rssMiBMean": 499.8,
+          "cpuPercentMean": 19.53,
+          "cpuPercentPeak": 40.17
+        }
+      },
+      "settledSample": {
+        "seconds": 15,
+        "pssMiB": 277.5,
+        "rssMiB": 496.1,
+        "cpuPercent": 0.26
+      }
+    },
+    {
+      "name": "04-fotos-dvg",
+      "config": {
+        "theme": "dvg",
+        "scene": "photos"
+      },
+      "readySeconds": 4.04,
+      "screenshot": ".artifacts/04-fotos-dvg.png",
+      "samples": [
+        {
+          "timestamp": 2853.300230151,
+          "rssMiB": 752.39453125,
+          "pssMiB": 374.537109375,
+          "ticks": 606,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 49.928288861104505,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2854.335841758,
+          "rssMiB": 752.35546875,
+          "pssMiB": 374.498046875,
+          "ticks": 607,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.9656129703848076,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2855.372555057,
+          "rssMiB": 752.35546875,
+          "pssMiB": 374.498046875,
+          "ticks": 607,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2856.409842528,
+          "rssMiB": 752.35546875,
+          "pssMiB": 374.498046875,
+          "ticks": 608,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.9640529052532207,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2857.451511563,
+          "rssMiB": 752.26171875,
+          "pssMiB": 374.404296875,
+          "ticks": 610,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 1.9199956346974307,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2858.487876689,
+          "rssMiB": 752.0625,
+          "pssMiB": 374.205078125,
+          "ticks": 612,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 1.9298217875386796,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2859.529458556,
+          "rssMiB": 751.953125,
+          "pssMiB": 373.9365234375,
+          "ticks": 612,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2860.565303909,
+          "rssMiB": 748.6796875,
+          "pssMiB": 370.5693359375,
+          "ticks": 613,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.9653950728301491,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2861.625194272,
+          "rssMiB": 748.7109375,
+          "pssMiB": 370.49609375,
+          "ticks": 613,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2862.662897778,
+          "rssMiB": 748.69921875,
+          "pssMiB": 370.52734375,
+          "ticks": 613,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2863.701738876,
+          "rssMiB": 748.69921875,
+          "pssMiB": 370.52734375,
+          "ticks": 613,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2864.741046099,
+          "rssMiB": 748.66015625,
+          "pssMiB": 370.48828125,
+          "ticks": 613,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2865.778711603,
+          "rssMiB": 748.66015625,
+          "pssMiB": 370.48828125,
+          "ticks": 613,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2866.814492614,
+          "rssMiB": 748.66015625,
+          "pssMiB": 370.48828125,
+          "ticks": 613,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2867.85095801,
+          "rssMiB": 748.55078125,
+          "pssMiB": 370.37890625,
+          "ticks": 615,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 1.9296350922263918,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2868.890167373,
+          "rssMiB": 748.5390625,
+          "pssMiB": 370.3671875,
+          "ticks": 615,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2869.928310938,
+          "rssMiB": 748.51171875,
+          "pssMiB": 370.33984375,
+          "ticks": 615,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2870.969356314,
+          "rssMiB": 748.51171875,
+          "pssMiB": 370.314453125,
+          "ticks": 615,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2872.017665653,
+          "rssMiB": 748.51171875,
+          "pssMiB": 370.33984375,
+          "ticks": 616,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.9539169048647729,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2873.052339157,
+          "rssMiB": 748.51171875,
+          "pssMiB": 370.33984375,
+          "ticks": 616,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2874.089449043,
+          "rssMiB": 748.51171875,
+          "pssMiB": 370.33984375,
+          "ticks": 616,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2875.130199883,
+          "rssMiB": 748.51171875,
+          "pssMiB": 370.33984375,
+          "ticks": 616,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2876.167851321,
+          "rssMiB": 748.51171875,
+          "pssMiB": 370.33984375,
+          "ticks": 616,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        },
+        {
+          "timestamp": 2877.204993955,
+          "rssMiB": 748.51171875,
+          "pssMiB": 370.33984375,
+          "ticks": 616,
+          "processes": [
+            "WebKitNetworkPr",
+            "WebKitWebProces",
+            "fluent-explorer",
+            "WebKitWebProces"
+          ],
+          "cpuPercent": 0.0,
+          "phase": "ready"
+        }
+      ],
+      "summary": {
+        "ready": {
+          "durationSeconds": 24,
+          "pssMiBMean": 371.6,
+          "pssMiBPeak": 374.5,
+          "rssMiBMean": 749.7,
+          "cpuPercentMean": 2.48,
+          "cpuPercentPeak": 49.93
+        }
+      },
+      "settledSample": {
+        "seconds": 15,
+        "pssMiB": 370.4,
+        "rssMiB": 748.6,
+        "cpuPercent": 0.19
+      }
+    }
+  ],
+  "measuredAt": "2026-11-06T07:34:43.197405+00:00",
+  "sourceRevision": "559cab2851a99f0865c1bc65f3440760eb379731",
+  "releaseSha256": "059e9ac96f646b91718d1a4af02b7248715372b4a2adf85d86812acef498b1f0",
+  "qaSha256": "277029dcd6bae601cb0c12ef9e30ea770909ccad694681e92f085daefda1119f",
+  "webkitVersion": "2.54.2"
+}
