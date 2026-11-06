@@ -1,0 +1,167 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use explorer_core::ExplorerCore;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex},
+};
+use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+struct Runtime {
+    core: Arc<ExplorerCore>,
+    searches: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    photos: Mutex<HashMap<String, Value>>,
+    next_photo: AtomicU64,
+    // Decode at most one media batch at a time, even across Photos windows.
+    media_gate: Arc<tauri::async_runtime::Mutex<()>>,
+}
+
+#[tauri::command]
+async fn backend_call(
+    window: WebviewWindow,
+    runtime: State<'_, Arc<Runtime>>,
+    method: String,
+    args: Value,
+) -> Value {
+    if method == "getSortedList" {
+        return runtime.photos.lock().unwrap().remove(window.label()).unwrap_or(Value::Null);
+    }
+    let core = runtime.core.clone();
+    let media = matches!(method.as_str(), "getThumb" | "getVideoThumb" | "generateThumbBatch"
+        | "imageUrl" | "displayImage" | "imageBytes" | "memoryCacheFolder" | "memorySyncFolder");
+    let gate = runtime.media_gate.clone();
+    let guard = if media { Some(gate.lock_owned().await) } else { None };
+    match tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        core.call(&method, args)
+    }).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => json!({"ok":0,"error":error}),
+        Err(error) => json!({"ok":0,"error":format!("Worker failed: {error}")}),
+    }
+}
+
+#[tauri::command]
+fn search_cancel(window: WebviewWindow, runtime: State<'_, Arc<Runtime>>, id: u64) {
+    let key = format!("{}:{id}", window.label());
+    if let Some(cancel) = runtime.searches.lock().unwrap().remove(&key) {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+fn search_start(
+    window: WebviewWindow, runtime: State<'_, Arc<Runtime>>,
+    id: u64, root: String, query: String, opts: Option<Value>,
+) -> Result<(), String> {
+    if !PathBuf::from(&root).is_absolute() { return Err("Search requires an absolute folder".into()); }
+    let runtime = runtime.inner().clone();
+    let key = format!("{}:{id}", window.label());
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut searches = runtime.searches.lock().unwrap();
+        if searches.len() >= 16 { return Err("Too many concurrent searches".into()); }
+        if let Some(previous) = searches.insert(key.clone(), cancel.clone()) {
+            previous.store(true, Ordering::Relaxed);
+        }
+    }
+    let opts = opts.unwrap_or(Value::Null);
+    let max_results = opts["maxResults"].as_u64().unwrap_or(5000).clamp(1, 5000) as usize;
+    let max_depth = opts["maxDepth"].as_u64().unwrap_or(16).min(32) as usize;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = explorer_core::search::search(
+            &PathBuf::from(root), &query, max_results, max_depth, &cancel,
+            |event, mut payload| {
+                payload["id"] = json!(id);
+                let _ = window.emit(&format!("search:{event}"), payload);
+            },
+        );
+        if let Err(error) = result {
+            let _ = window.emit("search:done", json!({"id":id,"count":0,"scanned":0,"capped":false,"error":error}));
+        }
+        let mut searches = runtime.searches.lock().unwrap();
+        if searches.get(&key).is_some_and(|current| Arc::ptr_eq(current, &cancel)) {
+            searches.remove(&key);
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_photos(
+    app: tauri::AppHandle, runtime: State<'_, Arc<Runtime>>,
+    folder: String, image: String, sorted: Vec<String>,
+) -> Result<Value, String> {
+    let label = format!("photos-{}", runtime.next_photo.fetch_add(1, Ordering::Relaxed));
+    if !sorted.is_empty() {
+        runtime.photos.lock().unwrap().insert(label.clone(), json!({"sortedPaths":sorted,"startImage":image}));
+    }
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("folder", &folder).append_pair("image", &image).finish();
+    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(format!("photos.html?{query}").into()))
+        .title("Fluent Photos")
+        .inner_size(1040.0, 660.0).min_inner_size(700.0, 500.0)
+        .decorations(false)
+        .build();
+    match window {
+        Ok(window) => { let _ = window.set_focus(); Ok(json!({"ok":1,"label":label})) },
+        Err(error) => { runtime.photos.lock().unwrap().remove(&label); Err(error.to_string()) },
+    }
+}
+
+// Integration harness exists only in debug builds, with files isolated by scripts/smoke.py.
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
+    let path = std::env::var("FLUENT_SMOKE_REPORT").map_err(|_| "Smoke harness is not active")?;
+    std::fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).map_err(|e| e.to_string())?;
+    app.exit(if report["ok"].as_bool() == Some(true) { 0 } else { 1 });
+    Ok(())
+}
+
+fn main() {
+    let core = {
+        #[cfg(debug_assertions)]
+        if let Ok(root) = std::env::var("FLUENT_SMOKE_ROOT") {
+            let root = PathBuf::from(root);
+            ExplorerCore::with_dirs(root.join("files"), root.join("config"), root.join("cache"))
+        } else { ExplorerCore::new() }
+        #[cfg(not(debug_assertions))]
+        ExplorerCore::new()
+    }.expect("Could not initialize Fluent Explorer directories");
+    let runtime = Arc::new(Runtime {
+        core: Arc::new(core), searches: Mutex::new(HashMap::new()),
+        photos: Mutex::new(HashMap::new()), next_photo: AtomicU64::new(1),
+        media_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
+    });
+    let builder = tauri::Builder::default()
+        .manage(runtime)
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri::plugin::Builder::<tauri::Wry>::new("local-navigation")
+            .on_navigation(|_, url| url.scheme() == "tauri" || matches!(url.host_str(), Some("tauri.localhost" | "localhost")))
+            .build())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let runtime = window.state::<Arc<Runtime>>();
+                runtime.photos.lock().unwrap().remove(window.label());
+                let prefix = format!("{}:", window.label());
+                runtime.searches.lock().unwrap().retain(|key, cancel| {
+                    if key.starts_with(&prefix) { cancel.store(true, Ordering::Relaxed); false } else { true }
+                });
+            }
+        });
+    #[cfg(debug_assertions)]
+    let builder = builder
+        .invoke_handler(tauri::generate_handler![backend_call,search_start,search_cancel,open_photos,smoke_report])
+        .on_page_load(|window, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished
+                && std::env::var_os("FLUENT_SMOKE_REPORT").is_some() {
+                let _ = window.eval(include_str!("../../tests/smoke.js"));
+            }
+        });
+    #[cfg(not(debug_assertions))]
+    let builder = builder.invoke_handler(tauri::generate_handler![backend_call,search_start,search_cancel,open_photos]);
+    builder.run(tauri::generate_context!()).expect("Fluent Explorer could not start");
+}

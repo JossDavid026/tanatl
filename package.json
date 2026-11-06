@@ -1,9 +1,20 @@
 {
-  "name": "fluent-explorer",
-  "version": "1.10.2",
-  "description": "Windows 11 File Manager & Photo Viewer for Linux Mint",
-  "main": "main.js",
-  "scripts": { "start": "electron .", "photos": "electron . --photos" },
-  "dependencies": { "sharp": "^0.34.0" },
-  "devDependencies": { "electron": "^28.0.0" }
+  "name": "fluent-explorer-tauri",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fluent Explorer para Linux, migración a Rust y Tauri",
+  "license": "MIT",
+  "scripts": {
+    "start": "tauri dev",
+    "dev": "tauri dev",
+    "build": "tauri build --no-bundle",
+    "build:debug": "tauri build --debug --no-bundle",
+    "check": "node scripts/check-frontend.mjs",
+    "test": "cargo test --manifest-path crates/explorer-core/Cargo.toml && node scripts/check-frontend.mjs",
+    "test:smoke": "python3 scripts/smoke.py",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.10.0"
+  }
 }

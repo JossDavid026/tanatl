@@ -1,0 +1,22 @@
+# Fluent Explorer Tauri
+
+Migración progresiva del proyecto MIT `ssfahim/fluent-explorer` (base `fdbed65`).
+
+- Interfaz: HTML/CSS/JavaScript en `frontend/`, respetar el diseño tipo Windows 11.
+- `frontend/bridge.js` adapta `window.api` a comandos Tauri; no usar Node/Electron en la aplicación.
+- `crates/explorer-core/`: lógica Rust independiente de ventanas. Operaciones bloqueantes fuera del hilo gráfico.
+- `src-tauri/`: ventanas, permisos, eventos y arranque. Solo contenido local tiene acceso al backend.
+- Los archivos originales de Electron se conservan como referencia; el ejecutable solo incluye `frontend/`.
+- Temas: claro, oscuro y DVG OS (carbón, carmín, oro y marfil). Mantener contraste y navegación por teclado.
+- Evitar tareas periódicas innecesarias y cachés sin límite. Medir memoria de todo el árbol de procesos WebKit.
+- Operaciones de archivos: no sobrescribir silenciosamente, no retirar el original si falla una copia, propagar errores.
+- Los nombres/rutas son datos no confiables para HTML y comandos; usar escape correcto y argumentos separados.
+- Configuración y caché propias en directorios XDG `fluent-explorer-tauri`; nunca guardar contraseñas de red.
+- Comprobar `npm test`, `cargo check --manifest-path src-tauri/Cargo.toml`, `npm run build:debug` y `npm run test:smoke`.
+- Las pruebas de interfaz usan archivos temporales, no los documentos personales de David.
+- No versionar credenciales, cachés, `target`, node_modules ni perfiles de usuario.
+
+Continuidad autorizada por David: repositorio privado `git.dvguzman.com/DavidGC026/fluent-explorer-tauri`, rama `main`.
+En **IdeapadS81**: `/home/david/Proyectos/fluent-explorer`.
+En **completa**: `/srv/projects/Personales/fluent-explorer-tauri`.
+Al terminar, commit/push y sincronizar la copia de completa preservando cambios ajenos.

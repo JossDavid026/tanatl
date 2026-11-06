@@ -1,6 +1,12 @@
 node_modules/
-package-lock.json
 *.log
 dist/
 out/
 .cache/
+target/
+src-tauri/gen/
+.deps/
+.artifacts/
+.env
+.env.*
+__pycache__/
