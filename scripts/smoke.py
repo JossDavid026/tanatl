@@ -30,6 +30,7 @@ def main():
         (files / 'hello.txt').write_text('hello world\n')
         (files / 'nested/needle.txt').write_text('recursive match')
         (files / 'sample.png').write_bytes(png())
+        (files / 'unsupported.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
         (files / 'evil&\"\'><img data-evil src=x onerror=\"window.__injected=1\">.txt').write_text('literal name')
         report = root / 'report.json'
         env = os.environ.copy()

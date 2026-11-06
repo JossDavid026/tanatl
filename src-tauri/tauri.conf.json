@@ -3,7 +3,9 @@
   "productName": "Fluent Explorer Tauri",
   "version": "0.1.0",
   "identifier": "com.dvguzman.fluent-explorer",
-  "build": { "frontendDist": "../frontend" },
+  "build": {
+    "frontendDist": "../frontend"
+  },
   "app": {
     "withGlobalTauri": true,
     "windows": [
@@ -19,12 +21,14 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; script-src 'self'; script-src-attr 'unsafe-inline'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
     }
   },
   "bundle": {
     "active": false,
-    "icon": ["icons/icon.png"],
+    "icon": [
+      "icons/icon.png"
+    ],
     "shortDescription": "Gestor de archivos con Rust y Tauri",
     "category": "Utility"
   }

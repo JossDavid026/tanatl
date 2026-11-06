@@ -278,6 +278,7 @@ function buildDOM(){
       ${images.length>1?'<button class="arr r" id="arrR" title="Next (→)" onclick="event.stopPropagation();goNext()">›</button>':''}
       <canvas id="vcanvas" draggable="true"></canvas>
       <img id="gifImg" class="hid" draggable="true">
+      <div id="viewerError" class="viewer-error" role="alert" hidden></div>
     </div>
     <div id="ipc"></div>
     ${images.length>1?'<div class="film" id="film"></div>':''}`;
@@ -399,6 +400,17 @@ function evToCanvas(e){
 // SERIALIZED navigation — only ONE decode is ever in flight. Holding the arrow advances the index
 // instantly (counter updates immediately) but intermediate images are SKIPPED, never decoded.
 let displayBusy=false, displayTarget=null;
+function showViewerFailure(img,error){
+  if(liveBM){liveBM.close();liveBM=null;}
+  if(vctx&&vcanvas)vctx.clearRect(0,0,vcanvas.width,vcanvas.height);
+  if(vcanvas)vcanvas.classList.add('hid');
+  if(gifImg){gifImg.classList.add('hid');gifImg.removeAttribute('src');}
+  const backdrop=document.getElementById('vbg');if(backdrop)backdrop.style.backgroundImage='none';
+  const message='No se pudo abrir '+img.name+': '+(error?.message||String(error||'No image data'));
+  const notice=document.getElementById('viewerError');
+  if(notice){notice.textContent=message;notice.hidden=false;}
+  try{logClientErr('decode',img.path,error);}catch{}
+}
 async function display(idx){
   if(!images.length)return;
   vi=((idx%images.length)+images.length)%images.length;
@@ -410,22 +422,27 @@ async function display(idx){
     while(true){
       const cur=vi; displayTarget=null;
       const img=images[cur]; if(!img) break;
+      const notice=document.getElementById('viewerError');if(notice){notice.hidden=true;notice.textContent='';}
       const vbg=document.getElementById('vbg'); if(vbg){ const th=thumbUrls[img.path]; vbg.style.backgroundImage=th?`url("${th.replace(/"/g,'%22')}")`:'none'; }
       const isGif=(img.ext||'').toLowerCase()==='gif';
       if(isGif){
         // Animated GIF: createImageBitmap would freeze it on frame 1, so use the single reusable <img>.
-        let url=preloaded[img.path]; if(!url){ url=await api.displayImage(img.path); preloaded[img.path]=url; }
+        let url=preloaded[img.path],error;
+        try{if(!url){url=await api.displayImage(img.path);if(url)preloaded[img.path]=url;}}catch(e){error=e;}
         if(displayTarget!=null && displayTarget!==cur){ vi=displayTarget; continue; }
-        if(liveBM){ liveBM.close(); liveBM=null; }
-        gifImg.style.transform='scale(1)'; gifImg.src=url; gifImg.classList.toggle('fill',fillMode); gifImg.classList.remove('hid'); vcanvas.classList.add('hid');
+        if(!url)showViewerFailure(img,error);
+        else{
+          if(liveBM){ liveBM.close(); liveBM=null; }
+          gifImg.style.transform='scale(1)'; gifImg.src=url; gifImg.classList.toggle('fill',fillMode); gifImg.classList.remove('hid'); vcanvas.classList.add('hid');
+        }
       } else {
         // Raster: bytes → ImageBitmap → canvas → close(). No <img> cache, no accumulation.
-        let bm=null;
+        let bm=null,error;
         try{
           const r=await api.imageBytes(img.path);
           if(!r?.ok||!r.buf)throw new Error(r?.error||'No image data');
           bm=await createImageBitmap(new Blob([r.buf],{type:r.mime||'image/jpeg'}));
-        }catch(e){ try{ logClientErr('decode', img.path, e); }catch{} showAppError('No se pudo abrir '+img.name+': '+e.message); }
+        }catch(e){error=e;}
         // If the user advanced again while decoding, drop this frame, free it, and load the newest.
         if(displayTarget!=null && displayTarget!==cur){ if(bm) bm.close(); vi=displayTarget; continue; }
         if(bm){
@@ -434,7 +451,7 @@ async function display(idx){
           gifImg.classList.add('hid'); gifImg.removeAttribute('src');
           vcanvas.classList.remove('hid');
           fitCanvas(); drawBM();
-        }
+        }else showViewerFailure(img,error);
       }
       scheduleFilm(); // debounced — never rebuild the strip / fetch thumbs mid-scrub (see below)
       if(displayTarget==null) break;

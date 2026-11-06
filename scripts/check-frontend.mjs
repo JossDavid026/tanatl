@@ -204,6 +204,39 @@ assert.equal(galleryImage.src,undefined,'Offscreen gallery image data must be re
 observerCallback([{target:galleryImage,isIntersecting:true}]);
 assert.equal(thumbRequests,1,'Returning to a cached image should not decode again');
 
+// An unsupported file must replace the old pixels with its own visible error.
+let closedBitmaps=0,clearedCanvases=0,paintedImages=0;
+const canvasClasses=new Set(),gifClasses=new Set();
+photoContext.fixtureBM={close(){closedBitmaps++;}};
+photoContext.fixtureCanvas={width:640,height:480,classList:{add:name=>canvasClasses.add(name),remove:name=>canvasClasses.delete(name)}};
+photoContext.fixtureContext={clearRect(){clearedCanvases++;}};
+photoContext.fixtureGif={src:'data:image/gif;base64,old',classList:{add:name=>gifClasses.add(name),remove:name=>gifClasses.delete(name)},removeAttribute(name){if(name==='src')delete this.src;}};
+photoContext.Blob=Blob;photoContext.recordPaint=()=>paintedImages++;
+vm.runInContext(`
+  images=[{path:'/old.jpg',name:'old.jpg',ext:'jpg'},{path:'/unsupported.svg',name:'unsupported.svg',ext:'svg'}];
+  liveBM=fixtureBM;vcanvas=fixtureCanvas;vctx=fixtureContext;gifImg=fixtureGif;
+  updUI=()=>{};scheduleFilm=()=>{};preloadNear=()=>{};fitCanvas=()=>true;drawBM=()=>recordPaint();
+`,photoContext);
+api.imageBytes=async()=>({ok:0,error:'Unsupported format: svg'});
+await photoContext.display(1);
+assert.equal(closedBitmaps,1,'Failed image must release the previous bitmap');
+assert.equal(vm.runInContext('liveBM',photoContext),null);
+assert.equal(clearedCanvases,1,'Failed image must clear the previous canvas pixels');
+assert(canvasClasses.has('hid'),'Canvas must hide the previous picture after failure');
+assert.equal(photoContext.fixtureGif.src,undefined,'Failed image must release any previous GIF');
+assert.equal(elements.get('vbg').style.backgroundImage,'none','Failed image must clear the previous backdrop');
+assert.equal(elements.get('viewerError').hidden,false,'Decoder errors must be visible inside the viewer');
+assert.match(elements.get('viewerError').textContent,/unsupported\.svg.*Unsupported format: svg/);
+api.imageBytes=async()=>{throw new Error('Read denied');};
+await photoContext.display(1);
+assert.match(elements.get('viewerError').textContent,/Read denied/,'Rejected image reads must also be visible');
+api.imageBytes=async()=>({ok:1,buf:new Uint8Array([1]),mime:'image/jpeg'});
+photoContext.createImageBitmap=async()=>({width:1,height:1,close(){}});
+await photoContext.display(0);
+assert.equal(elements.get('viewerError').hidden,true,'A valid image must clear the previous error');
+assert(!canvasClasses.has('hid'),'A valid image must restore the canvas');
+assert.equal(paintedImages,1,'A valid image should render normally after a failed one');
+
 // Exercise actual dialog lifecycle and queuing without a browser dependency.
 const modalDocument={activeElement:null};
 function modalElement(tag){
@@ -245,4 +278,4 @@ assert.equal(dialog.children[0].children[1].textContent,'Queued information');
 dialog.children[0].handlers.submit({preventDefault(){}});
 await queuedResult;
 assert.equal(modalDocument.body.children.length,0);
-console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), filename escaping, async dialogs, bounded caches, lazy gallery, ordered session saves, stale thumbnail cancellation, atomic move routing, partial trash/cut failures, mkdir failure.`);
+console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), filename escaping, async dialogs, bounded caches, lazy gallery, viewer decode failures/recovery, ordered session saves, stale thumbnail cancellation, atomic move routing, partial trash/cut failures, mkdir failure.`);

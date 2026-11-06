@@ -33,6 +33,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,[tabindex]:focus-v
 .photos-shell .ir .il{color:var(--photo-muted)}
 .photos-shell select{font:inherit;font-size:12px;height:28px;border:1px solid var(--photo-border);border-radius:4px;background:var(--photo-panel);color:var(--photo-text);padding:0 6px}
 .photos-shell .theme-label{color:var(--photo-muted)}
+.viewer-error{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:2;width:max-content;max-width:min(560px,80%);padding:18px 22px;border:1px solid var(--photo-border,#443731);border-radius:8px;background:var(--photo-panel,#171414);color:var(--photo-text,#fff7e6);font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none}
 .photos-shell .dropzone{border-color:var(--photo-active);color:var(--photo-active);background:var(--photo-selected)}
 .dvg .modal .mbtn.p{background:#a61b24;color:#fff7e6}
 .dvg .modal .mbtn.p:hover{background:#c7353e}

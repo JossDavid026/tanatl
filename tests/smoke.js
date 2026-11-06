@@ -5,6 +5,11 @@
     try {
       for (let i=0; i<150 && (typeof liveBM === 'undefined' || !liveBM); i++) await sleep(100);
       if (!liveBM || !document.querySelector('#vcanvas')?.width) throw Error('Photos canvas did not decode');
+      if (getComputedStyle(document.querySelector('.vtop > div:last-child')).display !== 'flex') throw Error('Photos toolbar layout blocked by CSP');
+      await display(1);
+      if (liveBM || document.querySelector('#viewerError')?.hidden) throw Error('Unsupported photo retained old pixels');
+      await display(0);
+      if (!liveBM) throw Error('Photos did not recover from unsupported format');
       await window.__TAURI__.event.emitTo('main','smoke-photo',{ok:true,width:liveBM.width});
       await window.__TAURI__.window.getCurrentWindow().close();
     } catch(error) { await window.__TAURI__.event.emitTo('main','smoke-photo',{ok:false,error:String(error)}); }
@@ -19,6 +24,9 @@
     check('Webview does not run Electron or Node', !window.require && !!window.__TAURI__);
     const r = await api.readdir(root);
     check('Directory metadata', r.ok && r.entries.find(e => e.name === 'hello.txt')?.size === 12);
+    document.querySelector('.vt button:nth-child(2)').click(); await sleep(100);
+    check('Toolbar click works under shipped CSP', ct().vm==='list');
+    document.querySelector('.vt button:first-child').click(); await sleep(100);
     check('Names cannot inject HTML', !window.__injected && !document.querySelector('img[data-evil]'));
     const dialogWork = newFolder();
     await sleep(100);
@@ -68,7 +76,7 @@
         clearTimeout(timer); unlisten();
         event.payload.ok ? resolve() : reject(Error(event.payload.error));
       });
-      await api.openPhotos(root,root+'/sample.png',[root+'/sample.png']);
+      await api.openPhotos(root,root+'/sample.png',[root+'/sample.png',root+'/unsupported.svg']);
     });
     check('Separate Photos window renders real image', true);
     await window.__TAURI__.core.invoke('smoke_report', {report:{ok:true,results}});

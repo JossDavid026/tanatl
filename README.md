@@ -47,6 +47,8 @@ npm run build
 
 El ejecutable optimizado queda en `src-tauri/target/release/fluent-explorer-tauri`. La compilación habitual no incluye el arnés de pruebas. Para medir la interfaz real con archivos temporales:
 
+Para agregarlo al menú del usuario: `python3 scripts/install-local.py`. La primera instalación selecciona DVG OS; las preferencias existentes se conservan.
+
 ```sh
 cargo build --release --features qa --manifest-path src-tauri/Cargo.toml
 python3 scripts/capture-performance.py --binary src-tauri/target/release/fluent-explorer-tauri
@@ -65,6 +67,8 @@ Las capturas usan Spectacle en KDE. `--source /carpeta/con/png` permite utilizar
 | Archivos Electron en raíz | Referencia original; excluidos del ejecutable Tauri |
 
 Configuración en `$XDG_CONFIG_HOME/fluent-explorer-tauri` (normalmente `~/.config/fluent-explorer-tauri`) y caché en `$XDG_CACHE_HOME/fluent-explorer-tauri`. No reutiliza configuraciones del original automáticamente.
+
+La política de contenido conserva hashes/nonces de Tauri para los bloques de scripts/estilos y permite los atributos de eventos/estilos heredados. No permite contenido remoto, iframes ni navegación externa dentro de las ventanas. Las pruebas nativas comprueban clics reales y estilos calculados; una llamada directa a una función JavaScript no detecta un bloqueo de CSP.
 
 ## Continuidad entre equipos
 
