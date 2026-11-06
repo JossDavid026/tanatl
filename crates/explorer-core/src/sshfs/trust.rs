@@ -35,7 +35,12 @@ static PENDING: OnceLock<Mutex<BTreeMap<String, Pending>>> = OnceLock::new();
 static KNOWN_LOCK: Mutex<()> = Mutex::new(());
 
 fn endpoint(loc: &Location) -> String {
-    format!("[{}]:{}", loc.host.to_ascii_lowercase(), loc.port)
+    let host = loc.host.to_ascii_lowercase();
+    if loc.port == 22 {
+        host
+    } else {
+        format!("[{host}]:{}", loc.port)
+    }
 }
 pub(super) fn known_file(directory: &Path) -> PathBuf {
     directory.join("known_hosts")
@@ -45,20 +50,7 @@ pub(super) fn check(directory: &Path, loc: &Location) -> Result<HostKey, Value> 
     let _guard = KNOWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let saved = read_known(directory).map_err(|_| failure("config"))?;
     let endpoint = endpoint(loc);
-    let existing = saved
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let host = fields.next()?;
-            let kind = fields.next()?;
-            let key = fields.next()?;
-            (host == endpoint).then(|| HostKey {
-                kind: kind.into(),
-                key: key.into(),
-            })
-        })
-        .collect::<Vec<_>>();
-    if let Some(key) = existing.into_iter().next() {
+    if let Some(key) = pinned_key(directory, loc, &saved)? {
         // SSH verifies the pinned key itself. Repeated unauthenticated scans can
         // trigger OpenSSH per-source penalties even for valid users.
         return Ok(key);
@@ -139,9 +131,9 @@ pub(super) fn confirm(directory: &Path, loc: &Location, value: &Value) -> Value 
     let result = (|| -> Result<(), String> {
         let saved = read_known(directory)?;
         // A late confirmation cannot replace a key trusted by another request.
-        if saved
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some(&candidate.endpoint))
+        if pinned_key(directory, loc, &saved)
+            .map_err(|_| "hostkeychanged")?
+            .is_some()
         {
             return Err("hostkeychanged".into());
         }
@@ -161,6 +153,69 @@ pub(super) fn confirm(directory: &Path, loc: &Location, value: &Value) -> Value 
         Ok(()) => json!({"ok":1}),
         Err(code) => failure(&code),
     }
+}
+
+fn matching_keys(contents: &str, endpoint: &str) -> Vec<HostKey> {
+    contents
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let host = fields.next()?;
+            let kind = fields.next()?;
+            let key = fields.next()?;
+            (host == endpoint).then(|| HostKey {
+                kind: kind.into(),
+                key: key.into(),
+            })
+        })
+        .collect()
+}
+
+fn same_key(left: &HostKey, right: &HostKey) -> bool {
+    left.kind == right.kind && left.key == right.key
+}
+
+/// Older releases wrote [host]:22, but OpenSSH queries plain host on port 22.
+/// Reuse only the exact already-trusted key, and never overwrite a canonical pin.
+/// Caller holds KNOWN_LOCK throughout the read, compatibility check and append.
+fn pinned_key(directory: &Path, loc: &Location, contents: &str) -> Result<Option<HostKey>, Value> {
+    let canonical = endpoint(loc);
+    let current = matching_keys(contents, &canonical);
+    let legacy = if loc.port == 22 {
+        matching_keys(contents, &format!("[{}]:22", loc.host.to_ascii_lowercase()))
+    } else {
+        Vec::new()
+    };
+    if let Some(key) = current.first() {
+        if legacy.iter().any(|old| !same_key(old, key)) {
+            return Err(failure("hostkeychanged"));
+        }
+        return Ok(Some(key.clone()));
+    }
+    let Some(key) = legacy.first() else {
+        return Ok(None);
+    };
+    if legacy.iter().any(|old| !same_key(old, key)) {
+        return Err(failure("hostkeychanged"));
+    }
+    let mut file = private_file(&known_file(directory)).map_err(|_| failure("config"))?;
+    file.write_all(
+        format!(
+            "{}{} {} {}\n",
+            if contents.ends_with('\n') || contents.is_empty() {
+                ""
+            } else {
+                "\n"
+            },
+            canonical,
+            key.kind,
+            key.key
+        )
+        .as_bytes(),
+    )
+    .map_err(|_| failure("config"))?;
+    file.sync_all().map_err(|_| failure("config"))?;
+    Ok(Some(key.clone()))
 }
 
 fn read_known(directory: &Path) -> Result<String, String> {
@@ -288,5 +343,163 @@ mod tests {
         assert!(!fs::read_to_string(known_file(&directory))
             .unwrap()
             .contains("different-late-test-key"));
+    }
+    fn fixture_public_key(directory: &Path, name: &str) -> HostKey {
+        let path = directory.join(name);
+        let generated = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(generated.success());
+        let public = fs::read_to_string(path.with_extension("pub")).unwrap();
+        let mut fields = public.split_whitespace();
+        HostKey {
+            kind: fields.next().unwrap().into(),
+            key: fields.next().unwrap().into(),
+        }
+    }
+
+    fn openssh_finds(directory: &Path, host: &str) -> bool {
+        Command::new("ssh-keygen")
+            .args(["-F", host, "-f"])
+            .arg(known_file(directory))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
+    #[test]
+    fn default_port_legacy_pins_migrate_exactly_to_openssh_lookup_names() {
+        let temporary = tempfile::tempdir().unwrap();
+        let key = fixture_public_key(temporary.path(), "synthetic");
+        let directory = temporary.path().join("sshfs");
+        private_dir(&directory).unwrap();
+        for (index, host) in ["fixture.example.invalid", "192.0.2.42", "2001:db8::42"]
+            .into_iter()
+            .enumerate()
+        {
+            let location = Location::parse(&json!({"host":host,"port":22}), false).unwrap();
+            let old = format!("[{host}]:22 {} {}", key.kind, key.key);
+            fs::write(known_file(&directory), &old).unwrap();
+            fs::set_permissions(
+                known_file(&directory),
+                std::os::unix::fs::PermissionsExt::from_mode(0o600),
+            )
+            .unwrap();
+            assert!(
+                !openssh_finds(&directory, host),
+                "legacy pin must reproduce the lookup failure"
+            );
+            // check() must return the trusted key without any scan or connection.
+            let restored = check(&directory, &location).unwrap();
+            assert!(same_key(&key, &restored));
+            assert!(
+                openssh_finds(&directory, host),
+                "case {index}: canonical pin must be recognized by OpenSSH"
+            );
+            let contents = fs::read_to_string(known_file(&directory)).unwrap();
+            assert_eq!(
+                contents,
+                format!("{old}\n{host} {} {}\n", key.kind, key.key)
+            );
+            check(&directory, &location).unwrap();
+            assert_eq!(
+                fs::read_to_string(known_file(&directory)).unwrap(),
+                contents,
+                "migration must be idempotent"
+            );
+        }
+    }
+
+    #[test]
+    fn standard_and_nonstandard_ports_keep_distinct_openssh_pins() {
+        let temporary = tempfile::tempdir().unwrap();
+        let key = fixture_public_key(temporary.path(), "synthetic");
+        let directory = temporary.path().join("sshfs");
+        private_dir(&directory).unwrap();
+        let standard =
+            Location::parse(&json!({"host":"fixture.example.invalid","port":22}), false).unwrap();
+        let custom = Location::parse(
+            &json!({"host":"fixture.example.invalid","port":2226}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(endpoint(&standard), "fixture.example.invalid");
+        assert_eq!(endpoint(&custom), "[fixture.example.invalid]:2226");
+        let contents = format!("{} {} {}\n", endpoint(&custom), key.kind, key.key);
+        fs::write(known_file(&directory), &contents).unwrap();
+        fs::set_permissions(
+            known_file(&directory),
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .unwrap();
+        assert!(openssh_finds(&directory, "[fixture.example.invalid]:2226"));
+        assert!(!openssh_finds(&directory, "fixture.example.invalid"));
+        let _guard = KNOWN_LOCK.lock().unwrap();
+        assert!(pinned_key(&directory, &standard, &contents)
+            .unwrap()
+            .is_none());
+        assert!(same_key(
+            &pinned_key(&directory, &custom, &contents).unwrap().unwrap(),
+            &key
+        ));
+        assert_eq!(
+            fs::read_to_string(known_file(&directory)).unwrap(),
+            contents
+        );
+        drop(_guard);
+        let token = format!("fresh-standard-{}", directory.display());
+        PENDING
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert(
+                token.clone(),
+                Pending {
+                    endpoint: endpoint(&standard),
+                    directory: directory.clone(),
+                    key: key.clone(),
+                    created: Instant::now(),
+                },
+            );
+        assert_eq!(
+            confirm(&directory, &standard, &json!({"trustToken":token}))["ok"],
+            1
+        );
+        assert!(openssh_finds(&directory, "fixture.example.invalid"));
+        assert!(openssh_finds(&directory, "[fixture.example.invalid]:2226"));
+        assert!(fs::read_to_string(known_file(&directory))
+            .unwrap()
+            .starts_with(&contents));
+    }
+
+    #[test]
+    fn conflicting_legacy_and_canonical_pins_are_blocked_without_replacement() {
+        let temporary = tempfile::tempdir().unwrap();
+        let old = fixture_public_key(temporary.path(), "old-synthetic");
+        let canonical = fixture_public_key(temporary.path(), "other-synthetic");
+        let directory = temporary.path().join("sshfs");
+        private_dir(&directory).unwrap();
+        let location =
+            Location::parse(&json!({"host":"fixture.example.invalid","port":22}), false).unwrap();
+        let contents = format!(
+            "[fixture.example.invalid]:22 {} {}\nfixture.example.invalid {} {}\n",
+            old.kind, old.key, canonical.kind, canonical.key
+        );
+        fs::write(known_file(&directory), &contents).unwrap();
+        fs::set_permissions(
+            known_file(&directory),
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .unwrap();
+        let error = check(&directory, &location).err().unwrap();
+        assert_eq!(error["code"], "hostkeychanged");
+        assert!(error.get("trustToken").is_none());
+        assert_eq!(
+            fs::read_to_string(known_file(&directory)).unwrap(),
+            contents
+        );
     }
 }

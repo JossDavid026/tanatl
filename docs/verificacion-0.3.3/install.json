@@ -1,0 +1,13 @@
+{
+  "version": "0.3.3",
+  "sha256": "8e9c7d0da520f68c60e09de4a03a2d644df26e8eb76fee63fbba20027b092035",
+  "bytes": 12246640,
+  "configPreserved": true,
+  "sshTrustPreserved": true,
+  "xdgUserDirsPreserved": true,
+  "qaHarnessIncluded": false,
+  "coreTests": 78,
+  "nativeChecks": 46,
+  "livePort22Enumeration": true,
+  "legacyPinMigrated": true
+}

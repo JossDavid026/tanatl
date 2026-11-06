@@ -4,7 +4,9 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
-## Versión 0.3.2
+## Versión 0.3.3
+
+Corrige el falso aviso de cambio de llave SSH al conectar en el puerto 22. Los registros anteriores se adaptan conservando exactamente la huella ya confiada. [Verificación](docs/VERIFICACION-0.3.3.md).
 
 Los accesos rápidos usan las carpetas existentes y muestran su nombre real, como **Escritorio** y **Documentos**. Si XDG no define una carpeta válida, se buscan los nombres habituales en inglés y español; se omiten los accesos sin destino. [Verificación](docs/VERIFICACION-0.3.2.md).
 
