@@ -2,6 +2,7 @@
 """Exercise the real Tauri/WebKit window using temporary files and an opt-in debug harness."""
 import json
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -31,8 +32,17 @@ def main():
         (files / 'nested/needle.txt').write_text('recursive match')
         (files / 'sample.png').write_bytes(png())
         (files / 'unsupported.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+        (files / 'vector.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32"><rect width="48" height="32" fill="#a61b24"/></svg>')
+        (files / 'corrupt.png').write_bytes(b'not an image')
+        if shutil.which('magick'):
+            subprocess.run(['magick','-size','48x32','-delay','10','xc:#a61b24','-size','48x32','-delay','10','xc:#d9ae54','-loop','0',str(files/'animation.gif')],check=True,timeout=10)
+        if shutil.which('ffmpeg'):
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=red:s=64x48:r=1','-t','1','-threads','1','-c:v','mpeg4',str(files/'video.mp4')],check=True,timeout=10)
         (files / 'evil&\"\'><img data-evil src=x onerror=\"window.__injected=1\">.txt').write_text('literal name')
         report = root / 'report.json'
+        if os.environ.get('FLUENT_SMB_FIXTURE_PORT'):
+            (root / 'config').mkdir(exist_ok=True)
+            (root / 'config/smoke-network.json').write_text(json.dumps({'port':int(os.environ['FLUENT_SMB_FIXTURE_PORT'])}))
         env = os.environ.copy()
         env.update(FLUENT_SMOKE_ROOT=str(root), FLUENT_SMOKE_REPORT=str(report))
         env.update(XDG_CONFIG_HOME=str(root/'xdg-config'), XDG_CACHE_HOME=str(root/'xdg-cache'), XDG_DATA_HOME=str(root/'xdg-data'))

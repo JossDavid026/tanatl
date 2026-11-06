@@ -4,17 +4,22 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
-## Primera etapa
+## Versión 0.2.0
 
 - Ventanas Explorer y Photos con backend Rust; sin Electron ni Node en ejecución.
 - Navegación, pestañas, dos paneles, historial, vistas, ordenamiento y búsqueda recursiva cancelable.
-- Crear carpetas, copiar, renombrar, mover dentro del mismo volumen y enviar a la papelera.
+- Crear carpetas, copiar, renombrar, mover dentro del mismo volumen o entre discos locales, papelera y borrado permanente con confirmación.
 - Copias con nombre alternativo ante colisiones; renombrado/movimiento sin sobrescribir.
 - Preferencias, temas, favoritos y sesión persistentes; guardado ordenado al cerrar.
-- Miniaturas y fotos JPEG, PNG, WebP y primer fotograma de GIF. Imágenes grandes con límites explícitos.
+- Miniaturas y fotos JPEG, PNG, WebP, BMP, ICO, TIFF y SVG seguro; GIF animados con límites explícitos.
+- AVIF/HEIC/HEIF mediante ImageMagick 7 con libheif; miniaturas de vídeo mediante FFmpeg.
+- Conexión SMB desde la app, listado de recursos, prueba de conexión y descubrimiento de servidores anunciados por mDNS. Las contraseñas no se guardan.
+- Arrastre de uno o varios archivos hacia otras aplicaciones, como copia, además del movimiento/copia entre paneles.
 - Integración con aplicaciones/terminal del escritorio y carpetas de red ya montadas.
 
-Todavía pendientes: montaje/descubrimiento SMB desde la app, arrastre hacia otras aplicaciones, movimiento entre volúmenes, borrado permanente, miniaturas de vídeo, GIF animado y formatos adicionales (SVG, HEIC, TIFF…). Los controles pendientes explican su estado. Los errores de operaciones se muestran y conservan el origen.
+Las transferencias verifican contenido antes de retirar el origen y nunca sobrescriben silenciosamente. Las copias pueden avisar si el destino no conserva permisos, fechas o atributos; el movimiento entre volúmenes exige conservarlos. Por eso **copiar a SMB funciona, pero mover hacia GVfs puede fallar conservando el origen**. Los errores durante el retiro indican la ubicación recuperable. No se garantiza una instantánea atómica de carpetas que otros procesos estén modificando.
+
+SVG admite un subconjunto sin scripts, recursos externos ni filtros. Los GIF que superan el presupuesto se muestran estáticos. El vídeo se abre con la aplicación del sistema; el visor integrado muestra imágenes. El montaje NFS desde la app y la validación física del arrastre con varios compositores Wayland siguen pendientes. El arrastre externo está probado con GTK/X11 y usa el evento físico GTK para Wayland.
 
 ## Desarrollo
 
@@ -38,12 +43,16 @@ npm start
 
 `wl-clipboard` permite interoperar con el portapapeles de archivos en Wayland. Sin él, copiar/pegar dentro de la app sigue disponible. `xdg-utils`, `gio` y un terminal instalado atienden la apertura externa.
 
+Dependencias opcionales en Arch/CachyOS: `gvfs`, `gvfs-smb` y `smbclient` para SMB; `avahi` para descubrimiento mDNS; `ffmpeg` para vídeo; `imagemagick` con libheif para AVIF/HEIF. En Debian: `gvfs-backends`, `gvfs-fuse`, `smbclient` y `avahi-utils`; para HEIF se requiere un ejecutable **`magick` de ImageMagick 7**. Sin alguna herramienta, la operación correspondiente informa el requisito. El descubrimiento sólo encuentra servidores que se anuncian; siempre se puede escribir un nombre o IP.
+
 ```sh
 npm test
 npm run build:debug
 npm run test:smoke
 npm run build
 ```
+
+`python3 scripts/test-native-drag.py` comprueba el arrastre físico entre dos aplicaciones dentro de Xvfb (requiere Xvfb, libXtst y python-gobject). La prueba SMB aislada y sus requisitos se describen en [la verificación de 0.2.0](docs/VERIFICACION-0.2.0.md).
 
 El ejecutable optimizado queda en `src-tauri/target/release/fluent-explorer-tauri`. La compilación habitual no incluye el arnés de pruebas.
 
@@ -56,7 +65,7 @@ cargo build --release --features qa --manifest-path src-tauri/Cargo.toml
 python3 scripts/capture-performance.py --binary src-tauri/target/release/fluent-explorer-tauri
 ```
 
-Las capturas usan Spectacle en KDE. `--source /carpeta/con/png` permite utilizar copias de imágenes de muestra; los originales no se modifican. Las evidencias se escriben en `.artifacts/`, fuera de Git. Volver a compilar sin `--features qa` para distribuir.
+Las capturas usan Spectacle en KDE o Grim en Hyprland. `--source /carpeta/con/png` permite utilizar copias de imágenes de muestra; los originales no se modifican. Las evidencias se escriben en `.artifacts/`, fuera de Git. Volver a compilar sin `--features qa` para distribuir.
 
 ## Organización
 
@@ -77,11 +86,14 @@ La política de contenido conserva hashes/nonces de Tauri para los bloques de sc
 - Git privado: `git@git.dvguzman.com:DavidGC026/fluent-explorer-tauri.git`.
 - **completa:** `/srv/projects/Personales/fluent-explorer-tauri`.
 - **IdeapadS81:** `/home/david/Proyectos/fluent-explorer`.
+- **SistemasGR:** `/home/david/Proyectos/fluent-explorer`.
 
 Desde otra laptop: clonar el repo, instalar dependencias y ejecutar `npm ci`. Los archivos de bloqueo de npm/Cargo están versionados. Los binarios deben compilarse para las bibliotecas de cada distribución.
 
 ## Capturas y mediciones
 
 [Resultados del 6 de noviembre de 2026](docs/VERIFICACION.md): 30 pruebas Rust, 24 comprobaciones nativas, capturas individuales y consumo del proceso completo, incluido WebKit.
+
+[Continuación 0.2.0 del 6 de noviembre de 2026](docs/VERIFICACION-0.2.0.md): operaciones entre discos, SMB, formatos, arrastre y resultados actuales.
 
 ![Fluent Explorer con el tema DVG OS y dos paneles](docs/capturas/01-dvg.png)

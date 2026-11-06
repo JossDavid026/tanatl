@@ -781,7 +781,21 @@ async function startRename(name){
   inp.addEventListener('dblclick',ev=>ev.stopPropagation());
 }
 async function deleteSel(){const t=ct();if(!t.sel.size)return;if(!await uiConfirm(`Move ${t.sel.size} item(s) to trash?`,{title:'Move to Trash',acceptLabel:'Move to Trash'}))return;const removed=[];for(const n of [...t.sel]){const e=t.entries.find(x=>x.name===n);if(!e)continue;const r=await api.trash(e.path);if(r?.ok){removed.push(n);t.sel.delete(n)}else showAppError('Trash failed: '+n+'\n'+(r?.error||'Unknown error'))}dropEntries(removed,t)}
-async function permDeleteSel(){const t=ct();if(!t.sel.size)return;const names=[...t.sel];const paths=names.map(n=>t.entries.find(x=>x.name===n)?.path).filter(Boolean);const r=await api.permanentDelete(paths);if(r.ok){t.sel=new Set();dropEntries(names,t)}}
+async function permanentlyDeleteEntries(entries,t=ct()){
+  if(!entries.length)return;
+  const preview=entries.slice(0,8).map(e=>e.name).join('\n')+(entries.length>8?'\n…':'');
+  if(!await uiConfirm(`Permanently delete ${entries.length} item(s)?\n\n${preview}\n\nFolders include all their contents. This bypasses Trash and cannot be undone.`,{title:'Delete Permanently',acceptLabel:'Delete permanently'}))return;
+  const removed=[];
+  for(const entry of entries){
+    try{
+      const r=await api.permanentDelete(entry.path,{confirm:true});
+      if(r?.ok){removed.push(entry.name);t.sel.delete(entry.name);}
+      else showAppError('Permanent deletion failed: '+entry.name+'\n'+(r?.error||'Unknown error'));
+    }catch(error){showAppError('Permanent deletion failed: '+entry.name+'\n'+error.message);}
+  }
+  dropEntries(removed,t);
+}
+async function permDeleteSel(){const t=ct();await permanentlyDeleteEntries(t.entries.filter(e=>t.sel.has(e.name)),t);}
 async function cutSel(){const t=ct();const paths=[...t.sel].map(n=>t.entries.find(x=>x.name===n)?.path).filter(Boolean);if(!paths.length)return;await api.clipSet({paths,action:'cut'})}
 async function copySel(){const t=ct();const paths=[...t.sel].map(n=>t.entries.find(x=>x.name===n)?.path).filter(Boolean);if(!paths.length)return;await api.clipSet({paths,action:'copy'})}
 async function pasteHere(){
@@ -810,45 +824,69 @@ async function rmFav(i){bm.favourites.splice(i,1);await api.saveCfg('bookmarks',
 async function addBm(){const p=ct().path;if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}}
 async function rmBmk(i){bm.bookmarks.splice(i,1);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}
 
-function showNetDlg(){document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal"><h3>🌐 Network Locations</h3><p style="font-size:12px;color:var(--t2)">Monta los recursos de red en el sistema. Usa Show Mounted para abrirlos aquí. El montaje y descubrimiento aún no están disponibles.</p>
-<label>Type</label><select id="nType"><option value="smb">SMB/CIFS (Windows/Samba)</option><option value="nfs">NFS</option></select>
+let editingNetwork=-1,editingNetworkPort=null;
+function showNetDlg(loc=null,index=-1){editingNetwork=index;editingNetworkPort=loc?.port||null;document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="network-title"><h3 id="network-title">🌐 Network Locations</h3><p style="font-size:12px;color:var(--t2)">Connect to a Windows or Samba share. Passwords are used for this connection only and are never saved.</p>
+<label>Type</label><select id="nType"><option value="smb">SMB/CIFS (Windows/Samba)</option></select>
 <label>Display Name</label><input type="text" id="nName" placeholder="My Home Server">
 <label>Host (IP address or hostname)</label><input type="text" id="nHost" placeholder="192.168.1.100">
 <label>Share Name</label><input type="text" id="nShare" placeholder="shared">
 <label>Domain / Workgroup</label><input type="text" id="nDomain" placeholder="WORKGROUP" value="WORKGROUP">
 <label>Username (leave empty for guest access)</label><input type="text" id="nUser">
-<label>Password</label><input type="password" id="nPass">
+<label>Password</label><input type="password" id="nPass" autocomplete="off">
 <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
-  <button class="tb" disabled title="Aún no disponible" onclick="scanNet()" style="background:var(--hv)">🔍 Scan LAN</button>
-  <button class="tb" disabled title="Aún no disponible" onclick="testHost()" style="background:var(--hv)">📡 Test Connection</button>
-  <button class="tb" disabled title="Aún no disponible" onclick="pickShares()" style="background:var(--hv)">📁 Show Shares</button>
+  <button class="tb" onclick="scanNet()" style="background:var(--hv)" title="Find SMB servers announced on this local network">🔍 Find Servers</button>
+  <button class="tb" onclick="testHost()" style="background:var(--hv)">📡 Test Connection</button>
+  <button class="tb" onclick="pickShares()" style="background:var(--hv)">📁 Show Shares</button>
   <button class="tb" onclick="showMounted()" style="background:var(--hv)">📂 Show Mounted</button>
 </div>
-<div id="netStatus" style="font-size:12px;color:var(--t3);margin-top:8px;max-height:100px;overflow:auto;white-space:pre-wrap"></div>
-<div class="mbtns"><button class="mbtn s" onclick="clsMod()">Cancel</button><button class="mbtn p" disabled title="Monta el recurso en el sistema y abre su carpeta aquí">Add & Connect</button></div>
-</div></div>`}
-function clsMod(){document.getElementById('modals').innerHTML=''}
+<div id="netStatus" role="status" aria-live="polite" style="font-size:12px;color:var(--t3);margin-top:8px;max-height:100px;overflow:auto;white-space:pre-wrap"></div>
+<div class="mbtns"><button class="mbtn s" data-net-cancel onclick="clsMod()">Cancel</button><button class="mbtn p" onclick="saveNetLoc()">Connect</button></div>
+</div></div>`;
+  if(loc)for(const [id,key] of [['nName','name'],['nHost','host'],['nShare','share'],['nDomain','domain'],['nUser','user']]){if(loc[key])document.getElementById(id).value=loc[key];}
+  document.getElementById('nHost').focus();
+}
+function clsMod(){const password=document.getElementById('nPass');if(password)password.value='';document.getElementById('modals').innerHTML='';editingNetwork=-1;editingNetworkPort=null;}
 function netMsg(msg){const el=document.getElementById('netStatus');if(el)el.textContent=msg}
-async function scanNet(){netMsg('Scanning network...');const h=await api.netScan();if(h.length){netMsg('Found: '+h.map(x=>(x.hostname||'')+(x.address?' ('+x.address+')':'')).join(', '));if(h[0]&&h[0].address)document.getElementById('nHost').value=h[0].address}else netMsg('No SMB hosts found. Make sure your server has Samba/SMB enabled.')}
-async function testHost(){const host=document.getElementById('nHost').value;if(!host)return netMsg('Enter a host first');netMsg('Pinging '+host+'...');const r=await api.netTest(host);netMsg(r.ok?'✅ '+host+' is reachable!':'❌ '+host+' is not reachable. Check the IP address and make sure the server is on.')}
-async function showMounted(){netMsg('Checking mounted shares...');const m=await api.netListMounted();if(m.length){netMsg('Already mounted:\n'+m.map(x=>'• '+x.name).join('\n'));for(const x of m){if(!netLoc.locations.find(l=>l.mountPath===x.path)){netLoc.locations.push({type:'smb',name:x.name.split(',')[0].replace('smb-share:server=',''),host:'',share:'',mountPath:x.path});await api.saveCfg('networks',netLoc);renderSB()}}}else netMsg('No network shares currently mounted.')}
-function curNetLoc(){return{type:document.getElementById('nType').value,name:document.getElementById('nName').value,host:document.getElementById('nHost').value.trim(),share:document.getElementById('nShare').value.trim(),domain:document.getElementById('nDomain').value||'WORKGROUP',user:document.getElementById('nUser').value,pass:document.getElementById('nPass').value}}
+async function networkTask(task){
+  const status=document.getElementById('netStatus');if(!status||status.dataset.busy)return;
+  const controls=[...document.querySelectorAll('.modal input,.modal select,.modal button:not([data-net-cancel])')];
+  status.dataset.busy='1';controls.forEach(e=>e.disabled=true);
+  const active=()=>document.getElementById('netStatus')===status;
+  try{await task(active);}catch(error){if(active())showNetFail({error:error.message||String(error)});}
+  finally{delete status.dataset.busy;controls.forEach(e=>e.disabled=false);if(active()&&status.dataset.focus){const field=document.getElementById(status.dataset.focus);field?.focus();if(field?.select)field.select();delete status.dataset.focus;}}
+}
+async function scanNet(){return networkTask(async active=>{netMsg('Looking for announced SMB servers...');const h=await api.netScan();if(!active())return;if(!Array.isArray(h))return showNetFail(h);if(h.length){netMsg('Found: '+h.map(x=>(x.hostname||'')+(x.address?' ('+x.address+')':'')).join(', '));document.getElementById('nHost').value=h[0].address||h[0].hostname||'';}else netMsg('No SMB announcements found. You can still enter a server name or IP address.');});}
+async function testHost(){return networkTask(async active=>{const host=document.getElementById('nHost').value.trim();if(!host)return netMsg('Enter a host first');netMsg('Checking SMB on '+host+'...');const r=await api.netTest(host);if(!active())return;if(r.ok)netMsg('✅ SMB is reachable on '+host);else showNetFail(r);});}
+async function showMounted(){return networkTask(async active=>{netMsg('Checking mounted shares...');const m=await api.netListMounted();if(!active())return;if(!m.length)return netMsg('No network shares currently mounted.');netMsg('Already mounted:\n'+m.map(x=>'• '+x.name).join('\n'));for(const x of m){if(!netLoc.locations.find(l=>l.mountPath===x.path))netLoc.locations.push({type:x.type||'smb',name:x.name,host:x.host||'',share:x.share||'',user:x.user||'',...(x.port?{port:x.port}:{}),mountPath:x.path});}const saved=await api.saveCfg('networks',netLoc);if(saved?.ok===0&&active())return showNetFail(saved);renderSB();});}
+function curNetLoc(){return{type:document.getElementById('nType').value,name:document.getElementById('nName').value,host:document.getElementById('nHost').value.trim(),share:document.getElementById('nShare').value.trim(),domain:document.getElementById('nDomain').value||'WORKGROUP',user:document.getElementById('nUser').value,pass:document.getElementById('nPass').value,...(editingNetworkPort?{port:editingNetworkPort}:{})}}
 // Windows-style failure handling: show the friendly message and focus the field the user must fix
 // (password on a bad-password/account error, share on a missing-share error) so they can retry.
-function showNetFail(r){netMsg('❌ '+(r.error||'Connection failed.')+(r.detail?('\n\n'+r.detail):''));if(r.code==='auth'||r.code==='account'||r.code==='pwexpired'){const p=document.getElementById('nPass');if(p){p.focus();try{p.select()}catch{}}}else if(r.code==='noshare'){const s=document.getElementById('nShare');if(s)s.focus()}else if(r.code==='offline'){const h=document.getElementById('nHost');if(h)h.focus()}}
+function showNetFail(r){netMsg('❌ '+(r.error||'Connection failed.')+(r.detail?('\n\n'+r.detail):''));const id=['auth','account','pwexpired'].includes(r.code)?'nPass':r.code==='noshare'?'nShare':r.code==='offline'?'nHost':null;const status=document.getElementById('netStatus');if(id&&status?.dataset.busy)status.dataset.focus=id;else if(id){const field=document.getElementById(id);field?.focus();if(field?.select)field.select();}}
 let _enumShares=[];
-async function pickShares(){const host=document.getElementById('nHost').value.trim();if(!host)return netMsg('Enter a host first');netMsg('Listing shares on '+host+'...');const r=await api.netEnumShares(curNetLoc());if(!r.ok)return showNetFail(r);_enumShares=r.shares||[];if(!_enumShares.length)return netMsg('No shares found on '+host+'.');const el=document.getElementById('netStatus');el.innerHTML='Shares on '+escAttr(host)+' — click one:<br>'+_enumShares.map((s,i)=>`<button class="tb" style="background:var(--hv);margin:3px 3px 0 0" onclick="useShare(${i})">📁 ${escAttr(s)}</button>`).join('')}
+async function pickShares(){return networkTask(async active=>{const host=document.getElementById('nHost').value.trim();if(!host)return netMsg('Enter a host first');netMsg('Listing shares on '+host+'...');const r=await api.netEnumShares(curNetLoc());if(!active())return;if(!r.ok)return showNetFail(r);_enumShares=r.shares||[];if(!_enumShares.length)return netMsg('No shares found on '+host+'.');const el=document.getElementById('netStatus');el.innerHTML='Shares on '+escAttr(host)+' — click one:<br>'+_enumShares.map((s,i)=>`<button class="tb" style="background:var(--hv);margin:3px 3px 0 0" onclick="useShare(${i})">📁 ${escAttr(s)}</button>`).join('');});}
 function useShare(i){const s=_enumShares[i];if(s==null)return;document.getElementById('nShare').value=s;if(!document.getElementById('nName').value)document.getElementById('nName').value=s;netMsg('Selected share: '+s)}
-async function saveNetLoc(){const loc=curNetLoc();if(!loc.host)return netMsg('❌ Host is required');if(loc.type==='smb'&&!loc.share)return netMsg('❌ Share name is required — click "📁 Show Shares" to list them.');netMsg('Checking '+loc.host+'...');if(loc.type==='smb'){const probe=await api.netProbe(loc);if(!probe.ok)return showNetFail(probe)}netMsg('Connecting to '+loc.host+'...');const r=await api.netMount(loc);if(r.ok){loc.mountPath=r.mountPath;netLoc.locations.push(loc);await api.saveCfg('networks',netLoc);renderSB();clsMod();nav(r.mountPath)}else showNetFail(r)}
+async function saveNetLoc(){return networkTask(async active=>{
+  const loc=curNetLoc(),index=editingNetwork;
+  if(!loc.host)return netMsg('Host is required');if(!loc.share)return netMsg('Share name is required — use Show Shares to list them.');
+  netMsg('Connecting to '+loc.host+'...');
+  let r;try{r=await api.netMount(loc);}finally{delete loc.pass;}
+  if(!active())return;if(!r.ok)return showNetFail(r);
+  document.getElementById('nPass').value='';loc.mountPath=r.mountPath;
+  const existing=index>=0?index:netLoc.locations.findIndex(x=>x.host===loc.host&&x.share===loc.share&&x.user===loc.user);
+  if(existing>=0)netLoc.locations[existing]=loc;else netLoc.locations.push(loc);
+  const saved=await api.saveCfg('networks',netLoc);if(!active())return;if(saved?.ok===0)return showNetFail(saved);
+  renderSB();clsMod();nav(r.mountPath);
+});}
 async function rmNet(i){netLoc.locations.splice(i,1);await api.saveCfg('networks',netLoc);renderSB()}
 async function mountNet(i){
-  const loc=netLoc.locations[i];
+  const loc=netLoc.locations[i];if(!loc)return;
   // If we have a saved mountPath that still exists, go directly there
   if(loc.mountPath){try{const r=await api.stat(loc.mountPath);if(r?.ok&&r.stats.isDirectory){nav(loc.mountPath);return}}catch{}}
   // Otherwise try to (re)mount — like Windows reconnecting a mapped drive on access.
+  if(loc.user){showNetDlg(loc,i);netMsg('Enter your password to reconnect. It was not saved.');document.getElementById('nPass').focus();return;}
   const r=await api.netMount(loc);
   if(r.ok){loc.mountPath=r.mountPath;await api.saveCfg('networks',netLoc);nav(r.mountPath)}
-  else if(r.code==='auth'||r.code==='account'){showNetDlg();const set=(id,v)=>{const e=document.getElementById(id);if(e&&v!=null)e.value=v};set('nName',loc.name);set('nHost',loc.host);set('nShare',loc.share);set('nDomain',loc.domain);set('nUser',loc.user);showNetFail(r)}
+  else if(r.code==='auth'||r.code==='account'){showNetDlg(loc,i);showNetFail(r)}
   else showAppError('Could not connect to '+(loc.name||loc.host)+':\n\n'+(r.error||'')+(r.detail?('\n\n'+r.detail):''))
 }
 
@@ -888,6 +926,9 @@ function wirePane(pane){
     const tile=e.target.closest('.gi,.li,.ti');
     if(tile){
       dragState={srcPath:tile.getAttribute('data-path'),srcName:tile.getAttribute('data-name'),srcPaneIdx:panes.indexOf(pane),startX:e.clientX,startY:e.clientY,active:false,dropTile:null};
+      const tab=tabOfPane(pane),name=tile.getAttribute('data-name');
+      const paths=tab?.sel.has(name)?tab.entries.filter(entry=>tab.sel.has(entry.name)).map(entry=>entry.path):[tile.getAttribute('data-path')];
+      api.nativeDrag(paths,false);
     } else if(!e.target.closest('.lh,.group-hdr')){
       rbState={paneIdx:panes.indexOf(pane),sx:e.clientX,sy:e.clientY};
       rbEl.style.left=e.clientX+'px';rbEl.style.top=e.clientY+'px';rbEl.style.width='0';rbEl.style.height='0';rbEl.style.display='block';
@@ -951,12 +992,10 @@ document.addEventListener('mouseup',async e=>{
   if(panes[st.srcPaneIdx])await loadDirInto(panes[st.srcPaneIdx]);                       // source files moved out
   if(destPaneIdx>=0&&destPaneIdx!==st.srcPaneIdx)await loadDirInto(panes[destPaneIdx]);  // empty-area drop target
 });
-// Pointer left the window during a drag → hand off to a native OS drag (drag-out to other apps).
-window.addEventListener('mouseout',e=>{
-  if(dragState&&dragState.active&&(e.relatedTarget===null||e.relatedTarget.nodeName==='HTML')){
-    const src=dragState.srcPath;dragState=null;document.body.style.cursor='';clearDropHi();
-    api.nativeDrag(src);
-  }
+// The GTK pointer event hands off near the edge, while the compositor still owns the gesture.
+api.onNativeDrag(event=>{
+  if(event.phase==='started'){dragState=null;document.body.style.cursor='';clearDropHi();dragJustHappened=true;}
+  if(event.phase==='ended'){dragJustHappened=false;}
 });
 
 // ═══ CONTEXT MENU ═══
@@ -971,7 +1010,7 @@ h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'copy
 h+='<div class="csp"></div>';
 h+=`<button class="ci" onclick="renCtx('${esc(path)}')">✏️ Rename</button>`;
 h+=`<button class="ci" onclick="delCtx('${esc(path)}')">🗑️ Trash</button>`;
-h+=`<button class="ci" disabled title="El borrado permanente aún no está disponible" onclick="permDelCtx('${esc(path)}')">⚠️ Delete Permanently</button>`;
+h+=`<button class="ci" onclick="permDelCtx('${esc(path)}')">⚠️ Delete Permanently</button>`;
 h+='<div class="csp"></div>';
 h+=`<button class="ci" onclick="selAbove();hideCtx()">⬆️ Select all above</button>`;
 h+=`<button class="ci" onclick="selBelow();hideCtx()">⬇️ Select all below</button>`;
@@ -984,7 +1023,7 @@ function hideCtx(){document.getElementById('ctx').style.display='none'}
 document.addEventListener('mousedown',e=>{if(e.button===0&&!e.target.closest('.ctx'))hideCtx()});
 function renCtx(p){hideCtx();startRename(p.split('/').pop())}
 async function delCtx(p){hideCtx();if(await uiConfirm(`Trash "${p.split('/').pop()}"?`,{title:'Move to Trash',acceptLabel:'Move to Trash'})){const r=await api.trash(p);if(!r?.ok)return showAppError('Trash failed: '+(r?.error||'Unknown error'));ct().sel=new Set();dropEntries([p])}}
-async function permDelCtx(p){hideCtx();const r=await api.permanentDelete([p]);if(r?.ok){ct().sel=new Set();dropEntries([p])}}
+async function permDelCtx(p){hideCtx();const t=ct();const entry=t.entries.find(e=>e.path===p)||{path:p,name:p.split('/').pop()};await permanentlyDeleteEntries([entry],t);}
 async function showProps(p){hideCtx();const r=await api.stat(p);if(r.ok){const s=r.stats;await uiAlert(`Path: ${p}\nSize: ${fmt(s.size)}\nCreated: ${s.created?.split('T')[0]||'N/A'}\nModified: ${s.modified?.split('T')[0]||'N/A'}\nPermissions: ${s.permissions}`)}}
 async function addFavP(p){if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
 async function addBmP(p){if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}

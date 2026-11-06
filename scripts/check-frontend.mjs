@@ -13,7 +13,7 @@ for(const name of ['explorer.html','photos.html'])assert(!/\b(?:prompt|confirm|a
 const events = new Map();
 const calls = [];
 let closeHandler, closed = 0, saves = 0;
-const element = () => ({ addEventListener(){}, classList:{ add(){}, remove(){}, toggle(){} }, style:{}, append(){}, setAttribute(){}, querySelectorAll:()=>[], querySelector:()=>null });
+const element = () => ({ addEventListener(){}, classList:{ add(){}, remove(){}, toggle(){} }, style:{}, dataset:{}, focus(){}, append(){}, setAttribute(){}, querySelectorAll:()=>[], querySelector:()=>null });
 const elements = new Map();
 const documentListeners = new Map();
 const document = { addEventListener(name,cb){if(!documentListeners.has(name))documentListeners.set(name,[]);documentListeners.get(name).push(cb);}, getElementById(id){ if (!elements.has(id)) elements.set(id, element()); return elements.get(id); }, querySelectorAll:()=>[], querySelector:()=>null, createElement:element, body:element() };
@@ -137,6 +137,35 @@ await context.deleteSel();
 assert.deepEqual(Array.from(context.testTab.entries,e=>e.name),['b'],'Failed trash must remain visible');
 assert.deepEqual(Array.from(context.testTab.sel),['b'],'Failed trash must remain selected');
 
+vm.runInContext("testTab.entries=[{name:'a',path:'/a'},{name:'b',path:'/b'}];testTab.sel=new Set(['a','b']);",context);
+let permanentRequests=[];
+api.permanentDelete=async(path,options)=>{permanentRequests.push({path,confirm:options.confirm});return path==='/a'?{ok:1}:{ok:0,error:'denied'};};
+context.uiConfirm=async()=>false;
+await context.permDeleteSel();
+assert.equal(permanentRequests.length,0,'Cancelled permanent deletion never reaches the backend');
+context.uiConfirm=async(message)=>{assert.match(message,/cannot be undone/);return true;};
+await context.permDeleteSel();
+assert.deepEqual(permanentRequests,[{path:'/a',confirm:true},{path:'/b',confirm:true}]);
+assert.deepEqual(Array.from(context.testTab.entries,e=>e.name),['b'],'Failed permanent deletion must remain visible');
+assert.deepEqual(Array.from(context.testTab.sel),['b'],'Failed permanent deletion must remain selected');
+context.uiConfirm=async()=>true;
+
+// The connection receives the password once, but neither live preferences nor saveCfg may retain it.
+for(const [id,value] of Object.entries({nType:'smb',nName:'Test NAS',nHost:'server',nShare:'shared',nDomain:'WORKGROUP',nUser:'fixture',nPass:'fixture-only-password'}))document.getElementById(id).value=value;
+vm.runInContext('netLoc={locations:[]};renderSB=()=>{};nav=()=>{};',context);
+let networkSaved,mountCredential;
+api.netMount=async loc=>{mountCredential=loc.pass;return {ok:1,mountPath:'/tmp/fixture-mount'};};
+api.saveCfg=async(name,value)=>{if(name==='networks')networkSaved=JSON.parse(JSON.stringify(value));return {ok:1};};
+await context.saveNetLoc();
+assert.equal(mountCredential,'fixture-only-password');
+assert.equal(networkSaved.locations.length,1);
+assert.equal(networkSaved.locations[0].pass,undefined,'Network preferences must exclude passwords');
+assert.equal(document.getElementById('nPass').value,'','Successful connection clears the input password');
+assert.equal(vm.runInContext('netLoc.locations[0].pass',context),undefined,'Live bookmarks must not retain credentials');
+api.netScan=async()=>({ok:0,code:'nodiscovery',error:'Discovery unavailable; enter a host'});
+await context.scanNet();
+assert.match(document.getElementById('netStatus').textContent,/Discovery unavailable/,'Discovery failures need a useful visible message');
+
 let clipboard={paths:['/a','/b','/c'],action:'cut'}, trashed=[],movedPaths=[],copyRequests=0;
 api.clipGet=async()=>clipboard;
 api.clipSet=async value=>{clipboard=value;return {ok:1};};
@@ -237,6 +266,19 @@ assert.equal(elements.get('viewerError').hidden,true,'A valid image must clear t
 assert(!canvasClasses.has('hid'),'A valid image must restore the canvas');
 assert.equal(paintedImages,1,'A valid image should render normally after a failed one');
 
+// Leaving the viewer during a decode must not resurrect an invisible bitmap or animation.
+let finishBackgroundRead,discardedBackgroundBitmap=0;
+api.imageBytes=()=>new Promise(resolve=>{finishBackgroundRead=resolve;});
+photoContext.createImageBitmap=async()=>({width:2,height:2,close(){discardedBackgroundBitmap++;}});
+vm.runInContext("mode='viewer';renderBar=()=>{};updStat=()=>{};",photoContext);
+const pendingPhoto=photoContext.display(0);
+await new Promise(resolve=>setImmediate(resolve));
+photoContext.toGallery();
+finishBackgroundRead({ok:1,buf:new Uint8Array([1]),mime:'image/jpeg'});
+await pendingPhoto;
+assert.equal(vm.runInContext('liveBM',photoContext),null,'A late decoder must not restore hidden pixels');
+assert.equal(discardedBackgroundBitmap,1,'A bitmap decoded after leaving Photos must be released');
+
 // Exercise actual dialog lifecycle and queuing without a browser dependency.
 const modalDocument={activeElement:null};
 function modalElement(tag){
@@ -278,4 +320,4 @@ assert.equal(dialog.children[0].children[1].textContent,'Queued information');
 dialog.children[0].handlers.submit({preventDefault(){}});
 await queuedResult;
 assert.equal(modalDocument.body.children.length,0);
-console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), filename escaping, async dialogs, bounded caches, lazy gallery, viewer decode failures/recovery, ordered session saves, stale thumbnail cancellation, atomic move routing, partial trash/cut failures, mkdir failure.`);
+console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, SMB password exclusion and discovery errors.`);

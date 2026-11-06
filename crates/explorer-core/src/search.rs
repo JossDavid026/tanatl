@@ -13,7 +13,22 @@ const MAX_SCANNED: usize = 1_000_000;
 const MAX_PENDING_DIRECTORIES: usize = 50_000;
 
 pub fn is_image(ext: &str) -> bool {
-    matches!(ext, "jpg" | "jpeg" | "png" | "gif" | "webp")
+    matches!(
+        ext,
+        "jpg"
+            | "jpeg"
+            | "png"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "ico"
+            | "tif"
+            | "tiff"
+            | "svg"
+            | "avif"
+            | "heic"
+            | "heif"
+    )
 }
 
 pub fn is_video(ext: &str) -> bool {

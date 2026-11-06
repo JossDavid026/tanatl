@@ -1,5 +1,8 @@
 //! Bounded Rust image decoding, with a content-versioned disk cache. No image
 //! data or decoded pixel buffers are retained between requests.
+mod subprocess;
+mod svg;
+
 use crate::{search, ExplorerCore};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, Utc};
@@ -22,6 +25,7 @@ use std::{
 };
 
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_VIDEO_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_PIXELS: u64 = 32_000_000;
 const MAX_DECODED_BYTES: u64 = 160 * 1024 * 1024;
 const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
@@ -113,8 +117,9 @@ fn regular_image(path: &Path) -> Result<(PathBuf, fs::Metadata), String> {
     if !path.is_absolute() {
         return Err("Expected an absolute filesystem path".into());
     }
-    if !search::is_image(&extension(path)) {
-        return Err("Unsupported image format; JPEG, PNG, GIF and WebP are supported".into());
+    let is_video = search::is_video(&extension(path));
+    if !search::is_image(&extension(path)) && !is_video {
+        return Err("Unsupported image or video format".into());
     }
     let canonical = path
         .canonicalize()
@@ -123,18 +128,20 @@ fn regular_image(path: &Path) -> Result<(PathBuf, fs::Metadata), String> {
     if !metadata.is_file() {
         return Err("Image path must refer to a regular file".into());
     }
-    if metadata.len() == 0 || metadata.len() > MAX_INPUT_BYTES {
-        return Err(format!(
-            "Image input must contain 1–{} bytes",
-            MAX_INPUT_BYTES
-        ));
+    let max_input = if is_video {
+        MAX_VIDEO_BYTES
+    } else {
+        MAX_INPUT_BYTES
+    };
+    if metadata.len() == 0 || metadata.len() > max_input {
+        return Err(format!("Image input must contain 1–{} bytes", max_input));
     }
     Ok((canonical, metadata))
 }
 
 fn cache_path(core: &ExplorerCore, path: &Path, metadata: &fs::Metadata, side: u32) -> PathBuf {
     let mut hash = Sha256::new();
-    hash.update(b"fluent-image-v1\0");
+    hash.update(b"fluent-image-v2\0");
     hash.update(path.as_os_str().as_encoded_bytes());
     hash.update([0]);
     hash.update(metadata.len().to_le_bytes());
@@ -161,20 +168,24 @@ fn cache_path(core: &ExplorerCore, path: &Path, metadata: &fs::Metadata, side: u
 fn read_cached(path: &Path) -> Option<Vec<u8>> {
     let file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() < 4 || meta.len() > MAX_CACHED_FILE_BYTES {
+    if !meta.is_file() || meta.len() < 36 || meta.len() > MAX_CACHED_FILE_BYTES {
         return None;
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_CACHED_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() as u64 > MAX_CACHED_FILE_BYTES
-        || !bytes.starts_with(&[0xff, 0xd8])
-        || !bytes.ends_with(&[0xff, 0xd9])
+    if bytes.len() < 36 || bytes.len() as u64 > MAX_CACHED_FILE_BYTES {
+        return None;
+    }
+    let (digest, jpeg) = bytes.split_at(32);
+    if Sha256::digest(jpeg).as_slice() != digest
+        || !jpeg.starts_with(&[0xff, 0xd8])
+        || !jpeg.ends_with(&[0xff, 0xd9])
     {
         return None;
     }
-    Some(bytes)
+    Some(jpeg.to_vec())
 }
 
 fn check_dimensions(width: u32, height: u32, bytes: u64) -> Result<(), String> {
@@ -192,24 +203,36 @@ fn check_dimensions(width: u32, height: u32, bytes: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn decode_jpeg(path: &Path, side: u32) -> Result<Vec<u8>, String> {
+fn read_input(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Image must be a regular file".into());
     }
     let mut input = Vec::new();
-    file.take(MAX_INPUT_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut input)
         .map_err(|e| e.to_string())?;
-    if input.len() as u64 > MAX_INPUT_BYTES {
-        return Err("Image input exceeds 64 MiB".into());
+    if input.is_empty() || input.len() as u64 > limit {
+        return Err(format!("Image input must contain 1–{limit} bytes"));
     }
+    Ok(input)
+}
+
+fn decode_raster(input: Vec<u8>) -> Result<DynamicImage, String> {
     let mut reader = ImageReader::new(Cursor::new(input))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
     if !matches!(
         reader.format(),
-        Some(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Gif | ImageFormat::WebP)
+        Some(
+            ImageFormat::Jpeg
+                | ImageFormat::Png
+                | ImageFormat::Gif
+                | ImageFormat::WebP
+                | ImageFormat::Bmp
+                | ImageFormat::Ico
+                | ImageFormat::Tiff
+        )
     ) {
         return Err("Unsupported or unrecognized image content".into());
     }
@@ -221,14 +244,26 @@ fn decode_jpeg(path: &Path, side: u32) -> Result<Vec<u8>, String> {
     let mut decoder = reader
         .into_decoder()
         .map_err(|e| format!("Image header decode failed: {e}"))?;
-    let (w, h) = decoder.dimensions();
-    check_dimensions(w, h, decoder.total_bytes())?;
+    let (width, height) = decoder.dimensions();
+    check_dimensions(width, height, decoder.total_bytes())?;
     let orientation = decoder
         .orientation()
         .map_err(|e| format!("Invalid image orientation: {e}"))?;
     let mut image =
         DynamicImage::from_decoder(decoder).map_err(|e| format!("Image decode failed: {e}"))?;
     image.apply_orientation(orientation);
+    Ok(image)
+}
+
+fn decode_jpeg(path: &Path, side: u32) -> Result<Vec<u8>, String> {
+    let ext = extension(path);
+    let image = if ext == "svg" {
+        svg::decode(&read_input(path, 2 * 1024 * 1024)?, side)?
+    } else if matches!(ext.as_str(), "avif" | "heic" | "heif") || search::is_video(&ext) {
+        subprocess::decode(path, side)?
+    } else {
+        decode_raster(read_input(path, MAX_INPUT_BYTES)?)?
+    };
     let bound = side.min(image.width().max(image.height()));
     let scaled = image.thumbnail(bound, bound);
     drop(image);
@@ -298,8 +333,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         *state = Some(scan_cache(dir)?);
     }
     let stats = state.as_mut().ok_or("Image cache accounting unavailable")?;
-    if stats.bytes.saturating_add(bytes.len() as u64) > MAX_CACHE_BYTES {
-        *stats = prune_cache(dir, bytes.len() as u64)?;
+    if stats.bytes.saturating_add((bytes.len() + 32) as u64) > MAX_CACHE_BYTES {
+        *stats = prune_cache(dir, (bytes.len() + 32) as u64)?;
     }
     let previous_size = fs::metadata(path).ok().map(|m| m.len());
     let temp = dir.join(format!(
@@ -313,6 +348,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .write(true)
             .open(&temp)
             .map_err(|e| e.to_string())?;
+        file.write_all(&Sha256::digest(bytes))
+            .map_err(|e| e.to_string())?;
         file.write_all(bytes).map_err(|e| e.to_string())?;
         // The cache is disposable; atomic publication is sufficient. An fsync
         // for every thumbnail would stall small machines and rotating disks.
@@ -325,7 +362,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         stats.bytes = stats
             .bytes
             .saturating_sub(previous_size.unwrap_or(0))
-            .saturating_add(bytes.len() as u64);
+            .saturating_add((bytes.len() + 32) as u64);
         if previous_size.is_none() {
             stats.files += 1;
         }
@@ -355,6 +392,77 @@ fn image_bytes(core: &ExplorerCore, path: &Path, side: u32) -> Result<Vec<u8>, S
 
 fn data_url(bytes: &[u8]) -> Value {
     Value::String(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
+}
+
+/// Animation is an explicit viewer request, never a thumbnail/background job.
+/// Return a newly encoded GIF so browser playback has a 25 fps ceiling and a
+/// bounded total decoded-frame footprint; large animations keep the still view.
+fn image_animation(path: &Path) -> Result<Value, String> {
+    use image::{
+        codecs::gif::{GifDecoder, GifEncoder, Repeat},
+        AnimationDecoder, Delay, Frame,
+    };
+    const MAX_ANIMATION_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_ANIMATION_PIXELS: u64 = 8_000_000;
+    const MAX_FRAMES: u64 = 120;
+    let _guard = DECODE_LOCK
+        .lock()
+        .map_err(|_| "Image decoder lock is unavailable")?;
+    if extension(path) != "gif" {
+        return Err("Animation requires a GIF file".into());
+    }
+    let (canonical, metadata) = regular_image(path)?;
+    if metadata.len() > MAX_ANIMATION_BYTES {
+        return Err("GIF animation exceeds 8 MiB".into());
+    }
+    let input = read_input(&canonical, MAX_ANIMATION_BYTES)?;
+    let mut decoder = GifDecoder::new(Cursor::new(input)).map_err(|e| e.to_string())?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || width > 512 || height > 512 {
+        return Err("GIF animation exceeds 512 pixels per side; use the still preview".into());
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(512);
+    limits.max_image_height = Some(512);
+    limits.max_alloc = Some(8 * 1024 * 1024);
+    decoder.set_limits(limits).map_err(|e| e.to_string())?;
+    let mut output = vec![];
+    let mut count = 0_u64;
+    let started = Instant::now();
+    {
+        let mut encoder = GifEncoder::new(&mut output);
+        encoder
+            .set_repeat(Repeat::Infinite)
+            .map_err(|e| e.to_string())?;
+        for frame in decoder.into_frames() {
+            count += 1;
+            if count > MAX_FRAMES
+                || u64::from(width) * u64::from(height) * count > MAX_ANIMATION_PIXELS
+                || started.elapsed().as_secs_f32() > 3.0
+            {
+                return Err(
+                    "GIF animation exceeds the frame or work budget; use the still preview".into(),
+                );
+            }
+            let frame = frame.map_err(|e| format!("Invalid GIF animation: {e}"))?;
+            let (numerator, denominator) = frame.delay().numer_denom_ms();
+            let delay = if u64::from(numerator) < 40 * u64::from(denominator) {
+                Delay::from_numer_denom_ms(40, 1)
+            } else {
+                frame.delay()
+            };
+            encoder
+                .encode_frame(Frame::from_parts(frame.into_buffer(), 0, 0, delay))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    if count == 0 || output.len() as u64 > MAX_ANIMATION_BYTES {
+        return Err("GIF animation exceeds the output budget or has no frames".into());
+    }
+    Ok(
+        json!({"ok":1,"base64":STANDARD.encode(output),"mime":"image/gif","animated":count > 1,
+        "frames":count,"width":width,"height":height,"sized":true}),
+    )
 }
 
 fn natural_compare(a: &str, b: &str) -> std::cmp::Ordering {
@@ -663,7 +771,16 @@ pub fn call(core: &ExplorerCore, method: &str, args: &[Value]) -> Option<Result<
         "imageBytes" => path_arg(args)
             .and_then(|p| image_bytes(core, &p, DISPLAY_SIDE))
             .map(|b| json!({"ok":1,"base64":STANDARD.encode(b),"mime":"image/jpeg","sized":true})),
-        "getVideoThumb" => Err("Video thumbnails are unavailable in this build".into()),
+        "getVideoThumb" => path_arg(args)
+            .and_then(|p| {
+                if search::is_video(&extension(&p)) {
+                    image_bytes(core, &p, THUMB_SIDE)
+                } else {
+                    Err("Expected a supported video file".into())
+                }
+            })
+            .map(|b| data_url(&b)),
+        "imageAnimation" => path_arg(args).and_then(|p| image_animation(&p)),
         "getCachedThumbs" => paths_arg(args).and_then(|p| cached_thumbs(core, &p)),
         "generateThumbBatch" => generate_batch(core, args),
         "cancelThumbBatch" | "newBatchId" => {
@@ -780,7 +897,7 @@ mod tests {
     fn supported_formats_and_exif_orientation() {
         let dir = tempdir().unwrap();
         let core = core(dir.path());
-        for ext in ["jpg", "png", "gif", "webp"] {
+        for ext in ["jpg", "png", "gif", "webp", "bmp", "tif", "tiff"] {
             let path = dir.path().join(format!("image.{ext}"));
             write_image(&path, 32, 16, [80, 120, 160]);
             let bytes = image_bytes(&core, &path, THUMB_SIDE).unwrap();
@@ -817,6 +934,262 @@ mod tests {
             .map(|i| i["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["photo1.png", "photo2.png", "Photo10.png"]);
+    }
+
+    #[test]
+    fn ico_and_safe_svg_decode_but_external_and_expanding_svg_do_not() {
+        let dir = tempdir().unwrap();
+        let core = core(dir.path());
+        let icon = dir.path().join("transparent.ico");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([255, 0, 0, 0]))
+            .save(&icon)
+            .unwrap();
+        let icon_image = image::load_from_memory(&image_bytes(&core, &icon, THUMB_SIDE).unwrap())
+            .unwrap()
+            .to_rgb8();
+        assert!(icon_image.get_pixel(0, 0).0.iter().all(|c| *c >= 250));
+        let svg = dir.path().join("safe.svg");
+        fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="red"/></svg>"#).unwrap();
+        let decoded =
+            image::load_from_memory(&image_bytes(&core, &svg, THUMB_SIDE).unwrap()).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (200, 100));
+        for body in [
+            r#"<image href="file:///etc/passwd"/>"#,
+            r#"<image href="https://example.invalid/a.png"/>"#,
+            r#"<script>alert(1)</script>"#,
+            r##"<use href="#x"/>"##,
+            r#"<filter id="a"/>"#,
+            r#"<rect onload="alert(1)"/>"#,
+        ] {
+            fs::write(
+                &svg,
+                format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{body}</svg>"#
+                ),
+            )
+            .unwrap();
+            assert!(image_bytes(&core, &svg, THUMB_SIDE).is_err(), "{body}");
+        }
+        fs::write(
+            &svg,
+            r#"<!DOCTYPE svg [<!ENTITY a SYSTEM "file:///etc/passwd">]><svg>&a;</svg>"#,
+        )
+        .unwrap();
+        assert!(image_bytes(&core, &svg, THUMB_SIDE).is_err());
+    }
+
+    #[test]
+    fn gif_animation_is_reencoded_and_rejects_excess_work() {
+        use image::{
+            codecs::gif::{GifDecoder, GifEncoder},
+            AnimationDecoder, Delay, Frame,
+        };
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("animated.gif");
+        let mut bytes = vec![];
+        {
+            let mut encoder = GifEncoder::new(&mut bytes);
+            for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        image::RgbaImage::from_pixel(32, 16, image::Rgba(color)),
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(10, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        fs::write(&path, &bytes).unwrap();
+        let result = image_animation(&path).unwrap();
+        assert_eq!(result["animated"], true);
+        assert_eq!(result["frames"], 2);
+        let sanitized = STANDARD.decode(result["base64"].as_str().unwrap()).unwrap();
+        let frames = GifDecoder::new(Cursor::new(sanitized))
+            .unwrap()
+            .into_frames()
+            .collect_frames()
+            .unwrap();
+        assert!(frames
+            .iter()
+            .all(|frame| frame.delay().numer_denom_ms() == (40, 1)));
+        image::RgbaImage::new(513, 1).save(&path).unwrap();
+        assert!(image_animation(&path).unwrap_err().contains("512"));
+        let mut bytes = vec![];
+        {
+            let mut encoder = GifEncoder::new(&mut bytes);
+            for _ in 0..121 {
+                encoder
+                    .encode_frame(Frame::new(image::RgbaImage::new(1, 1)))
+                    .unwrap();
+            }
+        }
+        fs::write(&path, bytes).unwrap();
+        assert!(image_animation(&path).unwrap_err().contains("budget"));
+    }
+
+    #[test]
+    fn cache_digest_detects_corruption_even_with_valid_jpeg_markers() {
+        let dir = tempdir().unwrap();
+        let core = core(dir.path());
+        let path = dir.path().join("image.png");
+        write_image(&path, 32, 16, [23, 45, 67]);
+        let before = image_bytes(&core, &path, THUMB_SIDE).unwrap();
+        let (canonical, meta) = regular_image(&path).unwrap();
+        let cache = cache_path(&core, &canonical, &meta, THUMB_SIDE);
+        let mut damaged = fs::read(&cache).unwrap();
+        damaged[50] ^= 127;
+        fs::write(&cache, damaged).unwrap();
+        assert!(read_cached(&cache).is_none());
+        assert_eq!(image_bytes(&core, &path, THUMB_SIDE).unwrap(), before);
+    }
+
+    #[test]
+    fn local_system_codecs_video_avif_and_heif() {
+        use std::process::{Command, Stdio};
+        if Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .status()
+            .is_err()
+        {
+            eprintln!("Skipping optional system codec fixtures: ffmpeg unavailable");
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let core = core(dir.path());
+        let video = dir.path().join("sample ; $(touch injected).mp4");
+        assert!(Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:r=1",
+                "-frames:v",
+                "2",
+                "-c:v",
+                "mpeg4",
+                "-threads",
+                "1"
+            ])
+            .arg(&video)
+            .status()
+            .unwrap()
+            .success());
+        let first = image_bytes(&core, &video, THUMB_SIDE).unwrap();
+        let decoded = image::load_from_memory(&first).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (200, 113));
+        assert_eq!(image_bytes(&core, &video, THUMB_SIDE).unwrap(), first);
+        assert!(call(&core, "getVideoThumb", &[json!(video)])
+            .unwrap()
+            .unwrap()
+            .is_string());
+        let rotated = dir.path().join("rotated.mp4");
+        assert!(Command::new("ffmpeg")
+            .args(["-v", "error", "-display_rotation:v:0", "90", "-i"])
+            .arg(&video)
+            .args(["-c", "copy"])
+            .arg(&rotated)
+            .status()
+            .unwrap()
+            .success());
+        let rotated_image =
+            image::load_from_memory(&image_bytes(&core, &rotated, THUMB_SIDE).unwrap()).unwrap();
+        assert_eq!((rotated_image.width(), rotated_image.height()), (113, 200));
+        let corrupt = dir.path().join("broken.mp4");
+        fs::write(&corrupt, b"#EXTM3U\nhttps://example.invalid/stream").unwrap();
+        assert!(image_bytes(&core, &corrupt, THUMB_SIDE).is_err());
+        if Command::new("magick")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .status()
+            .is_err()
+        {
+            eprintln!("Skipping optional HEIF/AVIF fixtures: ImageMagick unavailable");
+            return;
+        }
+        let png = dir.path().join("source.png");
+        write_image(&png, 32, 16, [80, 120, 160]);
+        let avif = dir.path().join("source.avif");
+        assert!(Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&png)
+            .args([
+                "-frames:v",
+                "1",
+                "-c:v",
+                "libaom-av1",
+                "-cpu-used",
+                "8",
+                "-threads",
+                "1"
+            ])
+            .arg(&avif)
+            .status()
+            .unwrap()
+            .success());
+        let image =
+            image::load_from_memory(&image_bytes(&core, &avif, DISPLAY_SIDE).unwrap()).unwrap();
+        assert_eq!((image.width(), image.height()), (32, 16));
+        if Command::new("heif-enc")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok()
+        {
+            let transparent_png = dir.path().join("transparent.png");
+            image::RgbaImage::from_pixel(32, 16, image::Rgba([0, 0, 0, 0]))
+                .save(&transparent_png)
+                .unwrap();
+            let transparent_heic = dir.path().join("transparent.heic");
+            assert!(Command::new("heif-enc")
+                .args([
+                    "-q",
+                    "50",
+                    "-p",
+                    "x265:pools=1",
+                    "-p",
+                    "x265:frame-threads=1",
+                    "-o"
+                ])
+                .arg(&transparent_heic)
+                .arg(&transparent_png)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success());
+            let white = image::load_from_memory(
+                &image_bytes(&core, &transparent_heic, DISPLAY_SIDE).unwrap(),
+            )
+            .unwrap()
+            .to_rgb8();
+            assert!(white.get_pixel(0, 0).0.iter().all(|c| *c >= 250));
+            let heic = dir.path().join("source.heic");
+            assert!(Command::new("heif-enc")
+                .args([
+                    "-q",
+                    "50",
+                    "-p",
+                    "x265:pools=1",
+                    "-p",
+                    "x265:frame-threads=1",
+                    "-o"
+                ])
+                .arg(&heic)
+                .arg(&png)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success());
+            let image =
+                image::load_from_memory(&image_bytes(&core, &heic, DISPLAY_SIDE).unwrap()).unwrap();
+            assert_eq!((image.width(), image.height()), (32, 16));
+        }
     }
 
     #[test]

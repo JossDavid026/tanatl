@@ -293,6 +293,7 @@ function buildDOM(){
   // canvas.draggable=false while pannable so the pointer handlers below take over instead).
   vcanvas.addEventListener('dragstart', e => { e.preventDefault(); api.nativeDrag(images[vi].path); });
   gifImg.addEventListener('dragstart', e => { e.preventDefault(); api.nativeDrag(images[vi].path); });
+  for(const image of [vcanvas,gifImg])image.addEventListener('mousedown',e=>{if(e.button===0&&!isPannable()&&images[vi])api.nativeDrag(images[vi].path);});
 
   // DRAG-TO-PAN — when zoomed in past the viewport, click-drag moves the image (cursor shows grab/
   // grabbing). Uses pointer capture so the drag survives the cursor leaving the canvas.
@@ -399,7 +400,7 @@ function evToCanvas(e){
 
 // SERIALIZED navigation — only ONE decode is ever in flight. Holding the arrow advances the index
 // instantly (counter updates immediately) but intermediate images are SKIPPED, never decoded.
-let displayBusy=false, displayTarget=null;
+let displayBusy=false, displayTarget=null,viewerEpoch=0;
 function showViewerFailure(img,error){
   if(liveBM){liveBM.close();liveBM=null;}
   if(vctx&&vcanvas)vctx.clearRect(0,0,vcanvas.width,vcanvas.height);
@@ -420,7 +421,7 @@ async function display(idx){
   displayBusy=true;
   try{
     while(true){
-      const cur=vi; displayTarget=null;
+      const cur=vi,epoch=viewerEpoch; displayTarget=null;
       const img=images[cur]; if(!img) break;
       const notice=document.getElementById('viewerError');if(notice){notice.hidden=true;notice.textContent='';}
       const vbg=document.getElementById('vbg'); if(vbg){ const th=thumbUrls[img.path]; vbg.style.backgroundImage=th?`url("${th.replace(/"/g,'%22')}")`:'none'; }
@@ -428,7 +429,8 @@ async function display(idx){
       if(isGif){
         // Animated GIF: createImageBitmap would freeze it on frame 1, so use the single reusable <img>.
         let url=preloaded[img.path],error;
-        try{if(!url){url=await api.displayImage(img.path);if(url)preloaded[img.path]=url;}}catch(e){error=e;}
+        try{if(!url){try{url=await api.imageAnimation(img.path);}catch{url=await api.displayImage(img.path);}if(url)preloaded[img.path]=url;}}catch(e){error=e;}
+        if(epoch!==viewerEpoch){if(displayTarget!=null&&mode==='viewer'){vi=displayTarget;continue;}break;}
         if(displayTarget!=null && displayTarget!==cur){ vi=displayTarget; continue; }
         if(!url)showViewerFailure(img,error);
         else{
@@ -443,6 +445,7 @@ async function display(idx){
           if(!r?.ok||!r.buf)throw new Error(r?.error||'No image data');
           bm=await createImageBitmap(new Blob([r.buf],{type:r.mime||'image/jpeg'}));
         }catch(e){error=e;}
+        if(epoch!==viewerEpoch){if(bm)bm.close();if(displayTarget!=null&&mode==='viewer'){vi=displayTarget;continue;}break;}
         // If the user advanced again while decoding, drop this frame, free it, and load the newest.
         if(displayTarget!=null && displayTarget!==cur){ if(bm) bm.close(); vi=displayTarget; continue; }
         if(bm){
@@ -482,14 +485,8 @@ function applyFitFill(){
 function toggleFitFill(){ fillMode=!fillMode; applyFitFill(); }
 function setFitFill(f){ fillMode=f; applyFitFill(); }
 
-// Cache only the next/prev display URL strings (cheap, for the GIF path / backdrop). We deliberately
-// do NOT prefetch/cache decoded bytes — that would re-introduce memory growth.
-async function preloadNear(){
-  for(const d of [1,-1]){
-    const i=((vi+d)%images.length+images.length)%images.length;
-    const im=images[i]; if(im && (im.ext||'').toLowerCase()==='gif' && !preloaded[im.path]) preloaded[im.path]=await api.displayImage(im.path);
-  }
-}
+// Only the visible animation is decoded; foreground navigation never competes with prefetch.
+async function preloadNear(){}
 
 function updUI(){
   const img=images[vi]; if(!img)return;
@@ -549,7 +546,7 @@ function zIn(){ zoomAt(zoom*1.25); }
 function zOut(){ zoomAt(zoom*0.8); }
 function resetZoom(){ zoom=1; panX=0; panY=0; if(gifImg && !gifImg.classList.contains('hid')) gifImg.style.transform='scale(1)'; drawBM(); updZl(); }
 
-function toGallery(){ mode='gallery'; chromeHidden=false; clearTimeout(idleTmr); document.getElementById('gallery').style.display=''; document.getElementById('viewer').className='viewer'; renderBar(); updStat(); }
+function toGallery(){ mode='gallery';viewerEpoch++;displayTarget=null;chromeHidden=false; clearTimeout(idleTmr); if(gifImg){gifImg.removeAttribute('src');gifImg.classList.add('hid');}if(liveBM){liveBM.close();liveBM=null;}if(vctx&&vcanvas)vctx.clearRect(0,0,vcanvas.width,vcanvas.height);document.getElementById('gallery').style.display=''; document.getElementById('viewer').className='viewer'; renderBar(); updStat(); }
 async function changeFolder(){ const f=await api.pickFolder(); if(f){ curFolder=f; preloaded=createUrlCache(3,24*1024*1024); thumbUrls=createUrlCache(); images=await api.listImages(curFolder); renderGallery(); renderBar(); updStat(); updTitle(); } }
 async function doRefresh(){ preloaded=createUrlCache(3,24*1024*1024); thumbUrls=createUrlCache(); images=await api.listImages(curFolder); renderGallery(); updStat(); }
 

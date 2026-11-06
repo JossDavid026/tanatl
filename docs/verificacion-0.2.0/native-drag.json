@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "transport": "GTK/X11 physical XTest events",
+  "windows": [
+    "test-native-drag.py",
+    "Fluent Drag Receiver",
+    "fluent-explorer-tauri",
+    "Fluent Explorer"
+  ],
+  "files": [
+    "drag # ñ.txt",
+    "second.txt"
+  ],
+  "sourcePreserved": true
+}

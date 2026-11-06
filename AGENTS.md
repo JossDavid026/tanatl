@@ -19,4 +19,7 @@ Migración progresiva del proyecto MIT `ssfahim/fluent-explorer` (base `fdbed65`
 Continuidad autorizada por David: repositorio privado `git.dvguzman.com/DavidGC026/fluent-explorer-tauri`, rama `main`.
 En **IdeapadS81**: `/home/david/Proyectos/fluent-explorer`.
 En **completa**: `/srv/projects/Personales/fluent-explorer-tauri`.
+En **SistemasGR**: `/home/david/Proyectos/fluent-explorer`.
 Al terminar, commit/push y sincronizar la copia de completa preservando cambios ajenos.
+
+0.2.0: `file_operations.rs` aplica staging/verificación/no-sobrescritura. Copy usa metadatos mejor esfuerzo con `metadataWarnings`; move EXDEV exige preservarlos. No convertir fallos de retiro en éxitos. SMB usa `network.rs`/GVfs; contraseñas sólo memoria/pipe, `storage.rs` elimina credenciales de preferencias antiguas. `native_drag.rs` invalida preparaciones tardías por generación del gesto; no retirar esa protección ni borrar originales tras drag externo. `media/` limita procesos/decodificación y SVG.

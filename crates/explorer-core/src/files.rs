@@ -1,10 +1,12 @@
 use crate::{string_arg, ExplorerCore};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
+#[path = "file_operations.rs"]
+mod operations;
 use std::{
     collections::HashSet,
-    fs::{self, Metadata, OpenOptions},
+    fs::{self, Metadata},
     io,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -12,7 +14,7 @@ use std::{
 };
 
 const IMAGES: &[&str] = &[
-    "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tiff", "avif", "heic",
+    "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tif", "tiff", "avif", "heic", "heif",
 ];
 const VIDEOS: &[&str] = &[
     "mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v", "mpg", "mpeg", "3gp",
@@ -42,7 +44,6 @@ pub(crate) fn call(
         "openTerminal",
         "getAppsForFile",
         "openWith",
-        "netListMounted",
     ]
     .contains(&method)
     {
@@ -97,10 +98,7 @@ pub(crate) fn call(
             trash::delete(string_arg(args, 0)?).map_err(|e| e.to_string())?;
             Ok(json!({"ok":1}))
         }
-        "permanentDelete" => Err(
-            "Permanent deletion is unavailable in this initial Rust migration. Use Trash instead."
-                .into(),
-        ),
+        "permanentDelete" => operations::permanent_delete(core, args),
         "openFile" => {
             let p = absolute_existing(string_arg(args, 0)?)?;
             run(Command::new("xdg-open").arg(p))?;
@@ -115,7 +113,6 @@ pub(crate) fn call(
             run(Command::new("gtk-launch").args([desktop]).arg(path))?;
             Ok(json!({"ok":1}))
         }
-        "netListMounted" => mounted(),
         _ => unreachable!(),
     })())
 }
@@ -184,31 +181,12 @@ fn quick_paths(core: &ExplorerCore) -> Value {
 }
 
 fn copy(source: &Path, destination_dir: &Path, files_only: bool) -> Result<Value, String> {
-    let (source_meta, _, parent, original) = transfer_target(source, destination_dir, "copy")?;
-    if files_only && source_meta.is_dir() {
+    let (metadata, source_parent, parent, _) = transfer_target(source, destination_dir, "copy")?;
+    if files_only && metadata.is_dir() {
         return Err("copyFile cannot copy a directory".into());
     }
     let name = source.file_name().ok_or("Cannot copy a filesystem root")?;
-    // Exclusive creation handles both existing paths and concurrent copies without clobbering.
-    for n in 0..10_000 {
-        let destination = if n == 0 {
-            original.clone()
-        } else {
-            parent.join(duplicate_name(name, source_meta.is_dir(), n))
-        };
-        match copy_new(source, &destination) {
-            Ok(()) => {
-                return Ok(if n == 0 {
-                    json!({"ok":1,"action":"copied"})
-                } else {
-                    json!({"ok":1,"action":"kept_both","newName":destination.file_name().unwrap().to_string_lossy()})
-                })
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("Copy {}: {e}", source.display())),
-        }
-    }
-    Err("Too many copy name collisions".into())
+    operations::copy_or_move_across(&source_parent.join(name), &parent, false)
 }
 
 fn transfer_target(
@@ -270,7 +248,13 @@ fn move_to(source: &Path, destination_dir: &Path) -> Result<Value, String> {
         } else {
             duplicate_name(name, metadata.is_dir(), n)
         };
-        match rustix::fs::renameat_with(&source_dir, name, &destination_dir, &destination_name, rustix::fs::RenameFlags::NOREPLACE) {
+        match rustix::fs::renameat_with(
+            &source_dir,
+            name,
+            &destination_dir,
+            &destination_name,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
             Ok(()) => {
                 return Ok(if n == 0 {
                     json!({"ok":1,"action":"moved"})
@@ -279,8 +263,15 @@ fn move_to(source: &Path, destination_dir: &Path) -> Result<Value, String> {
                 })
             }
             Err(rustix::io::Errno::EXIST) => continue,
-            Err(rustix::io::Errno::XDEV) => return Err("Moving between different filesystems is not supported in this first version. The source was left unchanged. Copy it, verify the copy, then move the original to Trash manually.".into()),
-            Err(e) => return Err(format!("Move {} failed; no copy/delete fallback was attempted: {e}", source.display())),
+            Err(rustix::io::Errno::XDEV) => {
+                return operations::copy_or_move_across(&source_parent.join(name), &parent, true)
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Move {} failed; no copy/delete fallback was attempted: {e}",
+                    source.display()
+                ))
+            }
         }
     }
     Err("Too many move name collisions; the source was left unchanged".into())
@@ -302,91 +293,6 @@ fn duplicate_name(name: &std::ffi::OsStr, is_dir: bool, n: usize) -> std::ffi::O
         }
     }
     result
-}
-
-fn copy_new(source: &Path, destination: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(source)?;
-    if meta.file_type().is_symlink() {
-        return std::os::unix::fs::symlink(fs::read_link(source)?, destination);
-    }
-    if meta.is_dir() {
-        fs::create_dir(destination)?;
-        let copied = (|| {
-            for item in fs::read_dir(source)? {
-                let item = item?;
-                copy_new(&item.path(), &destination.join(item.file_name()))?;
-            }
-            fs::set_permissions(destination, meta.permissions())
-        })();
-        // Collisions below our exclusively reserved root are copy errors.
-        if let Err(error) = copied {
-            cleanup_new_tree(destination).map_err(|cleanup| {
-                io::Error::other(format!(
-                    "{error}; partial copy remains at {}: cleanup failed: {cleanup}",
-                    destination.display()
-                ))
-            })?;
-            return Err(io::Error::new(
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    io::ErrorKind::Other
-                } else {
-                    error.kind()
-                },
-                error,
-            ));
-        }
-        return Ok(());
-    }
-    if !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Only regular files, directories and symlinks can be copied",
-        ));
-    }
-    let mut input = OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(source)?;
-    if !input.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Source changed type during copy",
-        ));
-    }
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(destination)?;
-    let copied = (|| {
-        io::copy(&mut input, &mut output)?;
-        output.set_permissions(meta.permissions())?;
-        output.sync_all()
-    })();
-    if let Err(error) = &copied {
-        fs::remove_file(destination).map_err(|cleanup| {
-            io::Error::other(format!(
-                "{error}; partial file remains at {}: cleanup failed: {cleanup}",
-                destination.display()
-            ))
-        })?;
-    }
-    copied
-}
-
-// Used exclusively for a destination this copy operation created. Restore owner
-// access before rollback because already copied subdirectories may be read-only.
-fn cleanup_new_tree(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.is_dir() {
-        fs::set_permissions(path, fs::Permissions::from_mode(metadata.mode() | 0o700))?;
-        for entry in fs::read_dir(path)? {
-            cleanup_new_tree(&entry?.path())?;
-        }
-        fs::remove_dir(path)
-    } else {
-        fs::remove_file(path)
-    }
 }
 
 fn rename(source: &Path, name: &str) -> Result<Value, String> {
@@ -541,30 +447,10 @@ fn apps_for_file(core: &ExplorerCore, path: &str) -> Result<Value, String> {
     Ok(json!(apps))
 }
 
-fn mounted() -> Result<Value, String> {
-    let base = PathBuf::from(format!(
-        "/run/user/{}/gvfs",
-        rustix::process::getuid().as_raw()
-    ));
-    let entries = match fs::read_dir(&base) {
-        Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(json!([])),
-        Err(e) => return Err(e.to_string()),
-    };
-    let mut result = Vec::new();
-    for e in entries {
-        let e = e.map_err(|e| e.to_string())?;
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with("smb-share:") || name.starts_with("nfs:") {
-            result.push(json!({"name":name,"path":e.path()}));
-        }
-    }
-    Ok(json!(result))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     fn core(root: &Path) -> ExplorerCore {
         ExplorerCore::with_dirs(root.join("home"), root.join("config"), root.join("cache")).unwrap()
     }
@@ -710,11 +596,11 @@ mod tests {
         fs::create_dir_all(partial.join("locked")).unwrap();
         fs::write(partial.join("locked/file"), "partial bytes").unwrap();
         fs::set_permissions(partial.join("locked"), fs::Permissions::from_mode(0o500)).unwrap();
-        cleanup_new_tree(&partial).unwrap();
+        operations::cleanup_owned_tree(&partial).unwrap();
         assert!(!partial.exists());
     }
     #[test]
-    fn broken_links_remain_visible_and_delete_is_not_faked() {
+    fn broken_links_remain_visible_and_delete_requires_confirmation() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let app = core(root);
@@ -822,31 +708,17 @@ mod tests {
         assert!(tree.join("inner").is_dir());
     }
     #[test]
-    fn move_to_failures_leave_source_untouched_including_cross_device() {
+    fn move_to_failures_leave_source_untouched() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let source = root.join("source.txt");
+        let source = temp.path().join("source.txt");
         fs::write(&source, "source bytes").unwrap();
-        let inode = fs::metadata(&source).unwrap().ino();
-        fs::write(root.join("not-a-directory"), "keep destination").unwrap();
-        assert!(move_to(&source, &root.join("not-a-directory")).is_err());
-        assert!(move_to(&source, &root.join("missing-directory")).is_err());
+        fs::write(temp.path().join("not-a-directory"), "keep destination").unwrap();
+        assert!(move_to(&source, &temp.path().join("not-a-directory")).is_err());
+        assert!(move_to(&source, &temp.path().join("missing-directory")).is_err());
+        assert_eq!(fs::read_to_string(&source).unwrap(), "source bytes");
         assert_eq!(
-            fs::read_to_string(root.join("not-a-directory")).unwrap(),
+            fs::read_to_string(temp.path().join("not-a-directory")).unwrap(),
             "keep destination"
         );
-
-        // Linux normally has tmpfs at /dev/shm. Exercise a real EXDEV whenever
-        // that separate filesystem is available, without requiring a mount.
-        if let Ok(other) = tempfile::tempdir_in("/dev/shm") {
-            if fs::metadata(root).unwrap().dev() != fs::metadata(other.path()).unwrap().dev() {
-                let error = move_to(&source, other.path()).unwrap_err();
-                assert!(error.contains("different filesystems"), "{error}");
-                assert!(error.contains("source was left unchanged"), "{error}");
-                assert!(!other.path().join("source.txt").exists());
-            }
-        }
-        assert_eq!(fs::read_to_string(&source).unwrap(), "source bytes");
-        assert_eq!(fs::metadata(&source).unwrap().ino(), inode);
     }
 }

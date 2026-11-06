@@ -1,9 +1,9 @@
 /* Tauri adapter for the original Fluent Explorer renderer. No Node/Electron runtime. */
 (() => {
   'use strict';
-  const showError = error => {
+  const showError = (error, warning=false) => {
     const message = error?.message || String(error || 'Error desconocido');
-    console.error(error);
+    if(!warning)console.error(error);
     let el = document.getElementById('app-error');
     if (!el) {
       el = document.createElement('div');
@@ -17,6 +17,8 @@
       document.body.append(el);
     }
     el.lastChild.textContent = message;
+    el.setAttribute('role',warning?'status':'alert');
+    Object.assign(el.style,warning?{borderColor:'#a87918',background:'#fff5d6',color:'#63470c'}:{borderColor:'#b73535',background:'#fff1f1',color:'#812020'});
   };
   window.showAppError = showError;
   // Data URLs carry image bytes, so a count AND byte budget keeps folder browsing bounded.
@@ -63,14 +65,15 @@
     for (const cb of fullScreenListeners) cb(on);
     return on;
   };
-  const unsupported = message => { showError(message); return Promise.resolve({ ok:0, error:message, code:'unsupported' }); };
   const api = {};
   const methods = ['readdir','readdirPaged','listImages','scanImages','getThumb','getVideoThumb','getCachedThumbs','generateThumbBatch','cancelThumbBatch','newBatchId','imageUrl','displayImage','homedir','quickPaths','openFile','trash','rename','smartRename','copy','smartCopy','moveTo','copyFile','mkdir','stat','openTerminal','getAppsForFile','openWith','getSortedList','clipSet','clipGet','loadCfg','saveCfg','sessionSave','sessionLoad','memoryLoad','memorySave','memoryCacheFolder','memorySyncFolder','netListMounted','getResourceUsage','clearThumbQueue','logClient','reportViewer'];
   const thumbnailMethods = new Set(['getThumb','getVideoThumb']);
+  methods.push('netMount','netProbe','netEnumShares','netScan','netTest','permanentDelete');
   const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
   const launchMethods = new Set(['openFile','openTerminal','openWith']);
   for (const method of methods) api[method] = async (...args) => {
     const result = await call(method, ...args);
+    if(result?.ok===1&&result.metadataWarnings?.length)showError('Copy completed. Some file attributes could not be preserved:\n'+result.metadataWarnings.slice(0,8).join('\n'),true);
     if (result?.ok === 0) {
       if (thumbnailMethods.has(method)) { console.warn(`${method}: ${result.error}`); return null; }
       if (valueMethods.has(method)) throw new Error(result.error || `${method} failed`);
@@ -88,6 +91,11 @@
       const binary = atob(result.base64);
       return { ...result, buf:Uint8Array.from(binary, character => character.charCodeAt(0)) };
     },
+    imageAnimation: async path => {
+      const result = await call('imageAnimation', path);
+      if(!result?.ok)throw new Error(result?.error||'Animation unavailable');
+      return 'data:'+result.mime+';base64,'+result.base64;
+    },
     openPhotos: (folder, image, sorted) => invoke('open_photos', { folder, image, sorted }),
     searchStart: async (id, root, query, opts) => {
       await Promise.all([...listeners.values()]);
@@ -98,13 +106,9 @@
     onSearchProgress: cb => subscribe('search:progress', cb),
     onSearchDone: cb => subscribe('search:done', cb),
     onRefresh: cb => subscribe('fx:refresh', cb),
-    netMount: () => unsupported('El montaje de red aún no está disponible. Monta el recurso en el sistema y abre su carpeta aquí.'),
-    netProbe: () => unsupported('La comprobación de recursos de red aún no está disponible.'),
-    netEnumShares: () => unsupported('La exploración de recursos de red aún no está disponible.'),
-    netScan: () => unsupported('El descubrimiento de red aún no está disponible.'),
-    netTest: () => unsupported('La comprobación de red aún no está disponible.'),
-    permanentDelete: () => unsupported('El borrado permanente aún no está disponible. Usa Trash para enviar archivos a la papelera.'),
-    nativeDrag: () => unsupported('Arrastrar archivos hacia otras aplicaciones aún no está disponible. Usa copiar y pegar.'),
+    nativeDrag: (paths, immediate=true) => invoke('prepare_drag', {paths:Array.isArray(paths)?paths:[paths],immediate}).catch(showError),
+    cancelNativeDrag: () => invoke('cancel_drag').catch(showError),
+    onNativeDrag: cb => subscribe('native-drag',cb),
     winMin: () => current.minimize(),
     winMax: () => current.toggleMaximize(),
     winClose: () => current.close(),
@@ -115,7 +119,7 @@
     pickFolder: async () => invoke('plugin:dialog|open', { options:{ directory:true, multiple:false } }),
     beforeClose: cb => { beforeClose = cb; },
     onNativeDrop: cb => current.onDragDropEvent(event => cb(event.payload)),
-    capabilities: { networkMount:false, permanentDelete:false, nativeDrag:false },
+    capabilities: { networkMount:true, permanentDelete:true, nativeDrag:true },
   });
   window.api = api;
   current.onCloseRequested(async event => {

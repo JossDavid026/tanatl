@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod native_drag;
+use native_drag::{cancel_drag, prepare_drag};
+
 use explorer_core::ExplorerCore;
 use serde_json::{json, Value};
 use std::{
@@ -46,6 +49,7 @@ async fn backend_call(
             | "imageUrl"
             | "displayImage"
             | "imageBytes"
+            | "imageAnimation"
     );
     let precache = matches!(method.as_str(), "memoryCacheFolder" | "memorySyncFolder");
     let guard = if media {
@@ -169,6 +173,7 @@ async fn open_photos(
     .build();
     match window {
         Ok(window) => {
+            native_drag::install(&window).map_err(|e| e.to_string())?;
             let _ = window.set_focus();
             Ok(json!({"ok":1,"label":label}))
         }
@@ -218,6 +223,13 @@ fn main() {
     });
     let builder = tauri::Builder::default()
         .manage(runtime)
+        .manage(native_drag::Registry::default())
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                native_drag::install(&window)?;
+            }
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("local-navigation")
@@ -229,6 +241,9 @@ fn main() {
         )
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<native_drag::Registry>()
+                    .forget(window.label());
                 let runtime = window.state::<Arc<Runtime>>();
                 runtime.photos.lock().unwrap().remove(window.label());
                 let prefix = format!("{}:", window.label());
@@ -249,13 +264,17 @@ fn main() {
             search_start,
             search_cancel,
             open_photos,
+            prepare_drag,
+            cancel_drag,
             smoke_report
         ])
         .on_page_load(|window, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished
                 && std::env::var_os("FLUENT_SMOKE_REPORT").is_some()
             {
-                let script = if std::env::var_os("FLUENT_PREVIEW").is_some() {
+                let script = if std::env::var_os("FLUENT_DRAG_QA").is_some() {
+                    include_str!("../../tests/drag.js")
+                } else if std::env::var_os("FLUENT_PREVIEW").is_some() {
                     include_str!("../../tests/preview.js")
                 } else {
                     include_str!("../../tests/smoke.js")
@@ -268,7 +287,9 @@ fn main() {
         backend_call,
         search_start,
         search_cancel,
-        open_photos
+        open_photos,
+        prepare_drag,
+        cancel_drag
     ]);
     builder
         .run(tauri::generate_context!())

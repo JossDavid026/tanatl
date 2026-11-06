@@ -7,10 +7,18 @@
       if (!liveBM || !document.querySelector('#vcanvas')?.width) throw Error('Photos canvas did not decode');
       if (getComputedStyle(document.querySelector('.vtop > div:last-child')).display !== 'flex') throw Error('Photos toolbar layout blocked by CSP');
       await display(1);
-      if (liveBM || document.querySelector('#viewerError')?.hidden) throw Error('Unsupported photo retained old pixels');
+      if (liveBM || document.querySelector('#viewerError')?.hidden) throw Error('Corrupt photo retained old pixels');
       await display(0);
       if (!liveBM) throw Error('Photos did not recover from unsupported format');
-      await window.__TAURI__.event.emitTo('main','smoke-photo',{ok:true,width:liveBM.width});
+      const width=liveBM.width;
+      if(images.length>2){
+        await display(2);
+        for(let i=0;i<40&&!gifImg.naturalWidth;i++)await sleep(50);
+        if(!gifImg.src.startsWith('data:image/gif;')||!gifImg.naturalWidth)throw Error('GIF animation did not render');
+        toGallery();
+        if(gifImg.getAttribute('src')||liveBM)throw Error('Hidden viewer retained animation or bitmap');
+      }
+      await window.__TAURI__.event.emitTo('main','smoke-photo',{ok:true,width});
       await window.__TAURI__.window.getCurrentWindow().close();
     } catch(error) { await window.__TAURI__.event.emitTo('main','smoke-photo',{ok:false,error:String(error)}); }
     return;
@@ -52,6 +60,26 @@
     check('Rust generates thumbnail', typeof thumb === 'string' && thumb.startsWith('data:image/'));
     const bytes = await api.imageBytes(root + '/sample.png');
     check('Photo bytes decode in WebKit', bytes.ok === 1 && (await createImageBitmap(new Blob([bytes.buf]))).width > 0);
+    const vector = await api.imageBytes(root+'/vector.svg');
+    check('SVG rasterizes safely and decodes in WebKit',vector.ok===1&&(await createImageBitmap(new Blob([vector.buf]))).width===48);
+    if((await api.stat(root+'/video.mp4')).ok===1)check('Native video thumbnail decodes in WebKit',typeof(await api.getVideoThumb(root+'/video.mp4'))==='string');
+    check('Permanent delete requires explicit confirmation',(await api.permanentDelete(root+'/hello.txt')).ok===0);
+    check('Invalid network host is rejected',(await api.netTest('smb://user:password@example.com')).ok===0);
+    showNetDlg();await sleep(50);
+    check('SMB dialog exposes active connection controls',!document.querySelector('.mbtns .p').disabled&&document.querySelector('#nPass').type==='password');
+    clsMod();
+    await api.saveCfg('networks',{locations:[{type:'smb',host:'fixture',share:'test',user:'fixture',pass:'fixture-only-password'}]});
+    check('Native persistence never stores SMB passwords',!(await api.loadCfg('networks',{})).locations[0].pass);
+    const netFixture=await api.loadCfg('smoke-network',{});
+    if(netFixture.port){
+      const loc={type:'smb',host:'127.0.0.1',port:netFixture.port,share:'FluentFixture',user:'root',domain:'WORKGROUP',pass:'FluentFixtureOnly-2026'};
+      const shares=await api.netEnumShares(loc);
+      check('Native SMB enumerates authenticated fixture',shares.ok===1&&shares.shares.includes('FluentFixture'));
+      check('Native SMB rejects wrong password',(await api.netProbe({...loc,pass:'wrong-fixture-password'})).ok===0);
+      const mount=await api.netMount(loc);
+      check('Native SMB mounts through GVfs',mount.ok===1&&typeof mount.mountPath==='string');
+      check('Native SMB browses mounted files',(await api.readdir(mount.mountPath)).entries.some(entry=>entry.name==='fixture.txt'));
+    }
     await api.saveCfg('smoke', {text:'carmín', theme:'dvg'});
     check('Configuration persists', (await api.loadCfg('smoke', {})).text === 'carmín');
     const first = tabs.length; addTab(root + '/created'); await sleep(350);
@@ -60,6 +88,11 @@
     const deletion=deleteSel(); await sleep(100);
     document.querySelector('.ui-dialog-accept').click(); await deletion;
     check('Confirmed trash updates the real directory', !(await api.readdir(root+'/created')).entries.some(e=>e.name==='renamed.txt'));
+    await api.smartCopy(root+'/hello.txt',root+'/created');await loadDir();ct().sel=new Set(['hello.txt']);
+    const cancelled=permDeleteSel();await sleep(100);document.querySelector('.ui-dialog-cancel').click();await cancelled;
+    check('Cancel permanent deletion preserves real fixture',(await api.stat(root+'/created/hello.txt')).ok===1);
+    const permanent=permDeleteSel();await sleep(100);document.querySelector('.ui-dialog-accept').click();await permanent;
+    check('Confirmed permanent deletion removes only selected fixture',(await api.stat(root+'/created/hello.txt')).ok===0&&(await api.stat(root+'/hello.txt')).ok===1);
     await saveSession();
     check('Session saves', (await api.sessionLoad()).tabs.length === tabs.length);
     await new Promise((resolve, reject) => {
@@ -76,7 +109,9 @@
         clearTimeout(timer); unlisten();
         event.payload.ok ? resolve() : reject(Error(event.payload.error));
       });
-      await api.openPhotos(root,root+'/sample.png',[root+'/sample.png',root+'/unsupported.svg']);
+      const paths=[root+'/sample.png',root+'/corrupt.png'];
+      if((await api.stat(root+'/animation.gif')).ok===1)paths.push(root+'/animation.gif');
+      await api.openPhotos(root,root+'/sample.png',paths);
     });
     check('Separate Photos window renders real image', true);
     await window.__TAURI__.core.invoke('smoke_report', {report:{ok:true,results}});

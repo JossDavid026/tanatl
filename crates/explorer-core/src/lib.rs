@@ -3,6 +3,7 @@
 mod clipboard;
 mod files;
 pub mod media;
+mod network;
 pub mod search;
 mod storage;
 
@@ -44,6 +45,9 @@ impl ExplorerCore {
     /// Operational errors remain errors, so adapters can render `{ok:0,error}`.
     pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
         let args = args.as_array().ok_or("Arguments must be an array")?;
+        if let Some(result) = network::call(method, args) {
+            return result;
+        }
         if let Some(result) = files::call(self, method, args) {
             return result;
         }

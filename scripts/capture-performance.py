@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native KDE captures and Linux process-tree measurements; use a release --features qa build.
+"""Native KDE/Hyprland captures and Linux process-tree measurements; use a release --features qa build.
 
 Only temporary sample files are browsed. Screenshots are individual, never montages.
 PSS apportions shared pages; summed RSS is also reported and counts shared pages repeatedly.
@@ -8,6 +8,7 @@ PSS apportions shared pages; summed RSS is also reported and counts shared pages
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import statistics
@@ -83,8 +84,22 @@ def scene(binary, root, artifacts, name, cfg, seconds):
             state=json.loads(report.read_text())
             if not state.get('ok'): raise RuntimeError(str(state))
             ready=time.monotonic()-start
-            # The new native window has focus; Spectacle captures only that window.
-            subprocess.run(['spectacle','-b','-n','-a','-o',str(screenshot)],check=True,timeout=20)
+            # Capture only our fixture window on KDE or Hyprland.
+            if os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') and shutil.which('grim'):
+                clients=json.loads(subprocess.check_output(['hyprctl','clients','-j'],text=True,timeout=5))
+                own=[c for c in clients if c.get('pid')==process.pid and c.get('mapped')]
+                if not own: raise RuntimeError('Fixture window missing from Hyprland')
+                wanted=next((c for c in own if cfg['scene']=='photos' and 'Photos' in c.get('title','')),own[0])
+                version=subprocess.check_output(['hyprctl','version'],text=True,timeout=5)
+                match=re.search(r'Hyprland 0\.(\d+)',version)
+                selector='address:'+wanted['address']
+                focus=['hyprctl','dispatch',f'hl.dsp.focus({{window={json.dumps(selector)}}})'] if match and int(match[1])>=55 else ['hyprctl','dispatch','focuswindow',selector]
+                subprocess.run(focus,check=True,capture_output=True,timeout=5)
+                time.sleep(.3)
+                x,y=wanted['at'];width,height=wanted['size']
+                subprocess.run(['grim','-g',f'{x},{y} {width}x{height}',str(screenshot)],check=True,timeout=20)
+            else:
+                subprocess.run(['spectacle','-b','-n','-a','-o',str(screenshot)],check=True,timeout=20)
             end=time.monotonic()+seconds; previous=process_sample(process.pid)
             while time.monotonic()<end and process.poll() is None:
                 time.sleep(1)
