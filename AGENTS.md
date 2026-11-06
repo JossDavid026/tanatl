@@ -16,6 +16,7 @@ Migración progresiva del proyecto MIT `ssfahim/fluent-explorer` (base `fdbed65`
 - Las pruebas de interfaz usan archivos temporales, no los documentos personales de David.
 - Cierre: Tauri `onCloseRequested` termina llamando `destroy`; conservar `core:window:allow-destroy` para `main`/`photos-*`. El smoke debe salir por el botón real, comprobar la desaparición de Photos y leer la sesión final; no sustituir ese cierre por `app.exit`.
 - Red: `avahi-browse --parsable` aún traduce tipos de servicio; conservar `--no-db-lookup` para recibir `_smb._tcp`. Clasificar errores GIO por código antes del texto localizado. Buscar servidores no debe cambiar el host ni enviar credenciales hasta que el usuario seleccione uno.
+- Conexión de red: David eligió conservar el formulario de servidor/credenciales y eliminar Share Name. Ver carpetas enumera y cada carpeta se monta al seleccionarla. Invalidar listas/respuestas al cambiar servidor, puerto, usuario, dominio o contraseña; no reintroducir entrada manual del recurso como requisito.
 - No versionar credenciales, cachés, `target`, node_modules ni perfiles de usuario.
 
 Continuidad autorizada por David: repositorio privado `git.dvguzman.com/DavidGC026/fluent-explorer-tauri`, rama `main`.

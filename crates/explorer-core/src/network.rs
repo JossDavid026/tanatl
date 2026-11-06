@@ -131,7 +131,7 @@ fn failure(code: &str, message: &str) -> Value {
 }
 
 fn missing_share_error() -> Value {
-    failure("noshare", "No se encontró el recurso compartido. En Share Name escribe el recurso, no el nombre del servidor; usa Show Shares para elegir uno disponible.")
+    failure("noshare", "Esa carpeta compartida ya no está disponible. Pulsa Ver carpetas para actualizar la lista y elegir otra.")
 }
 
 fn backend_error() -> Value {
@@ -939,7 +939,7 @@ mod tests {
             "NT_STATUS_LOGON_FAILURE",
         ));
         assert_eq!(missing["code"], "noshare", "GIO codes take precedence");
-        assert!(missing["error"].as_str().unwrap().contains("Show Shares"));
+        assert!(missing["error"].as_str().unwrap().contains("Ver carpetas"));
     }
     #[test]
     fn subprocess_deadline_kills_and_reaps_child() {

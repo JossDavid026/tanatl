@@ -67,10 +67,10 @@
     check('Invalid network host is rejected',(await api.netTest('smb://user:password@example.com')).ok===0);
     showNetDlg();await sleep(50);
     check('SMB dialog exposes active connection controls',!document.querySelector('.mbtns .p').disabled&&document.querySelector('#nPass').type==='password');
+    check('Network connection does not ask for a share name',!document.getElementById('nShare')&&document.getElementById('netBrowse').textContent==='Ver carpetas');
     const netFixture=await api.loadCfg('smoke-network',{});
     if(netFixture.discoveryHost){
       document.getElementById('nHost').value='unchanged.example';
-      document.getElementById('nShare').value='old-fixture-share';
       document.getElementById('nPass').value='old-fixture-password';
       document.querySelector('button[onclick="scanNet()"]').click();
       for(let i=0;i<70&&document.getElementById('netStatus').dataset.busy;i++)await sleep(100);
@@ -79,19 +79,30 @@
       check('Discovery keeps the current host until a server is selected',document.getElementById('nHost').value==='unchanged.example');
       document.querySelector(`[data-net-server="${index}"]`).click();
       check('Discovered server is selectable under shipped CSP',document.getElementById('nHost').value===(_netServers[index].address||_netServers[index].hostname));
-      check('Selecting another server clears the previous share and password',!document.getElementById('nShare').value&&!document.getElementById('nPass').value);
+      check('Selecting another server clears the previous share list and password',!_enumShares.length&&!document.getElementById('nPass').value);
     }
     clsMod();
     await api.saveCfg('networks',{locations:[{type:'smb',host:'fixture',share:'test',user:'fixture',pass:'fixture-only-password'}]});
     check('Native persistence never stores SMB passwords',!(await api.loadCfg('networks',{})).locations[0].pass);
     if(netFixture.port){
       const loc={type:'smb',host:'127.0.0.1',port:netFixture.port,share:'FluentFixture',user:'root',domain:'WORKGROUP',pass:'FluentFixtureOnly-2026'};
-      const shares=await api.netEnumShares(loc);
-      check('Native SMB enumerates authenticated fixture',shares.ok===1&&shares.shares.includes('FluentFixture'));
-      check('Native SMB rejects wrong password',(await api.netProbe({...loc,pass:'wrong-fixture-password'})).ok===0);
-      const mount=await api.netMount(loc);
-      check('Native SMB mounts through GVfs',mount.ok===1&&typeof mount.mountPath==='string');
-      check('Native SMB browses mounted files',(await api.readdir(mount.mountPath)).entries.some(entry=>entry.name==='fixture.txt'));
+      showNetDlg(loc);
+      document.getElementById('nPass').value='wrong-fixture-password';
+      document.getElementById('netBrowse').click();
+      for(let i=0;i<180&&document.getElementById('netStatus').dataset.busy;i++)await sleep(100);
+      check('Wrong credentials show an error without offering folders',!document.querySelector('[data-net-share]')&&document.getElementById('netStatus').textContent.includes('❌'));
+      document.getElementById('nPass').value=loc.pass;
+      document.getElementById('nPass').dispatchEvent(new Event('input',{bubbles:true}));
+      document.getElementById('netBrowse').click();
+      for(let i=0;i<180&&document.getElementById('netStatus').dataset.busy;i++)await sleep(100);
+      const shareIndex=_enumShares.indexOf('FluentFixture');
+      check('Ver carpetas lists real authenticated SMB folders',shareIndex>=0&&!!document.querySelector(`[data-net-share="${shareIndex}"]`));
+      document.querySelector(`[data-net-share="${shareIndex}"]`).click();
+      for(let i=0;i<180&&document.getElementById('netStatus')?.dataset.busy;i++)await sleep(100);
+      check('Choosing a folder mounts it and closes the connection dialog',!document.getElementById('nPass'));
+      const saved=(await api.loadCfg('networks',{})).locations.find(location=>location.host===loc.host&&location.port===loc.port&&location.share===loc.share);
+      check('Selected network folder is saved without its password',!!saved?.mountPath&&!saved.pass);
+      check('Selected SMB folder opens in Explorer',ct().path===saved.mountPath&&(await api.readdir(saved.mountPath)).entries.some(entry=>entry.name==='fixture.txt'));
     }
     await api.saveCfg('smoke', {text:'carmín', theme:'dvg'});
     check('Configuration persists', (await api.loadCfg('smoke', {})).text === 'carmín');

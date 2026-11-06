@@ -8,7 +8,12 @@
     const cfg = await api.loadCfg('preview', {});
     const root = await api.homedir();
     await setTheme(cfg.theme || 'dvg');
-    if (cfg.scene === 'images' || cfg.scene === 'photos') {
+    if (cfg.scene === 'network') {
+      showNetDlg({name:'Servidor de prueba',host:'127.0.0.1',port:cfg.networkPort||1446,user:'root',domain:'WORKGROUP'});
+      document.getElementById('nPass').value='FluentFixtureOnly-2026';
+      await pickShares();
+      if(!_enumShares.includes('FluentFixture'))throw new Error('The isolated SMB fixture is not available');
+    } else if (cfg.scene === 'images' || cfg.scene === 'photos') {
       await nav(root + '/Imágenes');
       setIconSize('lg');
       if (cfg.scene === 'photos') {

@@ -150,29 +150,107 @@ assert.deepEqual(Array.from(context.testTab.entries,e=>e.name),['b'],'Failed per
 assert.deepEqual(Array.from(context.testTab.sel),['b'],'Failed permanent deletion must remain selected');
 context.uiConfirm=async()=>true;
 
-// The connection receives the password once, but neither live preferences nor saveCfg may retain it.
-for(const [id,value] of Object.entries({nType:'smb',nName:'Test NAS',nHost:'server',nShare:'shared',nDomain:'WORKGROUP',nUser:'fixture',nPass:'fixture-only-password'}))document.getElementById(id).value=value;
+// Credentials enumerate folders first; only the chosen folder is mounted and persisted.
+function resetNetworkDialog(values={}){
+  context.showNetDlg();
+  elements.set('netStatus',element());elements.set('netShares',{...element(),innerHTML:''});
+  for(const [id,value] of Object.entries({nType:'smb',nName:'Test NAS',nHost:'server',nDomain:'WORKGROUP',nUser:'fixture',nPass:'fixture-only-password',...values}))document.getElementById(id).value=value;
+}
+const listedShares=()=>Array.from(vm.runInContext('_enumShares',context));
 vm.runInContext('netLoc={locations:[]};renderSB=()=>{};nav=()=>{};',context);
-let networkSaved,mountCredential;
-api.netMount=async loc=>{mountCredential=loc.pass;return {ok:1,mountPath:'/tmp/fixture-mount'};};
+let networkSaved,enumerationLoc,mountLoc,enumerationCredential;
+const mountRequests=[];
+api.netEnumShares=async loc=>{enumerationLoc=loc;enumerationCredential=loc.pass;return {ok:1,shares:['hostile \'"><img data-evil src=x>','shared']};};
+api.netMount=async loc=>{mountLoc=loc;mountRequests.push(JSON.parse(JSON.stringify(loc)));return {ok:1,mountPath:'/tmp/fixture-mount'};};
 api.saveCfg=async(name,value)=>{if(name==='networks')networkSaved=JSON.parse(JSON.stringify(value));return {ok:1};};
-await context.saveNetLoc();
-assert.equal(mountCredential,'fixture-only-password');
+resetNetworkDialog();
+assert(!document.getElementById('modals').innerHTML.includes('id="nShare"'),'The dialog must not ask users to type a share name');
+await context.pickShares();
+assert.equal(enumerationLoc.host,'server');
+assert.equal(enumerationCredential,'fixture-only-password','Folder enumeration must receive the entered credentials');
+assert.equal(enumerationLoc.pass,undefined,'Enumeration request objects release their password after completion');
+assert.equal(enumerationLoc.share,undefined,'Enumerating folders must not require a share name');
+assert.equal(mountRequests.length,0,'Listing folders must not mount any folder automatically');
+assert.match(document.getElementById('netShares').innerHTML,/data-net-share="1"/,'Each listed folder must be selectable');
+assert(!document.getElementById('netShares').innerHTML.includes('<img'),'Folder names cannot inject markup');
+await context.useShare(1);
+assert.equal(mountRequests[0].pass,'fixture-only-password');
+assert.equal(mountRequests[0].share,'shared','Mount only the selected folder');
+assert.equal(mountLoc.pass,undefined,'Mount request objects release their password after completion');
 assert.equal(networkSaved.locations.length,1);
 assert.equal(networkSaved.locations[0].pass,undefined,'Network preferences must exclude passwords');
+assert(!JSON.stringify(networkSaved).includes('fixture-only-password'),'Serialized network configuration must contain no password');
 assert.equal(document.getElementById('nPass').value,'','Successful connection clears the input password');
 assert.equal(vm.runInContext('netLoc.locations[0].pass',context),undefined,'Live bookmarks must not retain credentials');
+
+for(const result of [{ok:0,code:'auth',error:'Fixture authentication failed'},{ok:1,shares:[]}]){
+  resetNetworkDialog();
+  api.netEnumShares=async()=>result;
+  const before=mountRequests.length;
+  await context.pickShares();
+  assert.deepEqual(listedShares(),[],'Failed or empty enumeration must not retain folder choices');
+  assert.equal(document.getElementById('netShares').innerHTML,'');
+  await context.useShare(0);
+  assert.equal(mountRequests.length,before,'Failed or empty enumeration must never mount');
+}
+
+// Edits invalidate both existing choices and an enumeration response that is still pending.
+for(const [field,value] of Object.entries({nHost:'another-server',nUser:'another-user',nDomain:'OTHERGROUP',nPass:'another-password'})){
+  resetNetworkDialog();
+  api.netEnumShares=async()=>({ok:1,shares:['old-folder']});
+  await context.pickShares();
+  const before=mountRequests.length;
+  document.getElementById(field).value=value;
+  context.invalidateNetworkShares();
+  assert.deepEqual(listedShares(),[],`${field} edits must discard old folder choices`);
+  assert.equal(document.getElementById('netShares').innerHTML,'');
+  await context.useShare(0);
+  assert.equal(mountRequests.length,before,`${field} edits must require a new enumeration`);
+
+  resetNetworkDialog();
+  let releaseEnumeration;
+  api.netEnumShares=()=>new Promise(resolve=>{releaseEnumeration=resolve;});
+  const pending=context.pickShares();
+  document.getElementById(field).value=value;
+  context.invalidateNetworkShares();
+  releaseEnumeration({ok:1,shares:['late-old-folder']});
+  await pending;
+  assert.deepEqual(listedShares(),[],`Late enumeration after a ${field} edit must be discarded`);
+  await context.useShare(0);
+  assert.equal(mountRequests.length,before,'Discarded enumeration cannot authorize a mount');
+}
+resetNetworkDialog();
+api.netEnumShares=async()=>({ok:1,shares:['old-folder']});
+await context.pickShares();
+document.getElementById('nHost').value='programmatically-changed-server';
+const beforeMismatchedMount=mountRequests.length;
+await context.useShare(0);
+assert.equal(mountRequests.length,beforeMismatchedMount,'An identity mismatch must reject old folder choices even without an input event');
+
+resetNetworkDialog();
+let releaseOldDialog;
+api.netEnumShares=()=>new Promise(resolve=>{releaseOldDialog=resolve;});
+const oldDialogRequest=context.pickShares();
+context.clsMod();
+resetNetworkDialog({nHost:'new-dialog-server'});
+releaseOldDialog({ok:1,shares:['old-dialog-folder']});
+await oldDialogRequest;
+assert.deepEqual(listedShares(),[],'Closing and reopening a dialog must discard old enumeration responses');
+assert.equal(document.getElementById('nHost').value,'new-dialog-server');
+assert.equal(document.getElementById('netShares').innerHTML,'','Old responses must not render folders into the new dialog');
+
 api.netScan=async()=>({ok:0,code:'nodiscovery',error:'Discovery unavailable; enter a host'});
 await context.scanNet();
 assert.match(document.getElementById('netStatus').textContent,/Discovery unavailable/,'Discovery failures need a useful visible message');
 
-// Discovery offers a choice; credentials and share selection belong to a specific server.
-document.getElementById('nHost').value='original-server';
-document.getElementById('nShare').value='original-share';
-document.getElementById('nPass').value='original-password';
+// Discovery offers a choice; passwords and folder choices belong to a specific endpoint.
+resetNetworkDialog({nHost:'original-server',nPass:'original-password'});
+api.netEnumShares=async()=>({ok:1,shares:['original-folder']});
+await context.pickShares();
 api.netScan=async()=>[
   {hostname:'first.local',address:'192.0.2.10',port:445},
   {hostname:'NAS <img data-evil src=x>',address:'192.0.2.20',port:1445},
+  {hostname:'same-host-other-service.local',address:'192.0.2.20',port:2445},
 ];
 await context.scanNet();
 assert.equal(document.getElementById('nHost').value,'original-server','Discovering servers must not silently replace the selected server');
@@ -181,16 +259,33 @@ assert.match(document.getElementById('netStatus').innerHTML,/useServer\(1\)/,'Ev
 assert(!document.getElementById('netStatus').innerHTML.includes('<img'),'Discovered names cannot inject markup');
 context.useServer(1);
 assert.equal(document.getElementById('nHost').value,'192.0.2.20');
-assert.equal(document.getElementById('nShare').value,'','Changing server clears the previous share');
+assert.deepEqual(listedShares(),[],'Changing server clears the previous folder choices');
 assert.equal(document.getElementById('nPass').value,'','Changing server clears the previous password');
 assert.equal(context.curNetLoc().port,1445,'Use the selected service port');
 let probedServer;
 api.netProbe=async loc=>{probedServer=loc;return {ok:1};};
 await context.testHost();
 assert.equal(probedServer.port,1445,'Test Connection checks the selected port');
+assert.equal(probedServer.pass,undefined,'Probing server reachability must not send a password');
 document.getElementById('nPass').value='selected-password';
+await context.pickShares();
 context.useServer(1);
 assert.equal(document.getElementById('nPass').value,'selected-password','Reselecting the same server preserves credentials');
+assert.deepEqual(listedShares(),['original-folder'],'Reselecting the same server preserves folder choices');
+context.useServer(2);
+assert.equal(document.getElementById('nPass').value,'','Changing only the service port must clear the password');
+assert.deepEqual(listedShares(),[],'Changing only the service port must discard the folder choices');
+assert.equal(context.curNetLoc().port,2445);
+context.useServer(1);
+document.getElementById('nPass').value='selected-password';
+await context.pickShares();
+const beforeSelectedMount=mountRequests.length;
+await context.useShare(0);
+assert.equal(mountRequests.length,beforeSelectedMount+1);
+assert.equal(mountRequests.at(-1).host,'192.0.2.20');
+assert.equal(mountRequests.at(-1).port,1445,'Folder selection must mount on the discovered service port');
+assert.equal(mountRequests.at(-1).pass,'selected-password','Only the explicitly selected server receives the entered mount password');
+assert(!JSON.stringify(networkSaved).includes('selected-password'),'Selected endpoint credentials must not enter persisted JSON');
 context.clsMod();
 document.getElementById('nHost').value='new-dialog-server';
 context.useServer(1);
@@ -350,4 +445,4 @@ assert.equal(dialog.children[0].children[1].textContent,'Queued information');
 dialog.children[0].handlers.submit({preventDefault(){}});
 await queuedResult;
 assert.equal(modalDocument.body.children.length,0);
-console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, SMB password exclusion, discovery errors and explicit server/port selection.`);
+console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, SMB password exclusion, discovery errors, server/port selection and shared-folder browsing/mounting.`);
