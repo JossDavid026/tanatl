@@ -16,6 +16,7 @@ struct Runtime {
     next_photo: AtomicU64,
     // Decode at most one media batch at a time, even across Photos windows.
     media_gate: Arc<tauri::async_runtime::Mutex<()>>,
+    cache_gate: Arc<tauri::async_runtime::Mutex<()>>,
 }
 
 #[tauri::command]
@@ -24,23 +25,29 @@ async fn backend_call(
     runtime: State<'_, Arc<Runtime>>,
     method: String,
     args: Value,
-) -> Value {
+) -> Result<Value, String> {
     if method == "getSortedList" {
-        return runtime.photos.lock().unwrap().remove(window.label()).unwrap_or(Value::Null);
+        return Ok(runtime.photos.lock().unwrap().remove(window.label()).unwrap_or(Value::Null));
     }
     let core = runtime.core.clone();
     let media = matches!(method.as_str(), "getThumb" | "getVideoThumb" | "generateThumbBatch"
-        | "imageUrl" | "displayImage" | "imageBytes" | "memoryCacheFolder" | "memorySyncFolder");
-    let gate = runtime.media_gate.clone();
-    let guard = if media { Some(gate.lock_owned().await) } else { None };
-    match tauri::async_runtime::spawn_blocking(move || {
+        | "imageUrl" | "displayImage" | "imageBytes");
+    let precache = matches!(method.as_str(), "memoryCacheFolder" | "memorySyncFolder");
+    let guard = if media {
+        Some(runtime.media_gate.clone().lock_owned().await)
+    } else if precache {
+        // Background pre-caching releases the core decoder between images.
+        // A separate queue lets Photos render without waiting for the whole folder.
+        Some(runtime.cache_gate.clone().lock_owned().await)
+    } else { None };
+    Ok(match tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         core.call(&method, args)
     }).await {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => json!({"ok":0,"error":error}),
         Err(error) => json!({"ok":0,"error":format!("Worker failed: {error}")}),
-    }
+    })
 }
 
 #[tauri::command]
@@ -111,30 +118,33 @@ async fn open_photos(
     }
 }
 
-// Integration harness exists only in debug builds, with files isolated by scripts/smoke.py.
-#[cfg(debug_assertions)]
+// Integration harness exists only in debug or explicitly opted-in qa builds, with files isolated by scripts/smoke.py.
+#[cfg(any(debug_assertions, feature = "qa"))]
 #[tauri::command]
 fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
     let path = std::env::var("FLUENT_SMOKE_REPORT").map_err(|_| "Smoke harness is not active")?;
     std::fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).map_err(|e| e.to_string())?;
-    app.exit(if report["ok"].as_bool() == Some(true) { 0 } else { 1 });
+    if std::env::var_os("FLUENT_PREVIEW").is_none() {
+        app.exit(if report["ok"].as_bool() == Some(true) { 0 } else { 1 });
+    }
     Ok(())
 }
 
 fn main() {
     let core = {
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "qa"))]
         if let Ok(root) = std::env::var("FLUENT_SMOKE_ROOT") {
             let root = PathBuf::from(root);
             ExplorerCore::with_dirs(root.join("files"), root.join("config"), root.join("cache"))
         } else { ExplorerCore::new() }
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(any(debug_assertions, feature = "qa")))]
         ExplorerCore::new()
     }.expect("Could not initialize Fluent Explorer directories");
     let runtime = Arc::new(Runtime {
         core: Arc::new(core), searches: Mutex::new(HashMap::new()),
         photos: Mutex::new(HashMap::new()), next_photo: AtomicU64::new(1),
         media_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
+        cache_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
     });
     let builder = tauri::Builder::default()
         .manage(runtime)
@@ -152,16 +162,19 @@ fn main() {
                 });
             }
         });
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "qa"))]
     let builder = builder
         .invoke_handler(tauri::generate_handler![backend_call,search_start,search_cancel,open_photos,smoke_report])
         .on_page_load(|window, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished
                 && std::env::var_os("FLUENT_SMOKE_REPORT").is_some() {
-                let _ = window.eval(include_str!("../../tests/smoke.js"));
+                let script = if std::env::var_os("FLUENT_PREVIEW").is_some() {
+                    include_str!("../../tests/preview.js")
+                } else { include_str!("../../tests/smoke.js") };
+                let _ = window.eval(script);
             }
         });
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(debug_assertions, feature = "qa")))]
     let builder = builder.invoke_handler(tauri::generate_handler![backend_call,search_start,search_cancel,open_photos]);
     builder.run(tauri::generate_context!()).expect("Fluent Explorer could not start");
 }

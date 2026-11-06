@@ -1,0 +1,143 @@
+/* Tauri adapter for the original Fluent Explorer renderer. No Node/Electron runtime. */
+(() => {
+  'use strict';
+  const showError = error => {
+    const message = error?.message || String(error || 'Error desconocido');
+    console.error(error);
+    let el = document.getElementById('app-error');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'app-error'; el.setAttribute('role', 'alert');
+      Object.assign(el.style, { position:'fixed', bottom:'32px', left:'16px', right:'16px', zIndex:10000, padding:'12px 16px', border:'1px solid #b73535', borderRadius:'8px', background:'#fff1f1', color:'#812020', whiteSpace:'pre-wrap', userSelect:'text' });
+      const dismiss = document.createElement('button');
+      dismiss.textContent = '×'; dismiss.setAttribute('aria-label','Cerrar aviso');
+      Object.assign(dismiss.style, { float:'right', padding:'0 8px', color:'inherit' });
+      dismiss.onclick = () => el.remove();
+      el.append(dismiss, document.createElement('span'));
+      document.body.append(el);
+    }
+    el.lastChild.textContent = message;
+  };
+  window.showAppError = showError;
+  // Data URLs carry image bytes, so a count AND byte budget keeps folder browsing bounded.
+  window.createUrlCache = (maxItems = 256, maxChars = 12 * 1024 * 1024) => {
+    const target = Object.create(null), order = new Map();
+    let chars = 0;
+    const remove = key => { if (order.has(key)) { chars -= order.get(key); order.delete(key); delete target[key]; } };
+    return new Proxy(target, {
+      set(_target, key, value) {
+        remove(key);
+        if (typeof value !== 'string' || value.length > maxChars) return true;
+        target[key] = value; order.set(key, value.length); chars += value.length;
+        while (order.size > maxItems || chars > maxChars) remove(order.keys().next().value);
+        return true;
+      },
+      deleteProperty(_target, key) { remove(key); return true; },
+    });
+  };
+  addEventListener('error', event => showError(event.error || event.message));
+  addEventListener('unhandledrejection', event => { showError(event.reason); event.preventDefault(); });
+  const tauri = window.__TAURI__;
+  if (!tauri?.core || !tauri?.window || !tauri?.event) {
+    addEventListener('DOMContentLoaded', () => showError('Abre Fluent Explorer desde la aplicación Tauri. El puente nativo no está disponible.'));
+    return;
+  }
+  const invoke = tauri.core.invoke;
+  const current = tauri.window.getCurrentWindow();
+  const call = (method, ...args) => invoke('backend_call', { method, args });
+  const listeners = new Map();
+  const fullScreenListeners = new Set();
+  let beforeClose = null, closing = false, allowClose = false;
+  const subscribe = (name, cb) => {
+    if (!listeners.has(name)) listeners.set(name, tauri.event.listen(name, event => {
+      for (const fn of listeners.get(name).callbacks) fn(event.payload);
+    }));
+    const task = listeners.get(name);
+    if (!task.callbacks) task.callbacks = new Set();
+    task.callbacks.add(cb);
+    task.catch(showError);
+    return () => task.callbacks.delete(cb);
+  };
+  const reportFullscreen = async () => {
+    const on = await current.isFullscreen();
+    for (const cb of fullScreenListeners) cb(on);
+    return on;
+  };
+  const unsupported = message => { showError(message); return Promise.resolve({ ok:0, error:message, code:'unsupported' }); };
+  const api = {};
+  const methods = ['readdir','readdirPaged','listImages','scanImages','getThumb','getVideoThumb','getCachedThumbs','generateThumbBatch','cancelThumbBatch','newBatchId','imageUrl','displayImage','homedir','quickPaths','openFile','trash','rename','smartRename','copy','smartCopy','moveTo','copyFile','mkdir','stat','openTerminal','getAppsForFile','openWith','getSortedList','clipSet','clipGet','loadCfg','saveCfg','sessionSave','sessionLoad','memoryLoad','memorySave','memoryCacheFolder','memorySyncFolder','netListMounted','getResourceUsage','clearThumbQueue','logClient','reportViewer'];
+  const thumbnailMethods = new Set(['getThumb','getVideoThumb']);
+  const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
+  const launchMethods = new Set(['openFile','openTerminal','openWith']);
+  for (const method of methods) api[method] = async (...args) => {
+    const result = await call(method, ...args);
+    if (result?.ok === 0) {
+      if (thumbnailMethods.has(method)) { console.warn(`${method}: ${result.error}`); return null; }
+      if (valueMethods.has(method)) throw new Error(result.error || `${method} failed`);
+      if (launchMethods.has(method)) showError(result.error);
+    }
+    return result;
+  };
+  Object.assign(api, {
+    pathForFile: () => undefined, // OS paths arrive through Tauri drag-drop events.
+    clearImageCache: () => undefined,
+    sessionSaveSync: () => undefined, // Close is awaited through onCloseRequested below.
+    imageBytes: async path => {
+      const result = await call('imageBytes', path);
+      if (!result?.ok) return result;
+      const binary = atob(result.base64);
+      return { ...result, buf:Uint8Array.from(binary, character => character.charCodeAt(0)) };
+    },
+    openPhotos: (folder, image, sorted) => invoke('open_photos', { folder, image, sorted }),
+    searchStart: async (id, root, query, opts) => {
+      await Promise.all([...listeners.values()]);
+      return invoke('search_start', { id, root, query, opts });
+    },
+    searchCancel: id => invoke('search_cancel', { id }),
+    onSearchResult: cb => subscribe('search:result', cb),
+    onSearchProgress: cb => subscribe('search:progress', cb),
+    onSearchDone: cb => subscribe('search:done', cb),
+    onRefresh: cb => subscribe('fx:refresh', cb),
+    netMount: () => unsupported('El montaje de red aún no está disponible. Monta el recurso en el sistema y abre su carpeta aquí.'),
+    netProbe: () => unsupported('La comprobación de recursos de red aún no está disponible.'),
+    netEnumShares: () => unsupported('La exploración de recursos de red aún no está disponible.'),
+    netScan: () => unsupported('El descubrimiento de red aún no está disponible.'),
+    netTest: () => unsupported('La comprobación de red aún no está disponible.'),
+    permanentDelete: () => unsupported('El borrado permanente aún no está disponible. Usa Trash para enviar archivos a la papelera.'),
+    nativeDrag: () => unsupported('Arrastrar archivos hacia otras aplicaciones aún no está disponible. Usa copiar y pegar.'),
+    winMin: () => current.minimize(),
+    winMax: () => current.toggleMaximize(),
+    winClose: () => current.close(),
+    winIsFullScreen: () => current.isFullscreen(),
+    winSetFullScreen: async on => { await current.setFullscreen(!!on); return reportFullscreen(); },
+    winToggleFullScreen: async () => { await current.setFullscreen(!await current.isFullscreen()); return reportFullscreen(); },
+    onFullScreen: cb => { fullScreenListeners.add(cb); reportFullscreen().catch(showError); return () => fullScreenListeners.delete(cb); },
+    pickFolder: async () => invoke('plugin:dialog|open', { options:{ directory:true, multiple:false } }),
+    beforeClose: cb => { beforeClose = cb; },
+    onNativeDrop: cb => current.onDragDropEvent(event => cb(event.payload)),
+    capabilities: { networkMount:false, permanentDelete:false, nativeDrag:false },
+  });
+  window.api = api;
+  current.onCloseRequested(async event => {
+    if (allowClose) return;
+    event.preventDefault();
+    if (closing) return;
+    closing = true;
+    try {
+      if (beforeClose) await beforeClose();
+      allowClose = true;
+      await current.close();
+    } catch (error) { allowClose = false; showError(error); }
+    finally { closing = false; }
+  }).catch(showError);
+  current.onResized(() => reportFullscreen().catch(showError)).catch(showError);
+  addEventListener('DOMContentLoaded', () => {
+    const bar = document.querySelector('.titlebar');
+    bar?.addEventListener('mousedown', event => {
+      if (event.button === 0 && !event.target.closest('button,input,select')) current.startDragging().catch(showError);
+    });
+    bar?.addEventListener('dblclick', event => {
+      if (!event.target.closest('button,input,select')) current.toggleMaximize().catch(showError);
+    });
+  });
+})();

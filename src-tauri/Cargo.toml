@@ -6,6 +6,10 @@ description = "Fluent Explorer desktop shell"
 license = "MIT"
 default-run = "fluent-explorer-tauri"
 
+[features]
+# Opt-in native verification harness; excluded from the normal release binary.
+qa = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

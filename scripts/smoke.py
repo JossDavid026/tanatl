@@ -17,7 +17,7 @@ def png(width=48, height=32):
     return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!2I5B', width, height, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b'')
 
 def main():
-    binary = REPO / 'src-tauri/target/debug/fluent-explorer-tauri'
+    binary = Path(os.environ.get('FLUENT_BINARY', REPO / 'src-tauri/target/debug/fluent-explorer-tauri'))
     if not binary.is_file():
         raise SystemExit('Run npm run build:debug first')
     artifacts = REPO / '.artifacts'
@@ -34,6 +34,7 @@ def main():
         report = root / 'report.json'
         env = os.environ.copy()
         env.update(FLUENT_SMOKE_ROOT=str(root), FLUENT_SMOKE_REPORT=str(report))
+        env.update(XDG_CONFIG_HOME=str(root/'xdg-config'), XDG_CACHE_HOME=str(root/'xdg-cache'), XDG_DATA_HOME=str(root/'xdg-data'))
         # WebKit's display connection is real; all files/configuration remain temporary.
         with (artifacts / 'smoke-runtime.log').open('w') as log:
             try:

@@ -1,0 +1,876 @@
+//! Bounded Rust image decoding, with a content-versioned disk cache. No image
+//! data or decoded pixel buffers are retained between requests.
+use crate::{search, ExplorerCore};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use chrono::{DateTime, Utc};
+use image::{
+    codecs::jpeg::JpegEncoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgb,
+    RgbImage,
+};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashSet, VecDeque},
+    fs::{self, File, OpenOptions},
+    io::{Cursor, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PIXELS: u64 = 32_000_000;
+const MAX_DECODED_BYTES: u64 = 160 * 1024 * 1024;
+const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_CACHED_FILE_BYTES: u64 = 20 * 1024 * 1024;
+const DISPLAY_SIDE: u32 = 2048;
+const THUMB_SIDE: u32 = 200;
+const MAX_BATCH: usize = 128;
+const MAX_SCAN: usize = 100_000;
+// All callers, including independent windows, share one decoder budget.
+static DECODE_LOCK: Mutex<()> = Mutex::new(());
+static BATCH_ID: AtomicU64 = AtomicU64::new(1);
+static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+static CACHE_STATS: Mutex<Option<CacheStats>> = Mutex::new(None);
+static CPU_SAMPLE: Mutex<Option<(Instant, u64, f64)>> = Mutex::new(None);
+
+struct CacheStats {
+    dir: PathBuf,
+    bytes: u64,
+    files: usize,
+}
+
+fn scan_cache(dir: &Path) -> Result<CacheStats, String> {
+    let mut stats = CacheStats {
+        dir: dir.into(),
+        bytes: 0,
+        files: 0,
+    };
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(stats),
+        Err(e) => return Err(e.to_string()),
+    };
+    for entry in entries.flatten() {
+        if extension(&entry.path()) != "jpg" {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                stats.bytes = stats.bytes.saturating_add(meta.len());
+                stats.files += 1;
+            }
+        }
+    }
+    Ok(stats)
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase()
+}
+
+fn path_arg(args: &[Value]) -> Result<PathBuf, String> {
+    let s = args
+        .first()
+        .and_then(Value::as_str)
+        .ok_or("Expected a filesystem path")?;
+    if s.is_empty() || s.contains('\0') {
+        return Err("Invalid filesystem path".into());
+    }
+    let path = PathBuf::from(s);
+    if !path.is_absolute() {
+        return Err("Expected an absolute filesystem path".into());
+    }
+    Ok(path)
+}
+
+fn paths_arg(args: &[Value]) -> Result<Vec<&str>, String> {
+    let paths = args
+        .first()
+        .and_then(Value::as_array)
+        .ok_or("Expected an array of image paths")?;
+    if paths.len() > MAX_BATCH {
+        return Err(format!(
+            "At most {MAX_BATCH} images may be requested at once"
+        ));
+    }
+    paths
+        .iter()
+        .map(|p| {
+            p.as_str()
+                .ok_or_else(|| "Image paths must be strings".into())
+        })
+        .collect()
+}
+
+fn regular_image(path: &Path) -> Result<(PathBuf, fs::Metadata), String> {
+    if !path.is_absolute() {
+        return Err("Expected an absolute filesystem path".into());
+    }
+    if !search::is_image(&extension(path)) {
+        return Err("Unsupported image format; JPEG, PNG, GIF and WebP are supported".into());
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let metadata = fs::metadata(&canonical).map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err("Image path must refer to a regular file".into());
+    }
+    if metadata.len() == 0 || metadata.len() > MAX_INPUT_BYTES {
+        return Err(format!(
+            "Image input must contain 1–{} bytes",
+            MAX_INPUT_BYTES
+        ));
+    }
+    Ok((canonical, metadata))
+}
+
+fn cache_path(core: &ExplorerCore, path: &Path, metadata: &fs::Metadata, side: u32) -> PathBuf {
+    let mut hash = Sha256::new();
+    hash.update(b"fluent-image-v1\0");
+    hash.update(path.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    hash.update(metadata.len().to_le_bytes());
+    for timestamp in [metadata.modified().ok(), metadata.created().ok()] {
+        let nanos = timestamp
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        hash.update(nanos.to_le_bytes());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        hash.update(metadata.ctime().to_le_bytes());
+        hash.update(metadata.ctime_nsec().to_le_bytes());
+        hash.update(metadata.ino().to_le_bytes());
+    }
+    hash.update(side.to_le_bytes());
+    core.cache_dir
+        .join("media-v1")
+        .join(format!("{:x}.jpg", hash.finalize()))
+}
+
+fn read_cached(path: &Path) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() < 4 || meta.len() > MAX_CACHED_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_CACHED_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_CACHED_FILE_BYTES
+        || !bytes.starts_with(&[0xff, 0xd8])
+        || !bytes.ends_with(&[0xff, 0xd9])
+    {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn check_dimensions(width: u32, height: u32, bytes: u64) -> Result<(), String> {
+    if width == 0
+        || height == 0
+        || width > 32_768
+        || height > 32_768
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+        || bytes > MAX_DECODED_BYTES
+    {
+        return Err(format!(
+            "Image exceeds decode limits ({MAX_PIXELS} pixels, {MAX_DECODED_BYTES} decoded bytes)"
+        ));
+    }
+    Ok(())
+}
+
+fn decode_jpeg(path: &Path, side: u32) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Image must be a regular file".into());
+    }
+    let mut input = Vec::new();
+    file.take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut input)
+        .map_err(|e| e.to_string())?;
+    if input.len() as u64 > MAX_INPUT_BYTES {
+        return Err("Image input exceeds 64 MiB".into());
+    }
+    let mut reader = ImageReader::new(Cursor::new(input))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Gif | ImageFormat::WebP)
+    ) {
+        return Err("Unsupported or unrecognized image content".into());
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(32_768);
+    limits.max_image_height = Some(32_768);
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| format!("Image header decode failed: {e}"))?;
+    let (w, h) = decoder.dimensions();
+    check_dimensions(w, h, decoder.total_bytes())?;
+    let orientation = decoder
+        .orientation()
+        .map_err(|e| format!("Invalid image orientation: {e}"))?;
+    let mut image =
+        DynamicImage::from_decoder(decoder).map_err(|e| format!("Image decode failed: {e}"))?;
+    image.apply_orientation(orientation);
+    let bound = side.min(image.width().max(image.height()));
+    let scaled = image.thumbnail(bound, bound);
+    drop(image);
+    // JPEG has no alpha. Composite transparent PNG/WebP/GIF pixels on white.
+    let rgba = scaled.to_rgba8();
+    drop(scaled);
+    let rgb = RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let p = rgba.get_pixel(x, y).0;
+        let a = u16::from(p[3]);
+        Rgb([0, 1, 2].map(|i| ((u16::from(p[i]) * a + 255 * (255 - a) + 127) / 255) as u8))
+    });
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, if side == THUMB_SIDE { 75 } else { 86 })
+        .encode_image(&rgb)
+        .map_err(|e| format!("JPEG encode failed: {e}"))?;
+    Ok(bytes)
+}
+
+/// Oldest generated entries are evicted first. This cache owns only .jpg files
+/// directly under media-v1, and never deletes original user files.
+fn prune_cache(dir: &Path, incoming: u64) -> Result<CacheStats, String> {
+    let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
+    let mut files = vec![];
+    let mut total = incoming;
+    for entry in entries.flatten() {
+        if entry.path().extension().is_none_or(|e| e != "jpg") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        total = total.saturating_add(meta.len());
+        files.push((
+            meta.modified().unwrap_or(UNIX_EPOCH),
+            meta.len(),
+            entry.path(),
+        ));
+    }
+    let mut count = files.len();
+    files.sort_unstable_by_key(|f| f.0);
+    // Evict a chunk so subsequent thumbnail writes are O(1), rather than
+    // rescanning a full cache directory on every image once the cap is reached.
+    let target = MAX_CACHE_BYTES - 32 * 1024 * 1024;
+    for (_, size, path) in files {
+        if total <= target {
+            break;
+        }
+        fs::remove_file(path).map_err(|e| format!("Cannot trim image cache: {e}"))?;
+        total = total.saturating_sub(size);
+        count -= 1;
+    }
+    Ok(CacheStats {
+        dir: dir.into(),
+        bytes: total.saturating_sub(incoming),
+        files: count,
+    })
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("Missing image cache directory")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut state = CACHE_STATS
+        .lock()
+        .map_err(|_| "Image cache accounting unavailable")?;
+    if state.as_ref().is_none_or(|s| s.dir != dir) {
+        *state = Some(scan_cache(dir)?);
+    }
+    let stats = state.as_mut().ok_or("Image cache accounting unavailable")?;
+    if stats.bytes.saturating_add(bytes.len() as u64) > MAX_CACHE_BYTES {
+        *stats = prune_cache(dir, bytes.len() as u64)?;
+    }
+    let previous_size = fs::metadata(path).ok().map(|m| m.len());
+    let temp = dir.join(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        TEMP_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp)
+            .map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        // The cache is disposable; atomic publication is sufficient. An fsync
+        // for every thumbnail would stall small machines and rotating disks.
+        drop(file);
+        fs::rename(&temp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    } else {
+        stats.bytes = stats
+            .bytes
+            .saturating_sub(previous_size.unwrap_or(0))
+            .saturating_add(bytes.len() as u64);
+        if previous_size.is_none() {
+            stats.files += 1;
+        }
+    }
+    result
+}
+
+fn image_bytes(core: &ExplorerCore, path: &Path, side: u32) -> Result<Vec<u8>, String> {
+    let _guard = DECODE_LOCK
+        .lock()
+        .map_err(|_| "Image decoder lock is unavailable")?;
+    let (canonical, meta) = regular_image(path)?;
+    let cached = cache_path(core, &canonical, &meta, side);
+    if let Some(bytes) = read_cached(&cached) {
+        return Ok(bytes);
+    }
+    let bytes = decode_jpeg(&canonical, side)?;
+    // Do not cache pixels under an obsolete version if another application edited
+    // the original while the decoder was working.
+    let new_meta = fs::metadata(&canonical).map_err(|e| e.to_string())?;
+    if cache_path(core, &canonical, &new_meta, side) != cached {
+        return Err("Image changed while decoding; retry the request".into());
+    }
+    write_atomic(&cached, &bytes)?;
+    Ok(bytes)
+}
+
+fn data_url(bytes: &[u8]) -> Value {
+    Value::String(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
+}
+
+fn natural_compare(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a.as_bytes()[i].is_ascii_digit() && b.as_bytes()[j].is_ascii_digit() {
+            let alen = a.as_bytes()[i..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            let blen = b.as_bytes()[j..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            let anum = a[i..i + alen].trim_start_matches('0');
+            let bnum = b[j..j + blen].trim_start_matches('0');
+            let order = anum
+                .len()
+                .cmp(&bnum.len())
+                .then_with(|| anum.cmp(bnum))
+                .then_with(|| alen.cmp(&blen));
+            if order != Ordering::Equal {
+                return order;
+            }
+            i += alen;
+            j += blen;
+        } else {
+            let order = a.as_bytes()[i].cmp(&b.as_bytes()[j]);
+            if order != Ordering::Equal {
+                return order;
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    (a.len() - i).cmp(&(b.len() - j))
+}
+
+fn list_images(root: &Path, depth_limit: usize) -> Result<Value, String> {
+    let meta = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err("Image folder must be a directory, not a symlink".into());
+    }
+    fs::read_dir(root).map_err(|e| e.to_string())?;
+    let mut queue = VecDeque::from([(root.to_path_buf(), 0_usize)]);
+    let mut images = vec![];
+    let mut scanned = 0;
+    while let Some((dir, depth)) = queue.pop_front() {
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            scanned += 1;
+            if scanned > MAX_SCAN {
+                return Err(format!(
+                    "Image scan exceeds {MAX_SCAN} entries; choose a smaller folder"
+                ));
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if depth < depth_limit {
+                    queue.push_back((entry.path(), depth + 1));
+                }
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let ext = extension(&entry.path());
+            if !search::is_image(&ext) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let modified: DateTime<Utc> = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH).into();
+            images.push(
+                json!({"name":name,"path":entry.path(),"ext":ext,"size":meta.len(),
+                "modified":modified.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "modifiedDate":modified.format("%Y-%m-%d").to_string()}),
+            );
+        }
+    }
+    let mut keyed: Vec<_> = images
+        .into_iter()
+        .map(|image| {
+            (
+                image["name"].as_str().unwrap_or_default().to_lowercase(),
+                image,
+            )
+        })
+        .collect();
+    keyed.sort_by(|a, b| natural_compare(&a.0, &b.0));
+    Ok(Value::Array(
+        keyed.into_iter().map(|(_, image)| image).collect(),
+    ))
+}
+
+fn cached_thumbs(core: &ExplorerCore, paths: &[&str]) -> Result<Value, String> {
+    let _guard = DECODE_LOCK
+        .lock()
+        .map_err(|_| "Image decoder lock is unavailable")?;
+    let mut result = Map::new();
+    for raw in paths {
+        if let Ok((path, meta)) = regular_image(Path::new(raw)) {
+            if let Some(bytes) = read_cached(&cache_path(core, &path, &meta, THUMB_SIDE)) {
+                result.insert((*raw).into(), data_url(&bytes));
+            }
+        }
+    }
+    Ok(Value::Object(result))
+}
+
+fn generate_batch(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
+    let paths = paths_arg(args)?;
+    let id = args.get(1).and_then(Value::as_u64).unwrap_or(0);
+    let initial_generation = BATCH_ID.load(Ordering::Relaxed);
+    let mut result = Map::new();
+    for raw in paths {
+        if BATCH_ID.load(Ordering::Relaxed) != initial_generation
+            || (id != 0 && id != initial_generation)
+        {
+            break;
+        }
+        // A failed member is explicitly null so the renderer can show its file
+        // icon; a failure never becomes an empty successful JPEG.
+        let value = image_bytes(core, Path::new(raw), THUMB_SIDE)
+            .map(|b| data_url(&b))
+            .unwrap_or(Value::Null);
+        result.insert(raw.into(), value);
+    }
+    Ok(Value::Object(result))
+}
+
+fn cache_folder(core: &ExplorerCore, folder: &Path, sync_only: bool) -> Result<Value, String> {
+    let items = list_images(folder, 0)?;
+    let mut count = 0;
+    let mut failed = vec![];
+    let generation = BATCH_ID.load(Ordering::Relaxed);
+    for item in items.as_array().ok_or("Invalid image listing")? {
+        if generation != BATCH_ID.load(Ordering::Relaxed) {
+            break;
+        }
+        let path = Path::new(item["path"].as_str().ok_or("Invalid image path")?);
+        if sync_only {
+            if let Ok((canonical, meta)) = regular_image(path) {
+                if read_cached(&cache_path(core, &canonical, &meta, THUMB_SIDE)).is_some() {
+                    continue;
+                }
+            }
+        }
+        match image_bytes(core, path, THUMB_SIDE) {
+            Ok(_) => count += 1,
+            Err(error) => failed.push(json!({"path":path,"error":error})),
+        }
+        // Give foreground Photos/visible-thumbnail requests a chance to acquire
+        // the decoder before continuing this explicitly requested background job.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    Ok(if sync_only {
+        json!({"ok":1,"newFiles":count,"failed":failed})
+    } else {
+        json!({"ok":1,"cached":count,"failed":failed})
+    })
+}
+
+fn parse_process_stat(stat: &str) -> Option<(u64, u64)> {
+    // The executable name in parentheses can itself contain spaces and ')'.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let ticks = [11, 12, 13, 14].into_iter().try_fold(0_u64, |sum, index| {
+        // Include waited child CPU time so reaping a renderer does not make the
+        // total decrease and erase its CPU work from the next interval.
+        Some(sum.saturating_add(fields.get(index)?.parse::<u64>().ok()?))
+    })?;
+    Some((ticks, fields.get(21)?.parse().ok()?))
+}
+
+fn process_tree_usage(root_pid: u32) -> (u64, u64, usize) {
+    let mut seen = HashSet::new();
+    let mut queue = VecDeque::from([root_pid]);
+    let (mut pages, mut ticks, mut count) = (0_u64, 0_u64, 0);
+    while let Some(pid) = queue.pop_front() {
+        if !seen.insert(pid) || seen.len() > 4096 {
+            continue;
+        }
+        if let Some((cpu_ticks, rss_pages)) = fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| parse_process_stat(&s))
+        {
+            pages = pages.saturating_add(rss_pages);
+            ticks = ticks.saturating_add(cpu_ticks);
+            count += 1;
+        }
+        // WebKit can spawn subprocesses from a worker thread. Looking only in
+        // /proc/PID/task/PID/children misses those children on Linux.
+        if let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) {
+            for task in tasks.flatten() {
+                if let Ok(children) = fs::read_to_string(task.path().join("children")) {
+                    for child in children
+                        .split_whitespace()
+                        .filter_map(|s| s.parse::<u32>().ok())
+                    {
+                        if !seen.contains(&child) && queue.len() < 4096 {
+                            queue.push_back(child);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (pages, ticks, count)
+}
+
+fn cpu_percent(ticks: u64, ticks_per_second: u64) -> f64 {
+    let Ok(mut sample) = CPU_SAMPLE.lock() else {
+        return 0.0;
+    };
+    let now = Instant::now();
+    let cpu = if let Some((previous_time, previous_ticks, previous_cpu)) = *sample {
+        let elapsed = now.duration_since(previous_time).as_secs_f64();
+        // Two windows can poll at almost the same instant; reuse the interval
+        // sample instead of replacing it with a misleading near-zero interval.
+        if elapsed < 0.1 {
+            return previous_cpu;
+        }
+        (ticks.saturating_sub(previous_ticks) as f64 / ticks_per_second.max(1) as f64 / elapsed
+            * 100.0)
+            .max(0.0)
+    } else {
+        0.0
+    };
+    *sample = Some((now, ticks, cpu));
+    (cpu * 10.0).round() / 10.0
+}
+
+fn resource_usage(core: &ExplorerCore) -> Value {
+    let mut total = 0;
+    let mut free = 0;
+    let (pages, ticks, process_count) = process_tree_usage(std::process::id());
+    #[cfg(target_os = "linux")]
+    let (rss, cpu) = (
+        pages.saturating_mul(rustix::param::page_size() as u64) / 1_048_576,
+        cpu_percent(ticks, rustix::param::clock_ticks_per_second()),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let (rss, cpu) = {
+        let _ = (pages, ticks);
+        (0_u64, 0.0)
+    };
+    if let Ok(memory) = fs::read_to_string("/proc/meminfo") {
+        for line in memory.lines() {
+            let value = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap_or(0)
+                / 1024;
+            if line.starts_with("MemTotal:") {
+                total = value;
+            }
+            if line.starts_with("MemAvailable:") {
+                free = value;
+            }
+        }
+    }
+    let dir = core.cache_dir.join("media-v1");
+    let cached = CACHE_STATS
+        .lock()
+        .ok()
+        .and_then(|mut state| {
+            if state.as_ref().is_none_or(|s| s.dir != dir) {
+                *state = scan_cache(&dir).ok();
+            }
+            state.as_ref().map(|s| s.files)
+        })
+        .unwrap_or(0);
+    json!({"rssMB":rss,"heapMB":0,"loadPct":cpu,"freeMB":free,"totalMB":total,"cached":cached,
+        "ramScope":"process-tree-rss","cpuScope":"process-tree","cpuUnit":"percent-of-one-core","processCount":process_count})
+}
+
+/// Synchronous core RPC. The desktop shell must run this on a blocking worker.
+/// Direct decode failures are errors; a batch reports failed members as null.
+pub fn call(core: &ExplorerCore, method: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    Some(match method {
+        "listImages" => path_arg(args).and_then(|p| list_images(&p, 0)),
+        "scanImages" => path_arg(args).and_then(|p| {
+            list_images(
+                &p,
+                args.get(1).and_then(Value::as_u64).unwrap_or(4).min(32) as usize,
+            )
+        }),
+        "getThumb" => path_arg(args)
+            .and_then(|p| image_bytes(core, &p, THUMB_SIDE))
+            .map(|b| data_url(&b)),
+        "imageUrl" | "displayImage" => path_arg(args)
+            .and_then(|p| image_bytes(core, &p, DISPLAY_SIDE))
+            .map(|b| data_url(&b)),
+        "imageBytes" => path_arg(args)
+            .and_then(|p| image_bytes(core, &p, DISPLAY_SIDE))
+            .map(|b| json!({"ok":1,"base64":STANDARD.encode(b),"mime":"image/jpeg","sized":true})),
+        "getVideoThumb" => Err("Video thumbnails are unavailable in this build".into()),
+        "getCachedThumbs" => paths_arg(args).and_then(|p| cached_thumbs(core, &p)),
+        "generateThumbBatch" => generate_batch(core, args),
+        "cancelThumbBatch" | "newBatchId" => {
+            Ok(json!(BATCH_ID.fetch_add(1, Ordering::Relaxed) + 1))
+        }
+        "clearThumbQueue" => {
+            BATCH_ID.fetch_add(1, Ordering::Relaxed);
+            Ok(json!({"cleared":0}))
+        }
+        "memoryCacheFolder" => path_arg(args).and_then(|p| cache_folder(core, &p, false)),
+        "memorySyncFolder" => path_arg(args).and_then(|p| cache_folder(core, &p, true)),
+        "getResourceUsage" => Ok(resource_usage(core)),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn core(root: &Path) -> ExplorerCore {
+        ExplorerCore::with_dirs(root.join("home"), root.join("config"), root.join("cache")).unwrap()
+    }
+
+    fn write_image(path: &Path, width: u32, height: u32, color: [u8; 3]) {
+        RgbImage::from_pixel(width, height, Rgb(color))
+            .save(path)
+            .unwrap();
+    }
+
+    #[test]
+    fn bounded_jpeg_display_and_corrupt_input() {
+        let dir = tempdir().unwrap();
+        let core = core(dir.path());
+        let input = dir.path().join("large.png");
+        write_image(&input, 3000, 1200, [255, 100, 0]);
+        let jpeg = image_bytes(&core, &input, DISPLAY_SIDE).unwrap();
+        let decoded = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (2048, 819));
+        let thumb =
+            image::load_from_memory(&image_bytes(&core, &input, THUMB_SIDE).unwrap()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (200, 80));
+        let broken = dir.path().join("broken.jpg");
+        fs::write(&broken, b"not an image").unwrap();
+        assert!(image_bytes(&core, &broken, THUMB_SIDE).is_err());
+        let svg = dir.path().join("active.svg");
+        fs::write(&svg, b"<svg onload='alert(1)'/>").unwrap();
+        assert!(image_bytes(&core, &svg, THUMB_SIDE).is_err());
+    }
+
+    #[test]
+    fn cache_invalidation_and_transparent_pixels() {
+        let dir = tempdir().unwrap();
+        let core = core(dir.path());
+        let path = dir.path().join("image.png");
+        write_image(&path, 32, 32, [255, 0, 0]);
+        let before = image_bytes(&core, &path, THUMB_SIDE).unwrap();
+        write_image(&path, 33, 32, [0, 0, 255]);
+        let after = image_bytes(&core, &path, THUMB_SIDE).unwrap();
+        assert_ne!(before, after);
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0]))
+            .save(&path)
+            .unwrap();
+        let white = image::load_from_memory(&image_bytes(&core, &path, THUMB_SIDE).unwrap())
+            .unwrap()
+            .to_rgb8();
+        assert!(white.get_pixel(0, 0).0.iter().all(|c| *c >= 250));
+    }
+
+    #[test]
+    fn oversize_regular_file_and_pixel_limits() {
+        let dir = tempdir().unwrap();
+        let core = core(dir.path());
+        let path = dir.path().join("oversize.jpg");
+        File::create(&path)
+            .unwrap()
+            .set_len(MAX_INPUT_BYTES + 1)
+            .unwrap();
+        assert!(image_bytes(&core, &path, THUMB_SIDE)
+            .unwrap_err()
+            .contains("bytes"));
+        assert!(check_dimensions(8000, 8000, 192_000_000).is_err());
+        assert!(check_dimensions(0, 20, 0).is_err());
+        let huge_header = dir.path().join("huge-header.gif");
+        write_image(&huge_header, 1, 1, [1, 2, 3]);
+        let mut gif = fs::read(&huge_header).unwrap();
+        gif[6..8].copy_from_slice(&40_000_u16.to_le_bytes());
+        gif[8..10].copy_from_slice(&40_000_u16.to_le_bytes());
+        fs::write(&huge_header, gif).unwrap();
+        assert!(image_bytes(&core, &huge_header, THUMB_SIDE).is_err());
+        let directory = dir.path().join("directory.jpg");
+        fs::create_dir(&directory).unwrap();
+        assert!(image_bytes(&core, &directory, THUMB_SIDE).is_err());
+    }
+
+    #[test]
+    fn corrupt_cache_is_rebuilt_and_requests_are_bounded() {
+        let dir = tempdir().unwrap();
+        let core = core(dir.path());
+        let path = dir.path().join("image.png");
+        write_image(&path, 8, 8, [1, 2, 3]);
+        image_bytes(&core, &path, THUMB_SIDE).unwrap();
+        let (canonical, meta) = regular_image(&path).unwrap();
+        let cache = cache_path(&core, &canonical, &meta, THUMB_SIDE);
+        fs::write(&cache, b"partial jpeg").unwrap();
+        let bytes = image_bytes(&core, &path, THUMB_SIDE).unwrap();
+        assert!(image::load_from_memory(&bytes).is_ok());
+        assert!(paths_arg(&[json!(vec!["path"; MAX_BATCH + 1])]).is_err());
+        assert!(call(&core, "imageBytes", &[json!(path)]).unwrap().unwrap()["base64"].is_string());
+    }
+
+    #[test]
+    fn supported_formats_and_exif_orientation() {
+        let dir = tempdir().unwrap();
+        let core = core(dir.path());
+        for ext in ["jpg", "png", "gif", "webp"] {
+            let path = dir.path().join(format!("image.{ext}"));
+            write_image(&path, 32, 16, [80, 120, 160]);
+            let bytes = image_bytes(&core, &path, THUMB_SIDE).unwrap();
+            let decoded = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (32, 16));
+        }
+        let path = dir.path().join("rotated.jpg");
+        write_image(&path, 32, 16, [80, 120, 160]);
+        let original = fs::read(&path).unwrap();
+        // Minimal little-endian EXIF IFD: orientation=6 (90 degrees clockwise).
+        let exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let mut rotated = vec![0xff, 0xd8, 0xff, 0xe1];
+        rotated.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        rotated.extend_from_slice(exif);
+        rotated.extend_from_slice(&original[2..]);
+        fs::write(&path, rotated).unwrap();
+        let decoded =
+            image::load_from_memory(&image_bytes(&core, &path, DISPLAY_SIDE).unwrap()).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (16, 32));
+    }
+
+    #[test]
+    fn image_list_filters_hidden_and_sorts_numbers_naturally() {
+        let dir = tempdir().unwrap();
+        for name in ["Photo10.png", "photo2.png", "photo1.png", ".hidden.png"] {
+            write_image(&dir.path().join(name), 1, 1, [1, 2, 3]);
+        }
+        fs::write(dir.path().join("readme.txt"), b"not an image").unwrap();
+        let listing = list_images(dir.path(), 0).unwrap();
+        let names: Vec<_> = listing
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["photo1.png", "photo2.png", "Photo10.png"]);
+    }
+
+    #[test]
+    fn process_stat_handles_spaces_and_parentheses_in_names() {
+        let fields = [
+            "S", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "100", "20", "30", "4", "0",
+            "0", "1", "0", "1200", "102400", "256",
+        ];
+        let stat = format!("123 (name with ) spaces) {}", fields.join(" "));
+        assert_eq!(parse_process_stat(&stat), Some((154, 256)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_tree_includes_children_spawned_from_worker_threads() {
+        use std::{
+            process::{Command, Stdio},
+            sync::mpsc,
+        };
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut child = Command::new("sleep")
+                .arg("30")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            ready_tx.send(child.id()).unwrap();
+            stop_rx.recv().unwrap();
+            let _ = child.kill();
+            child.wait().unwrap();
+        });
+        let child_id = ready_rx.recv().unwrap();
+        let (_, _, own_count) = process_tree_usage(std::process::id());
+        let (_, _, child_count) = process_tree_usage(child_id);
+        stop_tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(child_count, 1);
+        assert!(own_count >= 2);
+    }
+
+    #[test]
+    fn pruning_keeps_disk_budget_and_atomic_write_leaves_no_partial_files() {
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join("media");
+        fs::create_dir(&cache).unwrap();
+        File::create(cache.join("old.jpg"))
+            .unwrap()
+            .set_len(MAX_CACHE_BYTES)
+            .unwrap();
+        let new = cache.join("new.jpg");
+        write_atomic(&new, &[0xff, 0xd8, 0xff, 0xd9]).unwrap();
+        assert!(!cache.join("old.jpg").exists());
+        assert!(new.exists());
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+    }
+}

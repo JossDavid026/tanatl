@@ -1,0 +1,136 @@
+use crate::{string_arg, ExplorerCore};
+use chrono::Utc;
+use serde_json::{json, Value};
+use std::os::unix::fs::OpenOptionsExt;
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    path::Path,
+};
+
+pub(crate) fn call(
+    core: &ExplorerCore,
+    method: &str,
+    args: &[Value],
+) -> Option<Result<Value, String>> {
+    Some(match method {
+        "loadCfg" => (|| {
+            load(
+                &core.config_dir,
+                string_arg(args, 0)?,
+                args.get(1).cloned().unwrap_or(Value::Null),
+            )
+        })(),
+        "saveCfg" => (|| {
+            save(
+                &core.config_dir,
+                string_arg(args, 0)?,
+                args.get(1).ok_or("Missing config data")?,
+            )
+        })(),
+        "sessionLoad" => load(&core.config_dir, "session", Value::Null),
+        "sessionSave" | "sessionSaveSync" => args
+            .first()
+            .ok_or_else(|| "Missing session data".into())
+            .and_then(|v| save(&core.config_dir, "session", v)),
+        "memoryLoad" => load(
+            &core.config_dir,
+            "memory",
+            json!({"version":1,"favourites":[],"bookmarks":[],"pinnedFolders":[],"cachedFolders":[],"recentPaths":[]}),
+        ),
+        "memorySave" => (|| {
+            let mut data = args
+                .first()
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or("Memory must be an object")?;
+            data.insert("version".into(), json!(1));
+            data.insert(
+                "lastSaved".into(),
+                json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            );
+            save(&core.config_dir, "memory", &Value::Object(data))
+        })(),
+        _ => return None,
+    })
+}
+
+fn filename(name: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.len() > 80
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("Invalid config name: use letters, digits, underscores and hyphens".into());
+    }
+    Ok(format!("{name}.json"))
+}
+
+fn load(dir: &Path, name: &str, default: Value) -> Result<Value, String> {
+    let path = dir.join(filename(name)?);
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(default),
+        Err(e) => return Err(format!("Read {}: {e}", path.display())),
+    };
+    serde_json::from_reader(file).map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))
+}
+
+fn save(dir: &Path, name: &str, data: &Value) -> Result<Value, String> {
+    let path = dir.join(filename(name)?);
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("Refusing to replace symlink config file".into());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
+    file.write_all(&bytes)
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    file.persist(&path)
+        .map_err(|e| format!("Save {}: {e}", path.display()))?;
+    fs::File::open(dir)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| format!("Sync config directory: {e}"))?;
+    Ok(json!({"ok":1}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn validates_names_and_roundtrips_session() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["../escape", "/absolute", "nested/name", "", "..", "x.json"] {
+            assert!(save(dir.path(), name, &json!(1)).is_err());
+        }
+        assert_eq!(
+            load(dir.path(), "missing", json!({"fallback":1})).unwrap(),
+            json!({"fallback":1})
+        );
+        let data = json!({"panes":[{"tabs":["/tmp/espacios y ñ"]}]});
+        save(dir.path(), "session", &data).unwrap();
+        assert_eq!(load(dir.path(), "session", Value::Null).unwrap(), data);
+        save(dir.path(), "session", &json!({"tabs":[]})).unwrap();
+        assert_eq!(
+            load(dir.path(), "session", Value::Null).unwrap(),
+            json!({"tabs":[]})
+        );
+    }
+    #[test]
+    fn does_not_follow_config_symlinks_or_hide_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::write(&outside, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.path().join("settings.json")).unwrap();
+        assert!(load(dir.path(), "settings", Value::Null).is_err());
+        assert!(save(dir.path(), "settings", &json!(1)).is_err());
+        assert_eq!(fs::read_to_string(outside).unwrap(), "secret");
+        fs::write(dir.path().join("session.json"), "bad json").unwrap();
+        assert!(load(dir.path(), "session", Value::Null).is_err());
+    }
+}
