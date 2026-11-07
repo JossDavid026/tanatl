@@ -1,7 +1,10 @@
 //! Blocking, framework independent backend for Fluent Explorer.
 //! Call from a worker thread; filesystem and desktop processes may block.
+mod actions;
 mod clipboard;
+mod devices;
 mod files;
+mod history;
 pub mod media;
 mod network;
 mod quick_preview;
@@ -11,7 +14,10 @@ mod storage;
 mod transfers;
 
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 pub struct ExplorerCore {
     pub home_dir: PathBuf,
@@ -21,6 +27,7 @@ pub struct ExplorerCore {
     transfers: transfers::TransferManager,
     // Admission and unmount share this lock so an idle mount cannot become busy mid-unmount.
     network_lifecycle: Mutex<()>,
+    history: Arc<history::History>,
 }
 
 impl ExplorerCore {
@@ -39,13 +46,15 @@ impl ExplorerCore {
         for dir in [&config, &cache] {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
+        let history = Arc::new(history::History::default());
         Ok(Self {
             home_dir: home,
             config_dir: config,
             cache_dir: cache,
             clipboard: Mutex::new(json!({"paths":[],"action":"","scope":"app"})),
-            transfers: transfers::TransferManager::new(),
+            transfers: transfers::TransferManager::with_history(history.clone()),
             network_lifecycle: Mutex::new(()),
+            history,
         })
     }
 
@@ -55,6 +64,59 @@ impl ExplorerCore {
         let args = args
             .as_array()
             .ok_or("Los argumentos deben ser una lista")?;
+        if method == "undoStatus" {
+            return Ok(self.history.status());
+        }
+        if method == "bulkRenamePreview" {
+            return actions::rename_plan(args.first().ok_or("Faltan opciones")?);
+        }
+        if method == "archive" {
+            return actions::archive(args);
+        }
+        if method == "trashList" {
+            return actions::trash_call(method, args);
+        }
+        if method == "deviceList" {
+            return devices::call(method, args);
+        }
+        // Exclusive admission also protects history/trash/USB from concurrent transfers.
+        let _mutation = if matches!(
+            method,
+            "undo"
+                | "bulkRename"
+                | "rename"
+                | "smartRename"
+                | "trash"
+                | "permanentDelete"
+                | "trashRestore"
+                | "trashEmpty"
+                | "deviceMount"
+                | "deviceUnmount"
+                | "deviceEject"
+        ) {
+            let guard = self
+                .network_lifecycle
+                .lock()
+                .map_err(|_| "No se pudo bloquear la operación")?;
+            if self.transfers.uses_path(std::path::Path::new("/")) {
+                return Err(
+                    "Espera a que terminen o cancela las transferencias antes de esta operación"
+                        .into(),
+                );
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        match method {
+            "undo" => return self.history.undo(),
+            "bulkRename" => {
+                return actions::rename_batch(&self.history, args.first().ok_or("Faltan opciones")?)
+            }
+            "trashRestore" | "trashEmpty" => return actions::trash_call(method, args),
+            "deviceMount" | "deviceUnmount" | "deviceEject" => return devices::call(method, args),
+            _ => (),
+        }
         if method == "transferStart" || method == "transferRetry" {
             let _guard = self
                 .network_lifecycle
@@ -128,7 +190,21 @@ impl ExplorerCore {
             return result;
         }
         if let Some(result) = files::call(self, method, args) {
-            return result;
+            let mut result = result?;
+            if matches!(method, "rename" | "smartRename") && result["ok"] == 1 {
+                let source = PathBuf::from(string_arg(args, 0)?);
+                let target = source.with_file_name(string_arg(args, 1)?);
+                if source != target {
+                    if let Err(warning) = self
+                        .history
+                        .record("Renombrar", vec![(Some(source), target)])
+                    {
+                        self.history.barrier();
+                        result["metadataWarnings"] = json!([warning]);
+                    }
+                }
+            }
+            return Ok(result);
         }
         if let Some(result) = storage::call(self, method, args) {
             return result;

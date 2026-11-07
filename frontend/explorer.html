@@ -116,6 +116,7 @@ body.fs .titlebar{display:none}
 <link rel="stylesheet" href="transfers.css">
 <link rel="stylesheet" href="quick-preview.css">
 <link rel="stylesheet" href="network-management.css">
+<link rel="stylesheet" href="file-tools.css">
 </head>
 <body>
 <div id="app">
@@ -136,6 +137,7 @@ body.fs .titlebar{display:none}
 <script src="transfers.js"></script>
 <script src="quick-preview.js"></script>
 <script src="network-management.js"></script>
+<script src="file-tools.js"></script>
 <script>
 function natCmp(a,b){return a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'})}
 
@@ -209,6 +211,9 @@ async function init(){
   if(settings.previewPane!==false){syncPreviewSelection();QuickPreview.open();}
   await NetworkManagement.refresh();
   await Transfers.refresh();
+  await FileTools.init();
+  api.onFileRequests?.(()=>openFileRequests().catch(showAppError));
+  await openFileRequests();
   // Carpetas pedidas al abrir (xdg-open, «Abrir carpeta») y las que lleguen después
   // desde otra llamada, porque solo hay una instancia.
   await openRequestedFolders();
@@ -222,6 +227,25 @@ async function openRequestedFolders(){
     await assignTabToPane(focusedPaneIdx,newTab(folder));
   }
   if(folders.length)saveSessionSoon();
+}
+let fileRequestWork=Promise.resolve();
+function openFileRequests(){
+  const work=fileRequestWork.then(async()=>{
+    const requests=await api.takeFileRequests?.()||[];
+    for(const request of requests){
+      if(ct()?.path!==request.folder)await assignTabToPane(focusedPaneIdx,newTab(request.folder));
+      else {ct().search='';cancelSearch(ct());await loadDir();renderABar();}
+      if(request.select?.length){ct().sel=new Set(request.select);ct().revealRequested=request.select[0];syncSelectionCSS();revealRequestedItem(focusedPane());}
+      if(request.properties)await showProps(request.properties);
+    }
+    if(requests.length)saveSessionSoon();
+  });
+  fileRequestWork=work.catch(()=>{});return work;
+}
+function revealRequestedItem(pane){
+  const t=tabOfPane(pane);if(!t?.revealRequested)return;
+  const item=[...pane.el.querySelectorAll('[data-name]')].find(e=>e.dataset.name===t.revealRequested);
+  if(item){item.scrollIntoView({block:'nearest'});t.revealRequested=null;}
 }
 function applyTheme(){document.body.classList.remove('dark','dvg');if(['dark','dvg'].includes(settings.theme))document.body.classList.add(settings.theme)}
 
@@ -355,7 +379,7 @@ function renderTB(){
   document.getElementById('toolbar').innerHTML=`
     <button class="tb" onclick="newFolder()">${DvgIcons.action('folder')} Nueva carpeta</button><div class="sp"></div>
     <button class="tb" title="Cortar" aria-label="Cortar" onclick="cutSel()">${DvgIcons.action('cut')}</button><button class="tb" title="Copiar" aria-label="Copiar" onclick="copySel()">${DvgIcons.action('copy')}</button><button class="tb" onclick="pasteHere()">${DvgIcons.action('paste')} Pegar</button>
-    <button class="tb" title="Renombrar" aria-label="Renombrar" onclick="renameSel()">${DvgIcons.action('rename')}</button><button class="tb" title="Mover a la papelera" aria-label="Mover a la papelera" onclick="deleteSel()">${DvgIcons.action('trash')}</button><div class="sp"></div>
+    <button class="tb" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" onclick="FileTools.undo().catch(showAppError)">${DvgIcons.action('back')}</button><button class="tb" title="Renombrar" aria-label="Renombrar" onclick="renameSel()">${DvgIcons.action('rename')}</button><button class="tb" title="Mover a la papelera" aria-label="Mover a la papelera" onclick="deleteSel()">${DvgIcons.action('trash')}</button><div class="sp"></div>
     <button class="tb" title="Abrir terminal" aria-label="Abrir terminal" onclick="api.openTerminal(ct().path)">${DvgIcons.action('terminal')}</button>
     <button class="tb" onclick="openPhotosGallery()">${DvgIcons.action('image')} Fotos</button>
     <button class="tb${splitOn?' a':''}" onclick="toggleSplit()" title="Dos paneles lado a lado">${DvgIcons.action('split')} Dividir</button><div style="flex:1"></div>
@@ -560,7 +584,7 @@ function renderSB(){
   for(const q of quick){
     if(!q.p)continue;
     const name=q.p===qp.home||q.p===qp.trash?q.n:(q.p.split('/').filter(Boolean).pop()||q.n);
-    h+=`<div class="si${t.path===q.p?' a':''}" onclick="nav('${esc(q.p)}')"><span class="ico">${DvgIcons.asset(q.i)}</span>${escAttr(name)}</div>`;
+    h+=`<div class="si${t.path===q.p?' a':''}" onclick="${q.p===qp.trash?'FileTools.trash()':`nav('${esc(q.p)}')`}"><span class="ico">${DvgIcons.asset(q.i)}</span>${escAttr(name)}</div>`;
   }
   h+=`<div class="st">Favoritos <button title="Agregar favorito" aria-label="Agregar favorito" onclick="addFav()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<bm.favourites.length;i++){
@@ -584,6 +608,7 @@ function renderSB(){
   h+='<div class="st" style="margin-top:8px">Sistema</div>';
   h+=`<div class="si" onclick="nav('/')"><span class="ico">${DvgIcons.asset('drive')}</span>Raíz (/)</div>`;
   sb.innerHTML=h;
+  window.FileTools?.appendDevices(sb);
 }
 
 // ═══ BUILD CONTENT — builds DOM once, then thumbs load into existing elements ═══
@@ -637,6 +662,7 @@ function buildContent(pane){
   }
   const prevScroll=el.scrollTop;
   el.innerHTML=html;
+  revealRequestedItem(pane);
   // Build this pane's direct element reference map (no CSS selector ever used for thumb assignment)
   pane.imgMap=new Map();
   el.querySelectorAll('img[data-fpath]').forEach(imgEl=>{
@@ -827,7 +853,7 @@ async function addEntries(paths,t=ct()){
   sortEnt(t);for(const pane of panes){if(tabOfPane(pane)===t)filterEnt(pane);}
 }
 async function newFolder(){const n=await uiPrompt('Nombre de la carpeta:','',{title:'Nueva carpeta',acceptLabel:'Crear'});if(n){if(n.includes('/')||n==='.'||n==='..')return showAppError('Escribe un nombre de carpeta sin barras.');const t=ct(),np=t.path.replace(/\/$/,'')+'/'+n;const r=await api.mkdir(np);if(!r?.ok)return showAppError('No se pudo crear la carpeta: '+(r?.error||'Error desconocido'));await addEntries([np],t)}}
-function renameSel(){const t=ct(),name=[...t.sel][0];if(!name)return;startRename(name)}
+function renameSel(){if(ct().sel.size>1){FileTools.bulkRename().catch(showAppError);return;}const t=ct(),name=[...t.sel][0];if(!name)return;startRename(name)}
 // In-place rename overlay (Windows Explorer F2 behaviour): edit the label, Enter commits, Esc cancels.
 async function startRename(name){
   const t=ct(); const e=t&&t.entries.find(x=>x.name===name); if(!e)return;
@@ -1197,7 +1223,7 @@ h+=`<button class="ci" onclick="selBelow();hideCtx()">${DvgIcons.action('down')}
 if(isDir){h+='<div class="csp"></div>';h+=`<button class="ci" onclick="addFavP('${esc(path)}')">${DvgIcons.action('star')} Favorito</button>`;h+=`<button class="ci" onclick="addBmP('${esc(path)}')">${DvgIcons.action('bookmark')} Marcador</button>`}
 h+='<div class="csp"></div>';h+=`<button class="ci" onclick="showProps('${esc(path)}')">${DvgIcons.action('info')} Propiedades</button>`;
 h+=`<button class="ci" onclick="showOpenWith('${esc(path)}')">${DvgIcons.action('tools')} Abrir con…</button>`;
-m.innerHTML=h;m.style.left=Math.min(ev.clientX,innerWidth-220)+'px';m.style.top=Math.min(ev.clientY,innerHeight-300)+'px';m.style.display='block'}
+m.innerHTML=h;FileTools.context(m,path);m.style.left=Math.min(ev.clientX,innerWidth-220)+'px';m.style.top=Math.min(ev.clientY,innerHeight-300)+'px';m.style.display='block'}
 function hideCtx(){document.getElementById('ctx').style.display='none'}
 // Use mousedown instead of click — click fires after contextmenu and hides the menu immediately
 document.addEventListener('mousedown',e=>{if(e.button===0&&!e.target.closest('.ctx'))hideCtx()});
@@ -1241,6 +1267,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='F2'){renameSel();return;}
   if(e.key==='F5'){loadDir();return;}
   if(e.ctrlKey&&e.shiftKey&&(e.key==='N'||e.key==='n')){e.preventDefault();newFolder();return;}
+  if(e.ctrlKey&&!e.shiftKey&&e.key.toLowerCase()==='z'){e.preventDefault();FileTools.undo().catch(showAppError);return;}
   if(e.ctrlKey&&(e.key==='c'||e.key==='C')){e.preventDefault();copySel();return;}
   if(e.ctrlKey&&(e.key==='x'||e.key==='X')){e.preventDefault();cutSel();return;}
   if(e.ctrlKey&&(e.key==='v'||e.key==='V')){e.preventDefault();pasteHere();return;}

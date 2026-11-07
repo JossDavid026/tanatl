@@ -618,6 +618,13 @@ fn transfer_with_checkpoint(
 /// The decision is tied to the complete tree shown to the user, including inode
 /// identity. Reusing a stale conflict cannot authorize overwriting a new entry.
 pub(crate) struct ReplacementGuard(Box<Snapshot>);
+
+/// Compare the complete tree, including contents, links, identity and attributes.
+/// Root ctime is ignored because our own rename/undo changes it.
+pub(crate) fn unchanged(path: &Path, expected: &ReplacementGuard) -> io::Result<()> {
+    let actual = replacement_guard(path, &mut |_, _| Ok(()))?;
+    verify_source(&expected.0, &actual.0, true)
+}
 pub(crate) enum PublishChoice {
     New,
     KeepBoth,
@@ -656,6 +663,30 @@ pub(crate) fn transfer_managed(
     progress: &mut ProgressCallback<'_>,
     before_publish: &mut dyn FnMut(bool) -> io::Result<()>,
 ) -> Result<Value, TransferFailure> {
+    let name = source.file_name().ok_or_else(|| {
+        TransferFailure::from("No se puede transferir la raíz del sistema".to_string())
+    })?;
+    transfer_named(
+        source,
+        destination,
+        name,
+        moving,
+        choice,
+        progress,
+        before_publish,
+    )
+}
+
+/// Same verified transaction with an explicit destination basename (undo/restore).
+pub(crate) fn transfer_named(
+    source: &Path,
+    destination: &Path,
+    name: &std::ffi::OsStr,
+    moving: bool,
+    choice: PublishChoice,
+    progress: &mut ProgressCallback<'_>,
+    before_publish: &mut dyn FnMut(bool) -> io::Result<()>,
+) -> Result<Value, TransferFailure> {
     let failure = |error: io::Error| {
         TransferFailure::from(format!(
             "No se completó la transferencia; se conservó el origen: {error}"
@@ -667,10 +698,10 @@ pub(crate) fn transfer_managed(
         })?)
         .map_err(failure)?;
     let destination_parent = directory(destination).map_err(failure)?;
-    let name = source.file_name().ok_or_else(|| {
+    let source_name = source.file_name().ok_or_else(|| {
         TransferFailure::from("No se puede transferir la raíz del sistema".to_string())
     })?;
-    let selected = anchored(&source_parent).join(name);
+    let selected = anchored(&source_parent).join(source_name);
     let target = anchored(&destination_parent).join(name);
     if moving && !matches!(&choice, PublishChoice::Replace(_)) {
         let metadata = fs::symlink_metadata(&selected).map_err(failure)?;

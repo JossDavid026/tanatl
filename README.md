@@ -4,7 +4,16 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
-## Versión 0.4.2
+## Versión 0.5.0
+
+- **Deshacer (Ctrl+Z):** copias y movimientos de la cola, cambios de nombre y lotes. Historial de esta sesión (hasta 50 entradas), con verificación de contenido y conflictos. Una copia deshecha va a la papelera. Los reemplazos no se pueden deshacer y vacían el historial anterior.
+- **Papelera:** lista, ubicación original, restauración de seleccionados y vaciado confirmado de los elementos mostrados. Los archivos nuevos que lleguen después no se eliminan por accidente.
+- **Comprimidos:** menú contextual para crear ZIP/7z y extraer ZIP/7z/RAR mediante los diálogos de Ark. Requiere `ark`, `7zip` y `unrar`; crear RAR requiere además la herramienta opcional `rar` y su licencia.
+- **Unidades externas:** detección por eventos de GIO, montaje/desmontaje con UDisks, sin forzar discos ocupados. Las transferencias del explorador bloquean estas acciones. No ofrece particiones del sistema ni desbloqueo de unidades cifradas.
+- **Renombrado por lotes:** F2 con varios archivos, numeración o reemplazo literal, vista previa y conflictos antes de aplicar. Ante un fallo tardío se conservan los cambios completados en Deshacer.
+- **Mostrar en carpeta:** interfaz `org.freedesktop.FileManager1`, con selección del archivo y propiedades. El paquete proporciona el servicio D-Bus; el servicio de usuario predeterminado tiene prioridad si hay varios exploradores instalados.
+
+## Vistas previas (desde 0.4.2)
 
 **Dos vistas previas disponibles:** **Espacio** abre el archivo seleccionado en grande y vuelve a cerrarlo; **Esc** también cierra esa vista. El botón **Vista previa** o **Alt+P** muestran u ocultan el panel lateral derecho con detalles. Cada vista conserva su propia página PDF y cerrar la grande deja el panel como estaba. [Comportamiento y verificación](docs/VERIFICACION-0.4.2.md).
 

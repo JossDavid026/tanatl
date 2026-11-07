@@ -149,6 +149,7 @@
     check('Toolbar reopens preview for the existing selection',previewName()==='hello.txt'&&document.getElementById('preview-toggle').getAttribute('aria-expanded')==='true');
     document.getElementById('quick-preview').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
     check('Escape releases quick preview',!QuickPreview.isOpen()&&!document.getElementById('quick-preview-image'));
+    await settingsSaves; // Wait for the final snapshot, not an earlier false value between queued writes.
     await waitFor(async()=>(await api.loadCfg('settings',{})).previewPane===false,'preview preference saved');
     check('Panel visibility preference persists',(await api.loadCfg('settings',{})).previewPane===false);
     await api.mkdir(root+'/transfers');
@@ -294,6 +295,47 @@
     check('Cancel permanent deletion preserves real fixture',(await api.stat(root+'/created/hello.txt')).ok===1);
     const permanent=permDeleteSel();await sleep(100);document.querySelector('.ui-dialog-accept').click();await permanent;
     check('Confirmed permanent deletion removes only selected fixture',(await api.stat(root+'/created/hello.txt')).ok===0&&(await api.stat(root+'/hello.txt')).ok===1);
+    // New file tools use only this smoke fixture, including trash selection.
+    await api.mkdir(root+'/tools');
+    await api.smartCopy(root+'/hello.txt',root+'/tools');
+    await api.smartCopy(root+'/preview.txt',root+'/tools');
+    check('Undo records a rename',(await api.smartRename(root+'/tools/hello.txt','undo-name.txt')).ok===1&&(await api.undoStatus()).available);
+    check('Undo restores the original name',(await api.undo()).ok===1&&(await api.stat(root+'/tools/hello.txt')).ok===1);
+    await nav(root+'/tools');ct().sel=new Set(['hello.txt','preview.txt']);
+    await FileTools.bulkRename();
+    check('Bulk rename displays reviewed names',document.querySelector('.file-tools-preview').textContent.includes('Archivo-001.txt'));
+    [...document.querySelectorAll('.file-tools-dialog button')].find(b=>b.textContent==='Aplicar cambios').click();
+    await waitFor(()=>(api.stat(root+'/tools/Archivo-001.txt')).then(r=>r.ok===1),'bulk rename apply');
+    await waitFor(()=>!document.querySelector('.file-tools-dialog'),'bulk dialog closes');
+    check('Bulk rename changes both fixture files',(await api.stat(root+'/tools/Archivo-002.txt')).ok===1);
+    check('Undo restores a complete rename batch',(await api.undo()).ok===1&&(await api.stat(root+'/tools/preview.txt')).ok===1);
+    await api.mkdir(root+'/tools/copied');
+    const toolJob=await api.transferStart({sources:[root+'/tools/hello.txt'],destination:root+'/tools/copied',action:'copy'});
+    await waitJob(toolJob.id,'completed');
+    check('Undo copy sends only the copy to trash',(await api.undo()).ok===1&&(await api.stat(root+'/tools/copied/hello.txt')).ok===0&&(await api.stat(root+'/tools/hello.txt')).ok===1);
+    const trashedCopy=(await api.trashList()).items.find(i=>i.original===root+'/tools/copied/hello.txt');
+    check('Trash lists original paths',!!trashedCopy);
+    await FileTools.trash();
+    const trashRow=[...document.querySelectorAll('.file-tools-trash-row')].find(row=>row.textContent.includes(root+'/tools/copied/hello.txt'));
+    check('Trash UI renders native entries',!!trashRow);
+    trashRow.querySelector('input').click();
+    [...document.querySelectorAll('.file-tools-dialog button')].find(b=>b.textContent==='Restaurar seleccionados').click();
+    await waitFor(()=>document.getElementById('ui-dialog'),'restore confirmation');
+    document.querySelector('#ui-dialog .ui-dialog-accept').click();
+    await waitFor(()=>(api.stat(root+'/tools/copied/hello.txt')).then(r=>r.ok===1),'trash restore');
+    check('Trash restores the selected file',(await api.stat(root+'/tools/copied/hello.txt')).ok===1);
+    await waitFor(()=>document.querySelector('.file-tools-dialog')?.dataset.busy!=='true','trash restore finished');
+    document.querySelector('.file-tools-dialog').close();
+    await api.trash(root+'/tools/copied/hello.txt');
+    const toPurge=(await api.trashList()).items.find(i=>i.original===root+'/tools/copied/hello.txt');
+    check('Empty trash requires explicit confirmation',(await api.trashEmpty({ids:[toPurge.id]})).ok===0);
+    check('Empty trash removes only the reviewed selection',(await api.trashEmpty({ids:[toPurge.id],confirmed:true})).ok===1&&!(await api.trashList()).items.some(i=>i.id===toPurge.id));
+    check('External drive section and native inventory exist',document.getElementById('sidebar').textContent.includes('Unidades externas')&&Array.isArray((await api.deviceList()).devices));
+    showCtx({preventDefault(){},stopPropagation(){},clientX:20,clientY:20},root+'/fixture.rar',false,false,false);
+    check('Context menu exposes ZIP 7z and RAR',document.getElementById('ctx').textContent.includes('ZIP, 7z, RAR'));hideCtx();
+    const takeRequests=api.takeFileRequests;api.takeFileRequests=async()=>[{folder:root+'/tools',select:['preview.txt']}];
+    await openFileRequests();api.takeFileRequests=takeRequests;
+    check('Show in folder selects the requested item',ct().path===root+'/tools'&&ct().sel.has('preview.txt'));
     await saveSession();
     check('Session saves', (await api.sessionLoad()).tabs.length === tabs.length);
     await new Promise((resolve, reject) => {

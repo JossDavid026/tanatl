@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop;
 mod native_drag;
+use desktop::take_file_requests;
 use native_drag::{cancel_drag, prepare_drag};
 
 use explorer_core::ExplorerCore;
@@ -290,8 +292,12 @@ fn main() {
     let builder = builder
         .manage(runtime)
         .manage(OpenRequests(Mutex::new(requested)))
+        .manage(desktop::Requests::default())
         .manage(native_drag::Registry::default())
-        .setup(|app| {
+        .setup(move |app| {
+            if let Err(error) = desktop::install(app.handle(), isolated) {
+                eprintln!("Integración de escritorio: {error}");
+            }
             if let Some(window) = app.get_webview_window("main") {
                 native_drag::install(&window)?;
             }
@@ -327,6 +333,7 @@ fn main() {
     #[cfg(any(debug_assertions, feature = "qa"))]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
+            take_file_requests,
             backend_call,
             search_start,
             search_cancel,
@@ -352,6 +359,7 @@ fn main() {
         });
     #[cfg(not(any(debug_assertions, feature = "qa")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        take_file_requests,
         backend_call,
         search_start,
         search_cancel,

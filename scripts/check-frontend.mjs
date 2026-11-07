@@ -12,7 +12,7 @@ const scriptOf = name => [...read(`frontend/${name}`).matchAll(/<script\b([^>]*)
 for (const name of ['explorer.html', 'photos.html']) new vm.Script(scriptOf(name), { filename:name });
 new vm.Script(read('frontend/bridge.js'), { filename:'bridge.js' });
 new vm.Script(read('frontend/dialogs.js'), { filename:'dialogs.js' });
-for(const file of ['transfers.js','network-management.js','quick-preview.js'])new vm.Script(read('frontend/'+file),{filename:file});
+for(const file of ['transfers.js','network-management.js','quick-preview.js','file-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
 for(const name of ['explorer.html','photos.html'])assert(!/\b(?:prompt|confirm|alert)\(/.test(scriptOf(name)),`${name} must use asynchronous app dialogs`);
 
 const events = new Map();

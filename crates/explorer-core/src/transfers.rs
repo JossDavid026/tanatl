@@ -24,6 +24,7 @@ pub(crate) struct TransferManager {
     shared: Arc<Shared>,
 }
 struct Shared {
+    history: Arc<crate::history::History>,
     queue: Mutex<Queue>,
     changed: Condvar,
     stopped: AtomicBool,
@@ -33,6 +34,7 @@ struct Queue {
     jobs: VecDeque<Arc<Job>>,
 }
 struct Job {
+    history: Arc<crate::history::History>,
     data: Mutex<JobData>,
     changed: Condvar,
     cancelled: AtomicBool,
@@ -77,8 +79,13 @@ enum Choice {
     KeepBoth,
 }
 impl TransferManager {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::with_history(Arc::new(crate::history::History::default()))
+    }
+    pub(crate) fn with_history(history: Arc<crate::history::History>) -> Self {
         let shared = Arc::new(Shared {
+            history,
             queue: Mutex::new(Queue {
                 jobs: VecDeque::new(),
             }),
@@ -175,6 +182,7 @@ impl TransferManager {
             self.shared.next_id.fetch_add(1, Ordering::Relaxed)
         );
         queue.jobs.push_back(Arc::new(Job {
+            history: self.shared.history.clone(),
             data: Mutex::new(JobData {
                 id: id.clone(),
                 state: "queued",
@@ -515,6 +523,7 @@ fn run_job(job: &Job) -> Result<(), String> {
             data.phase = if committing { "publishing" } else { "copying" };
             Ok(())
         };
+        let replaced = matches!(&choice, PublishChoice::Replace(_));
         match operations::transfer_managed(
             &source,
             &destination,
@@ -523,12 +532,18 @@ fn run_job(job: &Job) -> Result<(), String> {
             &mut progress,
             &mut before_publish,
         ) {
-            Ok(result) => {
+            Ok(mut result) => {
+                if replaced {
+                    result["undoUnavailable"] = json!(true);
+                }
                 mark_done(job, &source, result);
                 job.data.lock().unwrap().can_cancel = true;
             }
             Err(failure) => {
-                if let Some(result) = failure.published {
+                if let Some(mut result) = failure.published {
+                    if replaced {
+                        result["undoUnavailable"] = json!(true);
+                    }
                     mark_done(job, &source, result);
                 }
                 return Err(failure.message);
@@ -578,6 +593,24 @@ fn progress_path(path: &Path, source: &Path) -> (PathBuf, bool) {
 }
 
 fn mark_done(job: &Job, source: &Path, result: Value) {
+    let mut result = result;
+    if result["undoUnavailable"] == true {
+        job.history.barrier();
+    } else if matches!(result["action"].as_str(), Some("copied" | "moved")) {
+        if let Some(target) = result["target"].as_str() {
+            let moved = result["action"] == "moved" && result["sourceRetained"] == false;
+            if let Err(warning) = job.history.record(
+                if moved { "Mover" } else { "Copiar" },
+                vec![(
+                    if moved { Some(source.to_owned()) } else { None },
+                    PathBuf::from(target),
+                )],
+            ) {
+                job.history.barrier();
+                result["metadataWarnings"] = json!([warning]);
+            }
+        }
+    }
     let mut data = job.data.lock().unwrap();
     data.completed.insert(source.to_path_buf());
     data.results.push(result);
