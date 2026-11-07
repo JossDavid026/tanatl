@@ -14,3 +14,5 @@ Validación:
 - Prueba de sólo lectura del SVG real de Descargas con `getThumb`, `imageBytes` y `quickPreview`: las tres correctas, usando caché/configuración temporales.
 
 Evidencia sintética: [smoke.json](verificacion-0.6.1/smoke.json), [regression.json](verificacion-0.6.1/regression.json). No se versiona el archivo personal de Descargas.
+
+Entrega: paquete normal firmado `tanatl 0.6.1-1` compilado en Optiplex-7010 con CPU genérica x86-64; dependencias resueltas en IdeapadS81 y sin arnés QA. Instalado mediante pacman, 28 archivos sin alteraciones. Se cerró normalmente0.6.0 y se abrió `/usr/bin/tanatl`0.6.1: el SVG real de Descargas ya aparece en el panel lateral. Preferencias y sesión conservan sus hashes. Principal y espejo anuncian0.6.1-1; metadatos públicos verifican el SHA256 del paquete. [Recibo de entrega](verificacion-0.6.1/installed.json).

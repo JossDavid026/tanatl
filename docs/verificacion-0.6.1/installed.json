@@ -1,0 +1,27 @@
+{
+  "date": "2026-11-07",
+  "host": "IdeapadS81",
+  "buildHost": "Optiplex-7010",
+  "package": "tanatl 0.6.1-1",
+  "packageSha256": "a3f1a0e2d165e832ce1cab6c5b11f8190346fb02b4aa8bbf8d57124b208dac26",
+  "installedBinarySha256": "4b504407b8343d37f754ecdf0c23ea0c7530f6ea4064a58d321b075f7d642d80",
+  "genericRustCpu": "x86-64",
+  "qaHarness": false,
+  "packageFiles": 28,
+  "alteredPackageFiles": 0,
+  "signatureTrusted": true,
+  "configPreserved": {
+    "settings.json": true,
+    "session.json": true
+  },
+  "installedUi": {
+    "ok": true,
+    "host": "IdeapadS81",
+    "installedVersion": "0.6.1-1",
+    "svgVisibleInSidebar": true,
+    "pid": 321415,
+    "exe": "/usr/bin/tanatl"
+  },
+  "primaryAndMirrorVersion": "0.6.1-1",
+  "publicDatabaseHashesMatch": true
+}
