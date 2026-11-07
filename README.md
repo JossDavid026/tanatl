@@ -1,8 +1,15 @@
-# Fluent Explorer · Rust + Tauri
+# Tanatl · Rust + Tauri
+
+**Tanatl** («canasta» en náhuatl) es el explorador de archivos de DVG OS. Hasta la 0.5 se llamó Fluent Explorer.
 
 Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progresivamente desde Electron a **Tauri 2 + Rust**. Conserva el diseño inspirado en Windows 11 y agrega temas **Claro, Oscuro y DVG OS** (carbón, carmín y oro).
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
+
+## Versión 0.6.0: ahora se llama Tanatl
+
+- Ejecutable `tanatl`, aplicación `com.dvguzman.tanatl` (app_id/WM_CLASS y .desktop) y paquete `tanatl`, que reemplaza a `fluent-explorer`. El paquete conserva los comandos `fluent-explorer` y `fluent-explorer-tauri` y un .desktop oculto con el nombre viejo para atajos y docks existentes.
+- Al iniciar, si solo existe `~/.config/fluent-explorer-tauri` (o la caché), se renombra a `~/.config/tanatl` y en su lugar queda un enlace, para que las rutas guardadas sigan valiendo. Si hay un montaje SSHFS activo dentro de la carpeta vieja, no se mueve y se sigue usando hasta que se desmonte.
 
 ## Versión 0.5.0
 

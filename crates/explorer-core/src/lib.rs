@@ -1,4 +1,4 @@
-//! Blocking, framework independent backend for Fluent Explorer.
+//! Blocking, framework independent backend for Tanatl (formerly Fluent Explorer).
 //! Call from a worker thread; filesystem and desktop processes may block.
 mod actions;
 mod clipboard;
@@ -15,9 +15,14 @@ mod transfers;
 
 use serde_json::{json, Value};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+
+/// Carpeta propia dentro de ~/.config y ~/.cache.
+pub const APP_DIR: &str = "tanatl";
+/// Nombre anterior (Fluent Explorer, hasta 0.5.x).
+pub const LEGACY_APP_DIR: &str = "fluent-explorer-tauri";
 
 pub struct ExplorerCore {
     pub home_dir: PathBuf,
@@ -33,12 +38,10 @@ pub struct ExplorerCore {
 impl ExplorerCore {
     pub fn new() -> Result<Self, String> {
         let home = dirs::home_dir().ok_or("La carpeta personal no está disponible")?;
-        let config = dirs::config_dir()
-            .ok_or("La carpeta de configuración no está disponible")?
-            .join("fluent-explorer-tauri");
-        let cache = dirs::cache_dir()
-            .ok_or("La carpeta de caché no está disponible")?
-            .join("fluent-explorer-tauri");
+        let config = app_dir(
+            &dirs::config_dir().ok_or("La carpeta de configuración no está disponible")?,
+        );
+        let cache = app_dir(&dirs::cache_dir().ok_or("La carpeta de caché no está disponible")?);
         Self::with_dirs(home, config, cache)
     }
 
@@ -222,6 +225,65 @@ impl ExplorerCore {
     }
 }
 
+/// Carpeta de la aplicación dentro de `base`, migrando la de Fluent Explorer.
+///
+/// Si solo existe la carpeta antigua, se renombra y en su lugar queda un enlace a la
+/// nueva, para que rutas guardadas con el nombre viejo (montajes SSHFS, accesos)
+/// sigan funcionando. Si hay algo montado dentro de ella (los montajes SSHFS viven
+/// en la configuración y sobreviven al cierre) no se toca y se sigue usando.
+pub fn app_dir(base: &Path) -> PathBuf {
+    migrate_app_dir(base, &mounts_under, |from, to| std::fs::rename(from, to))
+}
+
+fn migrate_app_dir(
+    base: &Path,
+    has_mounts: &dyn Fn(&Path) -> bool,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> PathBuf {
+    let new = base.join(APP_DIR);
+    let old = base.join(LEGACY_APP_DIR);
+    if new.exists() || old.is_symlink() || !old.is_dir() {
+        return new;
+    }
+    if has_mounts(&old) || rename(&old, &new).is_err() {
+        return old;
+    }
+    // Sin el enlace solo se pierde la compatibilidad con rutas viejas; no es fatal.
+    let _ = std::os::unix::fs::symlink(APP_DIR, &old);
+    new
+}
+
+/// ¿Hay algún punto de montaje en `dir` o debajo? Lee /proc/self/mountinfo.
+fn mounts_under(dir: &Path) -> bool {
+    let Ok(info) = std::fs::read_to_string("/proc/self/mountinfo") else {
+        return true; // sin poder comprobarlo, mejor no mover nada
+    };
+    info.lines()
+        .filter_map(|line| line.split(' ').nth(4))
+        .map(unescape_mountinfo)
+        .any(|point| Path::new(&point).starts_with(dir))
+}
+
+/// mountinfo escapa espacio, tabulador, salto de línea y `\` como `\ooo` octal.
+fn unescape_mountinfo(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 4 <= bytes.len() {
+            let digits = std::str::from_utf8(&bytes[i + 1..i + 4]).unwrap_or("");
+            if let Ok(code) = u8::from_str_radix(digits, 8) {
+                out.push(code);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub(crate) fn string_arg(args: &[Value], index: usize) -> Result<&str, String> {
     args.get(index)
         .and_then(Value::as_str)
@@ -234,6 +296,60 @@ pub(crate) fn string_arg(args: &[Value], index: usize) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_dir_migrates_legacy_folder_and_leaves_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join(LEGACY_APP_DIR);
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("prefs.json"), "{}").unwrap();
+        let dir = migrate_app_dir(temp.path(), &|_| false, |a, b| std::fs::rename(a, b));
+        assert_eq!(dir, temp.path().join(APP_DIR));
+        assert_eq!(std::fs::read_to_string(dir.join("prefs.json")).unwrap(), "{}");
+        assert!(old.is_symlink());
+        assert_eq!(std::fs::read_to_string(old.join("prefs.json")).unwrap(), "{}");
+        // Una segunda vez ya no hay nada que mover.
+        assert_eq!(
+            migrate_app_dir(temp.path(), &|_| panic!("no debe revisar montajes"), |_, _| panic!()),
+            dir
+        );
+    }
+
+    #[test]
+    fn app_dir_keeps_legacy_folder_with_mounts_or_failed_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join(LEGACY_APP_DIR);
+        std::fs::create_dir(&old).unwrap();
+        assert_eq!(migrate_app_dir(temp.path(), &|_| true, |_, _| panic!()), old);
+        let failed = migrate_app_dir(temp.path(), &|_| false, |_, _| {
+            Err(std::io::Error::other("ocupado"))
+        });
+        assert_eq!(failed, old);
+        assert!(old.is_dir() && !old.is_symlink());
+        assert!(!temp.path().join(APP_DIR).exists());
+    }
+
+    #[test]
+    fn app_dir_prefers_existing_new_folder_and_fresh_installs() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            migrate_app_dir(temp.path(), &|_| panic!(), |_, _| panic!()),
+            temp.path().join(APP_DIR)
+        );
+        std::fs::create_dir(temp.path().join(APP_DIR)).unwrap();
+        std::fs::create_dir(temp.path().join(LEGACY_APP_DIR)).unwrap();
+        assert_eq!(
+            migrate_app_dir(temp.path(), &|_| panic!(), |_, _| panic!()),
+            temp.path().join(APP_DIR)
+        );
+    }
+
+    #[test]
+    fn mountinfo_fields_are_unescaped() {
+        assert_eq!(unescape_mountinfo("/home/a\\040b/x\\134y"), "/home/a b/x\\y");
+        assert_eq!(unescape_mountinfo("/plain"), "/plain");
+        assert_eq!(unescape_mountinfo("/end\\04"), "/end\\04");
+    }
 
     #[test]
     fn network_disconnect_waits_for_transfer_cancellation() {

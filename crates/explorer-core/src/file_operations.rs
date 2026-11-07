@@ -1100,6 +1100,7 @@ fn delete_target(core: &ExplorerCore, path: &str) -> Result<PathBuf, String> {
             ".gnupg",
             ".config",
             ".local/share/fluent-explorer-tauri",
+            ".local/share/tanatl",
         ]
         .iter()
         .any(|path| candidate.starts_with(home.join(path)))

@@ -1,8 +1,8 @@
 {
-  "name": "fluent-explorer-tauri",
-  "version": "0.5.0",
+  "name": "tanatl",
+  "version": "0.6.0",
   "private": true,
-  "description": "Fluent Explorer para Linux, migraci\u00f3n a Rust y Tauri",
+  "description": "Tanatl, explorador de archivos de DVG OS (Rust y Tauri)",
   "license": "MIT",
   "scripts": {
     "start": "tauri dev",

@@ -65,7 +65,7 @@ def wait_for(path, process, timeout=30):
 def main():
     artifacts = REPO / '.artifacts'
     artifacts.mkdir(exist_ok=True)
-    binary = Path(os.environ.get('FLUENT_BINARY', REPO / 'src-tauri/target/debug/fluent-explorer-tauri'))
+    binary = Path(os.environ.get('FLUENT_BINARY', REPO / 'src-tauri/target/debug/tanatl'))
     processes = []
     with tempfile.TemporaryDirectory(prefix='fluent-drag-') as temporary, (artifacts / 'drag-runtime.log').open('w') as log:
         root = Path(temporary)

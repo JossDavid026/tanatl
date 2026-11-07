@@ -1,4 +1,4 @@
-/* Tauri adapter for the original Fluent Explorer renderer. No Node/Electron runtime. */
+/* Tauri adapter for the Tanatl renderer (derived from Fluent Explorer). No Node/Electron runtime. */
 (() => {
   'use strict';
   const showError = (error, warning=false) => {
@@ -41,7 +41,7 @@
   addEventListener('unhandledrejection', event => { showError(event.reason); event.preventDefault(); });
   const tauri = window.__TAURI__;
   if (!tauri?.core || !tauri?.window || !tauri?.event) {
-    addEventListener('DOMContentLoaded', () => showError('Abre Fluent Explorer desde la aplicación Tauri. El puente nativo no está disponible.'));
+    addEventListener('DOMContentLoaded', () => showError('Abre Tanatl desde la aplicación. El puente nativo no está disponible.'));
     return;
   }
   const invoke = tauri.core.invoke;

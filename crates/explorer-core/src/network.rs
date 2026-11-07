@@ -373,7 +373,7 @@ fn mount(loc: &Location) -> Value {
                 }
                 thread::sleep(Duration::from_millis(50));
             }
-            failure("nofuse", "GVfs conectó, pero no expuso una carpeta local. Instala/activa gvfs-fuse para navegar desde Fluent Explorer.")
+            failure("nofuse", "GVfs conectó, pero no expuso una carpeta local. Instala/activa gvfs-fuse para navegar desde Tanatl.")
         }
     }
 }

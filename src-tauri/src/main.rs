@@ -238,7 +238,7 @@ fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
 fn main() {
     // Mismo nombre que el .desktop: así Wayland (app_id) y X11 (WM_CLASS) agrupan la
     // ventana con su lanzador sin importar cómo se haya llamado el binario.
-    gtk::glib::set_prgname(Some("com.dvguzman.fluent-explorer"));
+    gtk::glib::set_prgname(Some("com.dvguzman.tanatl"));
     let core = {
         #[cfg(any(debug_assertions, feature = "qa"))]
         if let Ok(root) = std::env::var("FLUENT_SMOKE_ROOT") {
@@ -250,7 +250,7 @@ fn main() {
         #[cfg(not(any(debug_assertions, feature = "qa")))]
         ExplorerCore::new()
     }
-    .expect("No se pudieron preparar las carpetas de Fluent Explorer");
+    .expect("No se pudieron preparar las carpetas de Tanatl");
     let runtime = Arc::new(Runtime {
         core: Arc::new(core),
         searches: Mutex::new(HashMap::new()),
@@ -370,5 +370,5 @@ fn main() {
     ]);
     builder
         .run(tauri::generate_context!())
-        .expect("No se pudo iniciar Fluent Explorer");
+        .expect("No se pudo iniciar Tanatl");
 }

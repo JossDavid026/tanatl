@@ -61,7 +61,7 @@ def pdf():
     return content
 
 def main():
-    binary = Path(os.environ.get('FLUENT_BINARY', REPO / 'src-tauri/target/debug/fluent-explorer-tauri'))
+    binary = Path(os.environ.get('FLUENT_BINARY', REPO / 'src-tauri/target/debug/tanatl'))
     if not binary.is_file():
         raise SystemExit('Run npm run build:debug first')
     artifacts = REPO / '.artifacts'
