@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "explorer-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1068,20 +1068,6 @@ name = "float-cmp"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
-
-[[package]]
-name = "tanatl"
-version = "0.6.0"
-dependencies = [
- "explorer-core",
- "gtk",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-single-instance",
- "url",
-]
 
 [[package]]
 name = "fnv"
@@ -3597,6 +3583,20 @@ dependencies = [
  "pkg-config",
  "toml 0.8.2",
  "version-compare",
+]
+
+[[package]]
+name = "tanatl"
+version = "0.6.1"
+dependencies = [
+ "explorer-core",
+ "gtk",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-single-instance",
+ "url",
 ]
 
 [[package]]

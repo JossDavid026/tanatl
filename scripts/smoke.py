@@ -81,7 +81,7 @@ def main():
         (files / 'nested/needle.txt').write_text('recursive match')
         (files / 'sample.png').write_bytes(png())
         (files / 'unsupported.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
-        (files / 'vector.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32"><rect width="48" height="32" fill="#a61b24"/></svg>')
+        (files / 'vector.svg').write_text('<?xml version="1.0" standalone="no"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32"><rect width="48" height="32" fill="#a61b24"/></svg>')
         (files / 'corrupt.png').write_bytes(b'not an image')
         if shutil.which('magick'):
             subprocess.run(['magick','-size','48x32','-delay','10','xc:#a61b24','-size','48x32','-delay','10','xc:#d9ae54','-loop','0',str(files/'animation.gif')],check=True,timeout=10)

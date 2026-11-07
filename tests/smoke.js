@@ -106,6 +106,15 @@
     check('Both image preview modes can coexist',QuickPreview.isOpen()&&QuickPreview.isLargeOpen()&&document.getElementById('quick-preview-large-image').width===48&&document.getElementById('quick-preview-image').width===48);
     document.getElementById('quick-preview-large-close').click();
     check('Closing large image releases its pixels but keeps the sidebar',!QuickPreview.isLargeOpen()&&!document.getElementById('quick-preview-large-image')&&document.getElementById('quick-preview-image').width===48);
+    selectPreview('vector.svg');
+    await waitFor(()=>previewName()==='vector.svg'&&document.getElementById('quick-preview-image'),'SVG with DOCTYPE sidebar preview');
+    check('SVG with standard DOCTYPE renders in the sidebar',document.getElementById('quick-preview-image').width===48);
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:' ',code:'Space',bubbles:true}));
+    await waitFor(()=>document.getElementById('quick-preview-large-image'),'SVG with DOCTYPE large preview');
+    check('SVG with standard DOCTYPE renders in the large preview',document.getElementById('quick-preview-large-image').width===48);
+    document.getElementById('quick-preview-large-close').click();
+    selectPreview('sample.png');
+    await waitFor(()=>previewName()==='sample.png'&&document.getElementById('quick-preview-image'),'restore PNG preview');
     const imageIndex=ct().filtered.findIndex(entry=>entry.name==='sample.png'),previousName=ct().filtered[Math.max(0,imageIndex-1)].name;
     focusedPane().el.tabIndex=0;focusedPane().el.focus();
     focusedPane().el.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));

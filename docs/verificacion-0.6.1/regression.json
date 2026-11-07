@@ -1,0 +1,16 @@
+{
+  "host": "IdeapadS81",
+  "date": "2026-11-07",
+  "before": "Installed Tanatl 0.6.0: XML with DTD detected in the sidebar for the SVG in Downloads",
+  "afterCore": [
+    "getThumb: OK",
+    "imageBytes: OK",
+    "quickPreview: OK"
+  ],
+  "tests": {
+    "core": 117,
+    "ignoredExternalIntegrations": 3,
+    "frontend": "passed",
+    "cargoCheck": "passed"
+  }
+}

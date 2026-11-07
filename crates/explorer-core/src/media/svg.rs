@@ -1,17 +1,65 @@
 //! A deliberately bounded SVG subset, rasterized before it reaches WebKit.
 use super::check_dimensions;
 use image::{DynamicImage, RgbaImage};
+use std::borrow::Cow;
 
 const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SVG_NODES: u32 = 20_000;
+
+// Many vector exporters include the SVG 1.1 PUBLIC declaration. It is only
+// metadata: discard it without resolving its URL. Internal subsets/entities
+// remain forbidden, as they can expand input far beyond our byte/node limits.
+fn without_doctype(text: &str) -> Result<Cow<'_, str>, String> {
+    let mut rest = text.trim_start_matches('\u{feff}');
+    loop {
+        rest = rest.trim_start();
+        let terminator = if rest.starts_with("<?") {
+            "?>"
+        } else if rest.starts_with("<!--") {
+            "-->"
+        } else {
+            break;
+        };
+        let end = rest
+            .find(terminator)
+            .ok_or("El encabezado SVG no es válido")?;
+        rest = &rest[end + terminator.len()..];
+    }
+    if !rest.starts_with("<!DOCTYPE") {
+        return Ok(Cow::Borrowed(text));
+    }
+    let start = text.len() - rest.len();
+    let mut quote = None;
+    for (index, character) in rest.char_indices().skip(9) {
+        if let Some(delimiter) = quote {
+            if character == delimiter {
+                quote = None;
+            }
+        } else {
+            match character {
+                '\'' | '"' => quote = Some(character),
+                '[' => return Err("Las entidades y DTD internas SVG están desactivadas".into()),
+                '>' => {
+                    let mut clean = String::with_capacity(text.len());
+                    clean.push_str(&text[..start]);
+                    clean.push_str(&rest[index + 1..]);
+                    return Ok(Cow::Owned(clean));
+                }
+                _ => {}
+            }
+        }
+    }
+    Err("La declaración DOCTYPE del SVG no es válida".into())
+}
 
 pub(super) fn decode(input: &[u8], side: u32) -> Result<DynamicImage, String> {
     if input.len() > MAX_SVG_BYTES {
         return Err("El SVG supera el límite de 2 MiB".into());
     }
     let text = std::str::from_utf8(input).map_err(|_| "El SVG debe usar UTF-8")?;
+    let text = without_doctype(text)?;
     let document = roxmltree::Document::parse_with_options(
-        text,
+        &text,
         roxmltree::ParsingOptions {
             allow_dtd: false,
             nodes_limit: MAX_SVG_NODES,
@@ -66,7 +114,7 @@ pub(super) fn decode(input: &[u8], side: u32) -> Result<DynamicImage, String> {
             break;
         }
     }
-    let tree = resvg::usvg::Tree::from_str(text, &options)
+    let tree = resvg::usvg::Tree::from_xmltree(&document, &options)
         .map_err(|e| format!("No se pudo decodificar el SVG: {e}"))?;
     let size = tree.size();
     check_dimensions(size.width().ceil() as u32, size.height().ceil() as u32, 0)?;
@@ -85,4 +133,42 @@ pub(super) fn decode(input: &[u8], side: u32) -> Result<DynamicImage, String> {
     let rgba = RgbaImage::from_raw(width, height, pixmap.take())
         .ok_or("Los píxeles del SVG no son válidos")?;
     Ok(DynamicImage::ImageRgba8(rgba))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_svg_doctypes_render_without_loading_a_dtd() {
+        for declaration in [
+            r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">"#,
+            r#"<!DOCTYPE svg SYSTEM 'file:///definitely-not-a-real-dtd'>"#,
+            "<!DOCTYPE svg>",
+        ] {
+            let svg = format!(
+                r#"<?xml version="1.0" standalone="no"?>
+<!-- Exported vector -->
+{declaration}
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32"><rect width="48" height="32" fill="red"/></svg>"#
+            );
+            let image = decode(svg.as_bytes(), 200).unwrap();
+            assert_eq!((image.width(), image.height()), (48, 32));
+            assert_eq!(image.to_rgba8().get_pixel(20, 20).0, [255, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn doctype_entities_and_internal_subsets_remain_disabled() {
+        for declaration in [
+            r#"<!DOCTYPE svg [<!ENTITY a SYSTEM "file:///etc/passwd">]>"#,
+            r#"<!DOCTYPE svg [<!ENTITY a "expanded">]>"#,
+            r#"<!DOCTYPE svg [<!ENTITY % a SYSTEM "https://example.invalid/a">%a;]>"#,
+        ] {
+            let svg = format!(
+                r#"{declaration}<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32"><text>&a;</text></svg>"#
+            );
+            assert!(decode(svg.as_bytes(), 200).is_err());
+        }
+    }
 }

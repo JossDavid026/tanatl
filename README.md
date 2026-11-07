@@ -6,6 +6,10 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
+## Versión 0.6.1: vistas previas SVG
+
+- Los SVG exportados con una declaración DOCTYPE estándar se muestran en miniaturas, Fotos, el panel lateral y la vista grande con Espacio. La declaración se descarta sin cargar recursos externos; entidades y DTD internas siguen desactivadas.
+
 ## Versión 0.6.0: ahora se llama Tanatl
 
 - Ejecutable `tanatl`, aplicación `com.dvguzman.tanatl` (app_id/WM_CLASS y .desktop) y paquete `tanatl`, que reemplaza a `fluent-explorer`. El paquete conserva los comandos `fluent-explorer` y `fluent-explorer-tauri` y un .desktop oculto con el nombre viejo para atajos y docks existentes.
