@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 
 repo=Path(__file__).resolve().parents[1]
@@ -19,16 +20,23 @@ temp=app/'fluent-explorer-tauri.new'
 shutil.copyfile(args.binary,temp);temp.chmod(0o755);temp.replace(binary)
 shutil.copyfile(repo/'icon.svg',app/'icon.svg')
 launchers=data/'applications';launchers.mkdir(parents=True,exist_ok=True)
-quoted=str(binary).replace('\\','\\\\').replace('"','\\"').replace('`','\\`').replace('$','\\$')
+quoted=str(binary).replace('\\','\\\\').replace('"','\\"').replace('`','\\`').replace('$','\\$').replace('%','%%')
+# Some xdg-utils versions cannot resolve a quoted Exec when querying defaults.
+# Plain paths need no quotes; paths with spaces or reserved characters still do.
+command=quoted if re.fullmatch(r'[/\w.+:@%=-]+',quoted) else f'"{quoted}"'
 (launchers/'com.dvguzman.fluent-explorer.desktop').write_text(f'''[Desktop Entry]
 Type=Application
-Name=Fluent Explorer Tauri
-Comment=Gestor de archivos con temas Claro, Oscuro y DVG OS
-Exec="{quoted}"
+Name=Explorador de archivos
+GenericName=Gestor de archivos
+Comment=Pestañas, dos paneles, vista previa y carpetas de red
+Exec={command} %U
 Icon={app/'icon.svg'}
 Terminal=false
 Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=archivos;carpetas;explorador;files;folders;
 StartupNotify=true
+StartupWMClass=com.dvguzman.fluent-explorer
 ''')
 config=Path(os.environ.get('XDG_CONFIG_HOME',Path.home()/'.config'))/'fluent-explorer-tauri'
 config.mkdir(parents=True,exist_ok=True)
