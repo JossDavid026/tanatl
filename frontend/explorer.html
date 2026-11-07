@@ -209,6 +209,19 @@ async function init(){
   if(settings.previewPane!==false){syncPreviewSelection();QuickPreview.open();}
   await NetworkManagement.refresh();
   await Transfers.refresh();
+  // Carpetas pedidas al abrir (xdg-open, «Abrir carpeta») y las que lleguen después
+  // desde otra llamada, porque solo hay una instancia.
+  await openRequestedFolders();
+  api.onOpenPaths?.(()=>openRequestedFolders().catch(showAppError));
+}
+async function openRequestedFolders(){
+  const folders=await api.takeOpenRequests?.()||[];
+  for(const folder of folders){
+    const current=tabs.find(t=>t.id===panes[focusedPaneIdx]?.tabId);
+    if(current?.path===folder)continue;
+    await assignTabToPane(focusedPaneIdx,newTab(folder));
+  }
+  if(folders.length)saveSessionSoon();
 }
 function applyTheme(){document.body.classList.remove('dark','dvg');if(['dark','dvg'].includes(settings.theme))document.body.classList.add(settings.theme)}
 

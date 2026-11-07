@@ -7,7 +7,7 @@ use explorer_core::ExplorerCore;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -23,6 +23,38 @@ struct Runtime {
     // Decode at most one media batch at a time, even across Photos windows.
     media_gate: Arc<tauri::async_runtime::Mutex<()>>,
     cache_gate: Arc<tauri::async_runtime::Mutex<()>>,
+}
+
+/// Carpetas pedidas desde fuera (xdg-open, «Abrir carpeta», el lanzador) que la
+/// ventana principal todavía no abre. Las toma `take_open_requests`.
+#[derive(Default)]
+struct OpenRequests(Mutex<Vec<String>>);
+
+/// Convierte argumentos de línea de comandos (rutas o URI file://, relativas a `cwd`)
+/// en carpetas existentes. Un archivo abre su carpeta; lo que no es local se ignora.
+fn folders_from_args<I: IntoIterator<Item = String>>(args: I, cwd: &Path) -> Vec<String> {
+    args.into_iter()
+        .filter(|arg| !arg.is_empty() && !arg.starts_with('-'))
+        .filter_map(|arg| {
+            let path = if arg.contains("://") {
+                url::Url::parse(&arg).ok()?.to_file_path().ok()?
+            } else {
+                PathBuf::from(&arg)
+            };
+            let path = std::fs::canonicalize(cwd.join(path)).ok()?;
+            let folder = if path.is_dir() {
+                path
+            } else {
+                path.parent()?.to_path_buf()
+            };
+            folder.to_str().map(str::to_owned)
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn take_open_requests(requests: State<'_, OpenRequests>) -> Vec<String> {
+    std::mem::take(&mut *requests.0.lock().unwrap())
 }
 
 #[tauri::command]
@@ -202,6 +234,9 @@ fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
 }
 
 fn main() {
+    // Mismo nombre que el .desktop: así Wayland (app_id) y X11 (WM_CLASS) agrupan la
+    // ventana con su lanzador sin importar cómo se haya llamado el binario.
+    gtk::glib::set_prgname(Some("com.dvguzman.fluent-explorer"));
     let core = {
         #[cfg(any(debug_assertions, feature = "qa"))]
         if let Ok(root) = std::env::var("FLUENT_SMOKE_ROOT") {
@@ -222,8 +257,39 @@ fn main() {
         media_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
         cache_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
     });
-    let builder = tauri::Builder::default()
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let requested = folders_from_args(std::env::args().skip(1), &cwd);
+    // Las pruebas aisladas abren su propia instancia aunque haya otra abierta.
+    #[cfg(any(debug_assertions, feature = "qa"))]
+    let isolated = std::env::var_os("FLUENT_SMOKE_REPORT").is_some();
+    #[cfg(not(any(debug_assertions, feature = "qa")))]
+    let isolated = false;
+    let builder = tauri::Builder::default();
+    // Una sola instancia: otra llamada (p. ej. xdg-open de una carpeta) pasa sus
+    // rutas a la ventana abierta y termina. Sin rutas, abre la carpeta personal.
+    let builder = if isolated {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let mut folders = folders_from_args(argv.into_iter().skip(1), Path::new(&cwd));
+            if folders.is_empty() {
+                folders.extend(std::env::var("HOME").ok());
+            }
+            app.state::<OpenRequests>()
+                .0
+                .lock()
+                .unwrap()
+                .extend(folders);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            let _ = app.emit_to("main", "fx:open-paths", ());
+        }))
+    };
+    let builder = builder
         .manage(runtime)
+        .manage(OpenRequests(Mutex::new(requested)))
         .manage(native_drag::Registry::default())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -267,6 +333,7 @@ fn main() {
             open_photos,
             prepare_drag,
             cancel_drag,
+            take_open_requests,
             smoke_report
         ])
         .on_page_load(|window, payload| {
@@ -290,7 +357,8 @@ fn main() {
         search_cancel,
         open_photos,
         prepare_drag,
-        cancel_drag
+        cancel_drag,
+        take_open_requests
     ]);
     builder
         .run(tauri::generate_context!())

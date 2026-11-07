@@ -106,6 +106,8 @@
     onSearchProgress: cb => subscribe('search:progress', cb),
     onSearchDone: cb => subscribe('search:done', cb),
     onRefresh: cb => subscribe('fx:refresh', cb),
+    takeOpenRequests: () => invoke('take_open_requests'),
+    onOpenPaths: cb => subscribe('fx:open-paths', cb),
     nativeDrag: (paths, immediate=true) => invoke('prepare_drag', {paths:Array.isArray(paths)?paths:[paths],immediate}).catch(showError),
     cancelNativeDrag: () => invoke('cancel_drag').catch(showError),
     onNativeDrag: cb => subscribe('native-drag',cb),

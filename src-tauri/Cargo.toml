@@ -1,6 +1,6 @@
 [package]
 name = "fluent-explorer-tauri"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 description = "Fluent Explorer desktop shell"
 license = "MIT"
@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
 serde_json = "1"
 explorer-core = { path = "../crates/explorer-core" }
 url = "2"
