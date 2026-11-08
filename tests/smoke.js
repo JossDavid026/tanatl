@@ -38,6 +38,15 @@
     for(let i=0;i<50&&!ct().entries.some(entry=>entry.name==='desktop-fixture.txt');i++)await sleep(50);
     check('Escritorio sidebar click opens the real folder',ct().path===root+'/Escritorio'&&ct().entries.some(entry=>entry.name==='desktop-fixture.txt'));
     await nav(root);
+    const tabsBeforeSidebarMenu=tabs.length;
+    [...document.querySelectorAll('#sidebar .si')].find(element=>element.textContent.trim()==='Escritorio').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:120}));
+    const sidebarNewTab=[...document.querySelectorAll('#ctx .ci')].find(element=>element.textContent.includes('Abrir en nueva pestaña'));
+    check('Sidebar folder right-click offers a new tab',document.getElementById('ctx').style.display==='block'&&!!sidebarNewTab);
+    sidebarNewTab.click();
+    for(let i=0;i<50&&ct().path!==root+'/Escritorio';i++)await sleep(50);
+    check('Sidebar new tab opens the folder in another tab',tabs.length===tabsBeforeSidebarMenu+1&&ct().path===root+'/Escritorio'&&document.getElementById('ctx').style.display==='none');
+    closeTab(ct().id);await sleep(100);
+    await nav(root);
     document.querySelector('.vt button:nth-child(2)').click(); await sleep(100);
     check('Toolbar click works under shipped CSP', ct().vm==='list');
     document.querySelector('.vt button:first-child').click(); await sleep(100);

@@ -577,6 +577,14 @@ function editAddress(){
   inp.addEventListener('blur',()=>{ setTimeout(()=>{ if(document.getElementById('addrInput'))renderABar(); }, 120); });
 }
 
+// Sidebar folders: right-click menu and middle-click → new tab, like folders in the file list.
+function sbFolderAttrs(p){return ` oncontextmenu="showSbCtx(event,'${esc(p)}')" onauxclick="if(event.button===1){event.preventDefault();addTab('${esc(p)}')}"`;}
+function showSbCtx(ev,path){ev.preventDefault();ev.stopPropagation();const m=document.getElementById('ctx');let h='';
+h+=`<button class="ci" onclick="nav('${esc(path)}');hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
+h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${DvgIcons.action('add')} Abrir en nueva pestaña</button>`;
+h+=`<button class="ci" onclick="api.openTerminal('${esc(path)}');hideCtx()">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
+h+='<div class="csp"></div>';h+=`<button class="ci" onclick="showProps('${esc(path)}')">${DvgIcons.action('info')} Propiedades</button>`;
+m.innerHTML=h;m.style.maxHeight='';m.style.left=Math.min(ev.clientX,innerWidth-220)+'px';m.style.top=Math.min(ev.clientY,innerHeight-160)+'px';m.style.display='block'}
 function renderSB(){
   const t=ct(),sb=document.getElementById('sidebar');
   const quick=[{n:'Inicio',i:'folder-home',p:qp.home},{n:'Escritorio',i:'computer',p:qp.desktop},{n:'Documentos',i:'folder-documents',p:qp.documents},{n:'Descargas',i:'folder-downloads',p:qp.downloads},{n:'Música',i:'folder-music',p:qp.music},{n:'Imágenes',i:'folder-pictures',p:qp.pictures},{n:'Videos',i:'folder-videos',p:qp.videos},{n:'Papelera',i:'trash',p:qp.trash}];
@@ -584,17 +592,17 @@ function renderSB(){
   for(const q of quick){
     if(!q.p)continue;
     const name=q.p===qp.home||q.p===qp.trash?q.n:(q.p.split('/').filter(Boolean).pop()||q.n);
-    h+=`<div class="si${t.path===q.p?' a':''}" onclick="${q.p===qp.trash?'FileTools.trash()':`nav('${esc(q.p)}')`}"><span class="ico">${DvgIcons.asset(q.i)}</span>${escAttr(name)}</div>`;
+    h+=`<div class="si${t.path===q.p?' a':''}" onclick="${q.p===qp.trash?'FileTools.trash()':`nav('${esc(q.p)}')`}"${q.p===qp.trash?'':sbFolderAttrs(q.p)}><span class="ico">${DvgIcons.asset(q.i)}</span>${escAttr(name)}</div>`;
   }
   h+=`<div class="st">Favoritos <button title="Agregar favorito" aria-label="Agregar favorito" onclick="addFav()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<bm.favourites.length;i++){
     const f=bm.favourites[i],n=f.split('/').filter(Boolean).pop()||'/';
-    h+=`<div class="si${t.path===f?' a':''}" onclick="nav('${esc(f)}')"><span class="ico">${DvgIcons.asset('folder-favorite')}</span>${escAttr(n)}<span class="rm" title="Quitar favorito" onclick="event.stopPropagation();rmFav(${i})">${DvgIcons.action('close')}</span></div>`;
+    h+=`<div class="si${t.path===f?' a':''}" onclick="nav('${esc(f)}')"${sbFolderAttrs(f)}><span class="ico">${DvgIcons.asset('folder-favorite')}</span>${escAttr(n)}<span class="rm" title="Quitar favorito" onclick="event.stopPropagation();rmFav(${i})">${DvgIcons.action('close')}</span></div>`;
   }
   h+=`<div class="st">Marcadores <button title="Agregar marcador" aria-label="Agregar marcador" onclick="addBm()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<bm.bookmarks.length;i++){
     const b2=bm.bookmarks[i],n=b2.split('/').filter(Boolean).pop()||'/';
-    h+=`<div class="si${t.path===b2?' a':''}" onclick="nav('${esc(b2)}')"><span class="ico">${DvgIcons.action('bookmark')}</span>${escAttr(n)}<span class="rm" title="Quitar marcador" onclick="event.stopPropagation();rmBmk(${i})">${DvgIcons.action('close')}</span></div>`;
+    h+=`<div class="si${t.path===b2?' a':''}" onclick="nav('${esc(b2)}')"${sbFolderAttrs(b2)}><span class="ico">${DvgIcons.action('bookmark')}</span>${escAttr(n)}<span class="rm" title="Quitar marcador" onclick="event.stopPropagation();rmBmk(${i})">${DvgIcons.action('close')}</span></div>`;
   }
   h+=`<div class="st">Red <button title="Conectar carpeta de red" aria-label="Conectar carpeta de red" onclick="showNetDlg()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<netLoc.locations.length;i++){
@@ -606,7 +614,7 @@ function renderSB(){
     h+=`<button onclick="rmNet(${i})" title="Quitar acceso guardado" aria-label="Quitar acceso ${escAttr(nl.name||nl.host)}">${DvgIcons.action('close')}</button></div></div>`;
   }
   h+='<div class="st" style="margin-top:8px">Sistema</div>';
-  h+=`<div class="si" onclick="nav('/')"><span class="ico">${DvgIcons.asset('drive')}</span>Raíz (/)</div>`;
+  h+=`<div class="si" onclick="nav('/')"${sbFolderAttrs('/')}><span class="ico">${DvgIcons.asset('drive')}</span>Raíz (/)</div>`;
   sb.innerHTML=h;
   window.FileTools?.appendDevices(sb);
 }
@@ -641,7 +649,7 @@ function buildContent(pane){
       const data=`data-name="${escAttr(e.name)}" data-path="${escAttr(e.path)}" data-isdir="${e.isDirectory?1:0}"${isResult?` title="${escAttr(e.searchLoc+' › '+e.name)}"`:''}`;
       // External drops (from Nemo/desktop) onto a folder tile still use HTML5 DnD.
       const dropAttr=e.isDirectory?`ondragover="dov(event)" ondragleave="dlv(event)" ondrop="drp(event,'${p}')"`:''
-      const click=`onclick="event.stopPropagation();sel(event,'${esc(e.name)}')" ondblclick="openItem('${p}',${!!e.isDirectory},${!!e.isImage})" oncontextmenu="showCtx(event,'${p}',${!!e.isDirectory},${!!e.isImage},${!!e.isVideo})"`;
+      const click=`onclick="event.stopPropagation();sel(event,'${esc(e.name)}')" ondblclick="openItem('${p}',${!!e.isDirectory},${!!e.isImage})" oncontextmenu="showCtx(event,'${p}',${!!e.isDirectory},${!!e.isImage},${!!e.isVideo})"${e.isDirectory?` onauxclick="if(event.button===1){event.preventDefault();addTab('${p}')}"`:''}`;
       const hasThumb=e.isImage||e.isVideo;
       const cachedUrl=hasThumb?thumbCache[e.path]:null;
       // NOTE: no loading="lazy" — we lazy-load via IntersectionObserver already, and lazy + the
