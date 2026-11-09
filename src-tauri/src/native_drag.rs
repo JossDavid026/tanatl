@@ -232,7 +232,11 @@ pub fn install(window: &WebviewWindow) -> tauri::Result<()> {
                 gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::OTHER_APP, 0),
                 gtk::TargetEntry::new("text/plain", gtk::TargetFlags::OTHER_APP, 1),
             ]);
-            let _ = started.emit("native-drag", json!({"phase":"started","action":"copy"}));
+            let _ = started.emit_to(
+                started.label(),
+                "native-drag",
+                json!({"phase":"started","action":"copy"}),
+            );
             // Offer COPY only. The receiver owns its copy and this app never deletes a source.
             if let Some(context) = widget.drag_begin_with_coordinates(
                 &targets,
@@ -245,7 +249,11 @@ pub fn install(window: &WebviewWindow) -> tauri::Result<()> {
                 context.drag_set_icon_name("text-x-generic", 0, 0);
             } else {
                 *motion.borrow_mut() = Gesture::default();
-                let _ = started.emit("native-drag", json!({"phase":"ended","action":"copy"}));
+                let _ = started.emit_to(
+                    started.label(),
+                    "native-drag",
+                    json!({"phase":"ended","action":"copy"}),
+                );
             }
             glib::Propagation::Stop
         });
@@ -264,7 +272,11 @@ pub fn install(window: &WebviewWindow) -> tauri::Result<()> {
             let ours = !ended.borrow().uris.is_empty();
             *ended.borrow_mut() = Gesture::default();
             if ours {
-                let _ = emitter.emit("native-drag", json!({"phase":"ended","action":"copy"}));
+                let _ = emitter.emit_to(
+                    emitter.label(),
+                    "native-drag",
+                    json!({"phase":"ended","action":"copy"}),
+                );
             }
         });
     })

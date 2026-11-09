@@ -2,6 +2,7 @@
 
 mod desktop;
 mod native_drag;
+mod windows;
 use desktop::take_file_requests;
 use native_drag::{cancel_drag, prepare_drag};
 
@@ -22,6 +23,7 @@ struct Runtime {
     searches: Mutex<HashMap<String, Arc<AtomicBool>>>,
     photos: Mutex<HashMap<String, Value>>,
     next_photo: AtomicU64,
+    next_window: AtomicU64,
     // Decode at most one media batch at a time, even across Photos windows.
     media_gate: Arc<tauri::async_runtime::Mutex<()>>,
     cache_gate: Arc<tauri::async_runtime::Mutex<()>>,
@@ -153,11 +155,13 @@ fn search_start(
             &cancel,
             |event, mut payload| {
                 payload["id"] = json!(id);
-                let _ = window.emit(&format!("search:{event}"), payload);
+                // Sólo a la ventana que buscó: cada ventana numera sus búsquedas desde cero.
+                let _ = window.emit_to(window.label(), &format!("search:{event}"), payload);
             },
         );
         if let Err(error) = result {
-            let _ = window.emit(
+            let _ = window.emit_to(
+                window.label(),
                 "search:done",
                 json!({"id":id,"count":0,"scanned":0,"capped":false,"error":error}),
             );
@@ -218,6 +222,19 @@ async fn open_photos(
     }
 }
 
+#[tauri::command]
+fn open_window(
+    app: tauri::AppHandle,
+    runtime: State<'_, Arc<Runtime>>,
+    folder: String,
+) -> Result<String, String> {
+    windows::open_secondary(
+        &app,
+        runtime.next_window.fetch_add(1, Ordering::Relaxed),
+        &folder,
+    )
+}
+
 // Integration harness exists only in debug or explicitly opted-in qa builds, with files isolated by scripts/smoke.py.
 #[cfg(any(debug_assertions, feature = "qa"))]
 #[tauri::command]
@@ -256,6 +273,7 @@ fn main() {
         searches: Mutex::new(HashMap::new()),
         photos: Mutex::new(HashMap::new()),
         next_photo: AtomicU64::new(1),
+        next_window: AtomicU64::new(1),
         media_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
         cache_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
     });
@@ -282,11 +300,11 @@ fn main() {
                 .lock()
                 .unwrap()
                 .extend(folders);
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+            // Si la principal ya se cerró, las atiende otra ventana del explorador o una principal nueva.
+            if let Some(window) = windows::ensure_request_target(app) {
+                windows::focus(&window);
+                let _ = window.emit_to(window.label(), "fx:open-paths", ());
             }
-            let _ = app.emit_to("main", "fx:open-paths", ());
         }))
     };
     let builder = builder
@@ -338,6 +356,7 @@ fn main() {
             search_start,
             search_cancel,
             open_photos,
+            open_window,
             prepare_drag,
             cancel_drag,
             take_open_requests,
@@ -364,6 +383,7 @@ fn main() {
         search_start,
         search_cancel,
         open_photos,
+        open_window,
         prepare_drag,
         cancel_drag,
         take_open_requests

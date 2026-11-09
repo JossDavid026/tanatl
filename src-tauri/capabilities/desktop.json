@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
   "description": "Local Explorer and Photos windows only",
-  "windows": ["main", "photos-*"],
+  "windows": ["main", "explorer-*", "photos-*"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",

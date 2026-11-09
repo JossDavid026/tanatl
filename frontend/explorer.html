@@ -181,19 +181,24 @@ async function init(){
   if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];if(!netLoc.locations)netLoc.locations=[];
   if(!memory.cachedFolders)memory.cachedFolders=[];if(!memory.recentPaths)memory.recentPaths=[];
 
-  // Migrate old bookmarks into persistent memory (one-time)
-  if(bm.favourites.length&&!memory.favourites?.length){memory.favourites=[...bm.favourites];memory.bookmarks=[...bm.bookmarks];await api.memorySave(memory)}
-  // Sync persistent memory back to working bookmarks
-  if(memory.favourites?.length&&!bm.favourites.length){bm.favourites=[...memory.favourites];bm.bookmarks=[...(memory.bookmarks||[])];await api.saveCfg('bookmarks',bm)}
+  // The main window owns these one-time migrations and the saved session.
+  if(!api.isSecondaryWindow()){
+    // Migrate old bookmarks into persistent memory (one-time)
+    if(bm.favourites.length&&!memory.favourites?.length){memory.favourites=[...bm.favourites];memory.bookmarks=[...bm.bookmarks];await api.memorySave(memory)}
+    // Sync persistent memory back to working bookmarks
+    if(memory.favourites?.length&&!bm.favourites.length){bm.favourites=[...memory.favourites];bm.bookmarks=[...(memory.bookmarks||[])];await api.saveCfg('bookmarks',bm)}
+  }
+  api.onCfgChanged?.(message=>reloadSharedConfig(message).catch(showAppError));
 
-  // Try to restore last session
-  const session=await api.sessionLoad();
+  // Try to restore last session. Extra windows («Abrir en nueva ventana») start at their folder only.
+  const session=api.isSecondaryWindow()?null:await api.sessionLoad();
+  const startFolder=api.isSecondaryWindow()?new URLSearchParams(location.search).get('folder'):null;
   applyTheme();
   iconSize=settings.iconSize||'md';
 
   // Create the tab objects to restore. Session tabs may be rich objects {path,hist,hi,vm}
   // (current format) or bare path strings (older sessions) — handle both.
-  const restoreTabs=(session&&session.tabs&&session.tabs.length)?session.tabs:[qp.home];
+  const restoreTabs=(session&&session.tabs&&session.tabs.length)?session.tabs:[startFolder||qp.home];
   const ids=restoreTabs.map(s=>{const p=(typeof s==='string')?s:((s&&s.path)||qp.home);return newTab(p,(s&&typeof s==='object')?s:null);});
 
   // Pane 0 (always present)
@@ -216,12 +221,21 @@ async function init(){
   await NetworkManagement.refresh();
   await Transfers.refresh();
   await FileTools.init();
-  api.onFileRequests?.(()=>openFileRequests().catch(showAppError));
-  await openFileRequests();
   // Carpetas pedidas al abrir (xdg-open, «Abrir carpeta») y las que lleguen después
-  // desde otra llamada, porque solo hay una instancia.
-  await openRequestedFolders();
+  // desde otra llamada, porque solo hay una instancia. Las pendientes al arrancar son
+  // de la principal; una ventana extra sólo atiende las que se le envían a ella.
+  api.onFileRequests?.(()=>openFileRequests().catch(showAppError));
+  if(!api.isSecondaryWindow())await openFileRequests();
+  if(!api.isSecondaryWindow())await openRequestedFolders();
   api.onOpenPaths?.(()=>openRequestedFolders().catch(showAppError));
+}
+// Another Explorer window saved shared preferences: reload them so this window never writes back a stale copy.
+async function reloadSharedConfig({key}={}){
+  if(key==='settings'){await settingsSaves;settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();renderTB();}
+  else if(key==='bookmarks'){bm=await api.loadCfg('bookmarks',{favourites:[],bookmarks:[]});if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];renderSB();}
+  else if(key==='networks'){netLoc=await api.loadCfg('networks',{locations:[]});if(!netLoc.locations)netLoc.locations=[];renderSB();}
+  else if(key==='sortprefs'){sortPrefs=await api.loadCfg('sortprefs',{});}
+  else if(key==='memory'){memory=await api.memoryLoad();if(!memory.cachedFolders)memory.cachedFolders=[];if(!memory.recentPaths)memory.recentPaths=[];renderTB();}
 }
 async function openRequestedFolders(){
   const folders=await api.takeOpenRequests?.()||[];
@@ -258,6 +272,7 @@ function applyTheme(){document.body.classList.remove('dark','dvg');if(['dark','d
 function sessionData(){return {tabs:tabs.map(t=>({path:t.path,hist:t.hist,hi:t.hi,vm:t.vm})),split:splitOn,panes:panes.map(p=>tabs.findIndex(t=>t.id===p.tabId))};}
 let sessionWrites=Promise.resolve(),sessionClosing=false,_sessTmr=null;
 function queueSessionSave(data){
+  if(api.isSecondaryWindow())return Promise.resolve(); // the session belongs to the main window
   const snapshot=JSON.parse(JSON.stringify(data));
   const write=sessionWrites.then(async()=>{const r=await api.sessionSave(snapshot);if(r&&r.ok===0)throw new Error('No se pudo guardar la sesión: '+r.error);return r;});
   sessionWrites=write.catch(()=>{}); // A failed save must not block a later retry.
@@ -265,7 +280,8 @@ function queueSessionSave(data){
 }
 function saveSession(){return sessionClosing?sessionWrites:queueSessionSave(sessionData());}
 api.beforeClose(async()=>{
-  if(!await Transfers.beforeClose())return false;
+  // Transfers belong to the whole app: only closing the last Explorer window may cancel them.
+  if(await api.explorerWindowCount()<=1&&!await Transfers.beforeClose())return false;
   await settingsSaves;
   clearTimeout(_sessTmr);sessionClosing=true;
   try{return await queueSessionSave(sessionData());}catch(error){sessionClosing=false;throw error;}
@@ -583,12 +599,68 @@ function editAddress(){
 
 // Sidebar folders: right-click menu and middle-click → new tab, like folders in the file list.
 function sbFolderAttrs(p){return ` oncontextmenu="showSbCtx(event,'${esc(p)}')" onauxclick="if(event.button===1){event.preventDefault();addTab('${esc(p)}')}"`;}
-function showSbCtx(ev,path){ev.preventDefault();ev.stopPropagation();const m=document.getElementById('ctx');let h='';
-h+=`<button class="ci" onclick="nav('${esc(path)}');hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
-h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${DvgIcons.action('add')} Abrir en nueva pestaña</button>`;
-h+=`<button class="ci" onclick="api.openTerminal('${esc(path)}');hideCtx()">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
-h+='<div class="csp"></div>';h+=`<button class="ci" onclick="showProps('${esc(path)}')">${DvgIcons.action('info')} Propiedades</button>`;
-m.innerHTML=h;m.style.maxHeight='';m.style.left=Math.min(ev.clientX,innerWidth-220)+'px';m.style.top=Math.min(ev.clientY,innerHeight-160)+'px';m.style.display='block'}
+// Show the shared #ctx menu at the pointer, kept fully inside the window.
+function placeCtx(m,ev){m.style.maxHeight='';m.style.display='block';m.style.left=Math.max(4,Math.min(ev.clientX,innerWidth-m.offsetWidth-4))+'px';m.style.top=Math.max(4,Math.min(ev.clientY,innerHeight-m.offsetHeight-4))+'px';}
+const ctxHint=text=>`<span style="margin-left:auto;color:var(--t3)">${text}</span>`;
+function showSbCtx(ev,path,extra=''){
+  ev.preventDefault();ev.stopPropagation();
+  const m=document.getElementById('ctx'),p=esc(path),fav=bm.favourites.includes(path),mark=bm.bookmarks.includes(path);
+  let h=`<button class="ci" onclick="nav('${p}');hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
+  h+=`<button class="ci" onclick="addTab('${p}');hideCtx()">${DvgIcons.action('add')} Abrir en nueva pestaña ${ctxHint('Clic central')}</button>`;
+  h+=`<button class="ci" onclick="openInNewWindow('${p}')">${DvgIcons.action('window')} Abrir en nueva ventana</button>`;
+  h+=`<button class="ci" onclick="openInOtherPane('${p}').catch(showAppError)">${DvgIcons.action('split')} ${splitOn?'Abrir en el otro panel':'Abrir en panel dividido'}</button>`;
+  h+='<div class="csp"></div>';
+  h+=`<button class="ci" onclick="api.openTerminal('${p}');hideCtx()">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
+  h+=`<button class="ci" onclick="copyPathText('${p}')">${DvgIcons.action('copy')} Copiar ruta</button>`;
+  h+='<div class="csp"></div>';
+  h+=`<button class="ci" onclick="toggleSavedFolder('favourites','${p}').catch(showAppError)">${DvgIcons.action('star')} ${fav?'Quitar de Favoritos':'Agregar a Favoritos'}</button>`;
+  h+=`<button class="ci" onclick="toggleSavedFolder('bookmarks','${p}').catch(showAppError)">${DvgIcons.action('bookmark')} ${mark?'Quitar de Marcadores':'Agregar a Marcadores'}</button>`;
+  h+=extra;
+  h+=`<div class="csp"></div><button class="ci" onclick="showProps('${p}')">${DvgIcons.action('info')} Propiedades</button>`;
+  m.innerHTML=h;placeCtx(m,ev);
+}
+// Saved network locations: the folder menu once connected, otherwise connect/forget.
+function showNetCtx(ev,i){
+  const nl=netLoc.locations[i];if(!nl)return;
+  const state=NetworkManagement.statusFor(nl),forget=`<button class="ci" onclick="hideCtx();rmNet(${i}).catch(showAppError)">${DvgIcons.action('close')} Quitar acceso guardado</button>`;
+  if(state.state==='connected'&&state.path){
+    const disconnect=state.canUnmount?`<button class="ci" onclick="hideCtx();disconnectNet(${i}).catch(showAppError)">${DvgIcons.action('network')} Desconectar</button>`:'';
+    return showSbCtx(ev,state.path,'<div class="csp"></div>'+disconnect+forget);
+  }
+  ev.preventDefault();ev.stopPropagation();
+  const m=document.getElementById('ctx');
+  m.innerHTML=(state.state==='disconnecting'?'':`<button class="ci" onclick="hideCtx();mountNet(${i}).catch(showAppError)">${DvgIcons.action('network')} Conectar</button><div class="csp"></div>`)+forget;
+  placeCtx(m,ev);
+}
+function showTrashCtx(ev){
+  ev.preventDefault();ev.stopPropagation();
+  const m=document.getElementById('ctx');
+  m.innerHTML=`<button class="ci" onclick="hideCtx();FileTools.trash().catch(showAppError)">${DvgIcons.action('trash')} Abrir papelera</button>`;
+  placeCtx(m,ev);
+}
+function openInNewWindow(p){hideCtx();api.openWindow(p).catch(error=>showAppError('No se pudo abrir la ventana: '+(error?.message||error)));}
+// Show a folder beside the current one: turns the split view on when needed.
+async function openInOtherPane(p){
+  hideCtx();
+  if(!splitOn){
+    splitOn=true;document.getElementById('panes').classList.add('split');
+    createPane(newTab(p));setFocus(panes.length-1);await loadPane(panes.length-1);
+  } else await assignTabToPane(focusedPaneIdx===0?1:0,newTab(p));
+  saveSessionSoon();
+}
+async function copyPathText(p){
+  hideCtx();
+  try{await navigator.clipboard.writeText(p);return;}catch{}
+  // WebKitGTK may refuse the async clipboard; the selection fallback still runs inside the user gesture.
+  const area=document.createElement('textarea');area.value=p;area.style.cssText='position:fixed;left:-9999px;opacity:0';
+  document.body.append(area);area.select();const ok=document.execCommand('copy');area.remove();
+  if(!ok)showAppError('No se pudo copiar la ruta al portapapeles.');
+}
+async function toggleSavedFolder(list,p){
+  hideCtx();const items=bm[list],i=items.indexOf(p);
+  if(i>=0)items.splice(i,1);else items.push(p);
+  await api.saveCfg('bookmarks',bm);memory[list]=items;await api.memorySave(memory);renderSB();
+}
 function renderSB(){
   const t=ct(),sb=document.getElementById('sidebar');
   const quick=[{n:'Inicio',i:'folder-home',p:qp.home},{n:'Escritorio',i:'computer',p:qp.desktop},{n:'Documentos',i:'folder-documents',p:qp.documents},{n:'Descargas',i:'folder-downloads',p:qp.downloads},{n:'Música',i:'folder-music',p:qp.music},{n:'Imágenes',i:'folder-pictures',p:qp.pictures},{n:'Videos',i:'folder-videos',p:qp.videos},{n:'Papelera',i:'trash',p:qp.trash}];
@@ -596,7 +668,7 @@ function renderSB(){
   for(const q of quick){
     if(!q.p)continue;
     const name=q.p===qp.home||q.p===qp.trash?q.n:(q.p.split('/').filter(Boolean).pop()||q.n);
-    h+=`<div class="si${t.path===q.p?' a':''}" onclick="${q.p===qp.trash?'FileTools.trash()':`nav('${esc(q.p)}')`}"${q.p===qp.trash?'':sbFolderAttrs(q.p)}><span class="ico">${DvgIcons.asset(q.i)}</span>${escAttr(name)}</div>`;
+    h+=`<div class="si${t.path===q.p?' a':''}" onclick="${q.p===qp.trash?'FileTools.trash()':`nav('${esc(q.p)}')`}"${q.p===qp.trash?' oncontextmenu="showTrashCtx(event)"':sbFolderAttrs(q.p)}><span class="ico">${DvgIcons.asset(q.i)}</span>${escAttr(name)}</div>`;
   }
   h+=`<div class="st">Favoritos <button title="Agregar favorito" aria-label="Agregar favorito" onclick="addFav()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<bm.favourites.length;i++){
@@ -612,7 +684,7 @@ function renderSB(){
   for(let i=0;i<netLoc.locations.length;i++){
     const nl=netLoc.locations[i],state=NetworkManagement.statusFor(nl);
     const connected=state.state==='connected',busy=state.state==='disconnecting';
-    h+=`<div class="network-location${connected&&t.path.startsWith(state.path+'/')||t.path===state.path?' a':''}"><button class="network-open" onclick="mountNet(${i})" ${busy?'disabled':''} title="${escAttr((connected?'Abrir ':'Conectar ')+(nl.name||nl.host))}"><span class="ico">${DvgIcons.asset(nl.type==='sshfs'?'server':'network')}</span><span class="network-caption"><span>${escAttr(nl.name||nl.host)}</span><small class="network-state network-${state.state}">${escAttr(state.label)}</small></span></button><div class="network-actions">`;
+    h+=`<div class="network-location${connected&&t.path.startsWith(state.path+'/')||t.path===state.path?' a':''}" oncontextmenu="showNetCtx(event,${i})"${connected&&state.path?` onauxclick="if(event.button===1&&!event.target.closest('.network-actions')){event.preventDefault();addTab('${esc(state.path)}')}"`:''}><button class="network-open" onclick="mountNet(${i})" ${busy?'disabled':''} title="${escAttr((connected?'Abrir ':'Conectar ')+(nl.name||nl.host))}"><span class="ico">${DvgIcons.asset(nl.type==='sshfs'?'server':'network')}</span><span class="network-caption"><span>${escAttr(nl.name||nl.host)}</span><small class="network-state network-${state.state}">${escAttr(state.label)}</small></span></button><div class="network-actions">`;
     if(connected)h+=`<button onclick="disconnectNet(${i})" ${state.canUnmount?'':'disabled'} title="${state.canUnmount?'Desconectar carpeta':'Administrado por el sistema'}" aria-label="Desconectar ${escAttr(nl.name||nl.host)}">Desconectar</button>`;
     else if(!busy)h+=`<button onclick="mountNet(${i})" title="Volver a conectar">Conectar</button>`;
     h+=`<button onclick="rmNet(${i})" title="Quitar acceso guardado" aria-label="Quitar acceso ${escAttr(nl.name||nl.host)}">${DvgIcons.action('close')}</button></div></div>`;
@@ -1238,6 +1310,7 @@ api.onNativeDrag(event=>{
 function showCtx(ev,path,isDir,isImage,isVideo){ev.preventDefault();ev.stopPropagation();const m=document.getElementById('ctx');let h='';
 h+=`<button class="ci" onclick="openItem('${esc(path)}',${isDir},${isImage});hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
 if(isDir)h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${DvgIcons.action('add')} Abrir en nueva pestaña</button>`;
+if(isDir)h+=`<button class="ci" onclick="openInNewWindow('${esc(path)}')">${DvgIcons.action('window')} Abrir en nueva ventana</button>`;
 if(!isDir)h+=`<button class="ci" onclick="previewItem('${esc(path)}',true);hideCtx()">${DvgIcons.action('eye')} Vista previa grande <span style="margin-left:auto">Espacio</span></button>`;
 h+=`<button class="ci" onclick="previewItem('${esc(path)}');hideCtx()">${DvgIcons.action('details')} Panel de vista previa y detalles <span style="margin-left:auto">Alt+P</span></button>`;
 if(isImage)h+=`<button class="ci" onclick="openItem('${esc(path)}',false,true);hideCtx()">${DvgIcons.action('image')} Ver en Fotos</button>`;
@@ -1301,6 +1374,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='F2'){renameSel();return;}
   if(e.key==='F5'){loadDir();return;}
   if(e.ctrlKey&&e.shiftKey&&(e.key==='N'||e.key==='n')){e.preventDefault();newFolder();return;}
+  if(e.ctrlKey&&!e.shiftKey&&(e.key==='n'||e.key==='N')){e.preventDefault();openInNewWindow(ct().path);return;}
   if(e.ctrlKey&&!e.shiftKey&&e.key.toLowerCase()==='z'){e.preventDefault();FileTools.undo().catch(showAppError);return;}
   if(e.ctrlKey&&(e.key==='c'||e.key==='C')){e.preventDefault();copySel();return;}
   if(e.ctrlKey&&(e.key==='x'||e.key==='X')){e.preventDefault();cutSel();return;}

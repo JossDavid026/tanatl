@@ -1,7 +1,27 @@
 // Actual WebKit/Tauri integration checks, injected only in an opted-in debug build.
 (async () => {
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  if (window.__TAURI__.window.getCurrentWindow().label !== 'main') {
+  const windowLabel = window.__TAURI__.window.getCurrentWindow().label;
+  if (windowLabel.startsWith('explorer-')) {
+    // Window opened from the sidebar menu: its own folder, its own search events, no session writes.
+    const report = payload => window.__TAURI__.event.emitTo('main', 'smoke-window', payload);
+    try {
+      for (let i = 0; i < 100 && (!window.api || typeof ct !== 'function' || !ct()?.entries?.length); i++) await sleep(100);
+      const folder = new URLSearchParams(location.search).get('folder');
+      if (!api.isSecondaryWindow() || tabs.length !== 1 || ct().path !== folder) throw Error('Explorer window did not open only its folder');
+      if (!ct().entries.some(entry => entry.name === 'desktop-fixture.txt')) throw Error('Explorer window did not list its folder');
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error('Explorer window search timed out')), 10000);
+        api.onSearchDone(m => { if (m.id === 987) { clearTimeout(timer); resolve(); } });
+        api.searchStart(987, folder, 'desktop', {maxResults:10,maxDepth:2});
+      });
+      await nav(folder + '/..');
+      await report({ok:true, path:folder});
+      document.querySelector('.titlebar .wb .cl').click();
+    } catch (error) { await report({ok:false, error:String(error)}); }
+    return;
+  }
+  if (windowLabel !== 'main') {
     try {
       for (let i=0; i<150 && (typeof liveBM === 'undefined' || !liveBM); i++) await sleep(100);
       if (!liveBM || !document.querySelector('#vcanvas')?.width) throw Error('Photos canvas did not decode');
@@ -377,6 +397,28 @@
     check('Separate Photos window renders real image', true);
     for(let i=0;i<50&&(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-'));i++)await sleep(100);
     check('Photos close button actually destroys its window',!(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-')));
+    clearTimeout(_sessTmr);await queueSessionSave(sessionData());
+    const sessionBeforeWindow=JSON.stringify(await api.sessionLoad());
+    let leakedSearch=false;api.onSearchDone(m=>{if(m.id===987)leakedSearch=true;});
+    const windowReport=new Promise(async (resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Explorer window timed out')), 20000);
+      const unlisten = await window.__TAURI__.event.listen('smoke-window', event => {
+        clearTimeout(timer); unlisten();
+        event.payload.ok ? resolve(event.payload) : reject(Error(event.payload.error));
+      });
+    });
+    [...document.querySelectorAll('#sidebar .si')].find(element=>element.textContent.trim()==='Escritorio').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:120}));
+    const sidebarItems=[...document.querySelectorAll('#ctx .ci')].map(element=>element.textContent.trim());
+    check('Sidebar menu offers window, split, path and favourite actions',['Abrir en nueva ventana','Abrir en panel dividido','Copiar ruta','Agregar a Favoritos'].every(label=>sidebarItems.includes(label)));
+    [...document.querySelectorAll('#ctx .ci')].find(element=>element.textContent.trim()==='Abrir en nueva ventana').click();
+    check('Sidebar new window opens the real folder', (await windowReport).path===root+'/Escritorio');
+    for(let i=0;i<50&&(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('explorer-'));i++)await sleep(100);
+    check('Explorer window closes on its own',!(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('explorer-')));
+    check('Explorer window events stay in that window',!leakedSearch);
+    check('Explorer window leaves the main session untouched',JSON.stringify(await api.sessionLoad())===sessionBeforeWindow&&tabs.length>=1);
+    await openInOtherPane(root+'/Escritorio');
+    check('Sidebar split action shows the folder beside the current one',splitOn&&panes.length===2&&ct().path===root+'/Escritorio');
+    toggleSplit();await sleep(100);
     await nav(root+'/nested');
     clearTimeout(_sessTmr);
     const expectedSession=sessionData();

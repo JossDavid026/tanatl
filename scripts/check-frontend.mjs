@@ -22,7 +22,9 @@ const element = () => ({ addEventListener(){}, classList:{ add(){}, remove(){}, 
 const elements = new Map();
 const documentListeners = new Map();
 const document = { addEventListener(name,cb){if(!documentListeners.has(name))documentListeners.set(name,[]);documentListeners.get(name).push(cb);}, getElementById(id){ if (!elements.has(id)) elements.set(id, element()); return elements.get(id); }, querySelectorAll:()=>[], querySelector:()=>null, createElement:element, body:element() };
+const emitted = [];
 const nativeWindow = {
+  label:'main', async listen(name, cb){events.set(name,cb); return ()=>{};},
   async minimize(){}, async toggleMaximize(){}, async isFullscreen(){return false;}, async setFullscreen(){},
   async onResized(){}, async startDragging(){}, async onDragDropEvent(){},
   async onCloseRequested(cb){closeHandler=cb;},
@@ -32,7 +34,7 @@ let nativeFailure=false;
 const context = vm.createContext({ console:{...console,warn(){}}, document, Uint8Array, URL, URLSearchParams, location:{ search:'' }, atob:data=>Buffer.from(data,'base64').toString('binary'),
   addEventListener(){}, setInterval(){}, setTimeout(){}, clearTimeout(){}, showAppError(){},
   confirm:()=>true, prompt:()=>null, alert(){},
-  __TAURI__:{ core:{ async invoke(command, payload){ calls.push({command,payload}); if(nativeFailure)return {ok:0,error:'native failure'}; if(payload?.method==='imageBytes')return {ok:1,base64:'YWJj',mime:'image/jpeg'}; return {ok:1}; } }, event:{ async listen(name, cb){events.set(name,cb); return ()=>{};} }, window:{getCurrentWindow:()=>nativeWindow} },
+  __TAURI__:{ core:{ async invoke(command, payload){ calls.push({command,payload}); if(nativeFailure)return {ok:0,error:'native failure'}; if(payload?.method==='imageBytes')return {ok:1,base64:'YWJj',mime:'image/jpeg'}; return {ok:1}; } }, event:{ async listen(){throw Error('Explorer events must be scoped to the current window');}, async emit(name,payload){emitted.push({name,payload});} }, window:{getCurrentWindow:()=>nativeWindow, async getAllWindows(){return [nativeWindow];}} },
 });
 context.window=context;
 vm.runInContext(read('frontend/bridge.js'), context);
@@ -67,6 +69,18 @@ await api.searchStart(7,'/folder','a',{limit:5});
 events.get('search:result')({payload:{id:7,items:[]}});
 assert.equal(received.id,7);
 assert.equal(calls.at(-1).command,'search_start');
+await api.saveCfg('bookmarks',{favourites:['/x'],bookmarks:[]});
+assert.deepEqual(JSON.parse(JSON.stringify(emitted.at(-1))),{name:'fx:cfg-changed',payload:{key:'bookmarks',from:'main'}},'Saved preferences must notify the other Explorer windows');
+let foreignConfig=0;api.onCfgChanged(()=>foreignConfig++);
+events.get('fx:cfg-changed')({payload:{key:'settings',from:'main'}});
+events.get('fx:cfg-changed')({payload:{key:'settings',from:'explorer-1'}});
+assert.equal(foreignConfig,1,'A window must ignore its own preference broadcasts');
+nativeFailure=true;await api.saveCfg('settings',{});nativeFailure=false;
+assert.equal(emitted.length,1,'Failed preference writes must not be broadcast');
+assert.equal(api.isSecondaryWindow(),false);
+await api.openWindow('/folder');
+assert.deepEqual({command:calls.at(-1).command,folder:calls.at(-1).payload.folder},{command:'open_window',folder:'/folder'});
+assert.equal(await api.explorerWindowCount(),1);
 api.beforeClose(async()=>{saves++;});
 await api.winClose();
 assert.equal(saves,1,'OS close must await session save');

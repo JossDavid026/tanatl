@@ -57,7 +57,7 @@ pub(crate) fn install(app: &tauri::AppHandle, isolated: bool) -> Result<(), Stri
         ($signal:ident) => {{
             let app = app.clone();
             monitor.$signal(move |_, _| {
-                let _ = app.emit_to("main", "fx:devices-changed", ());
+                let _ = app.emit("fx:devices-changed", ());
             });
         }};
     }
@@ -102,12 +102,10 @@ pub(crate) fn install(app: &tauri::AppHandle, isolated: bool) -> Result<(), Stri
                     }
                     pending.extend(requests);
                     drop(pending);
-                    if let Some(w) = handle.get_webview_window("main") {
-                        let _ = w.show();
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
+                    if let Some(w) = crate::windows::ensure_request_target(&handle) {
+                        crate::windows::focus(&w);
+                        let _ = w.emit_to(w.label(), "fx:file-requests", ());
                     }
-                    let _ = handle.emit_to("main", "fx:file-requests", ());
                     invocation.return_value(Some(&().to_variant()));
                 }
                 Err(error) => {

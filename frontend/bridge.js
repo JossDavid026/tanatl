@@ -50,8 +50,10 @@
   const listeners = new Map();
   const fullScreenListeners = new Set();
   let beforeClose = null, closing = false, allowClose = false;
+  // Each Explorer window hears only its own targeted events plus app-wide broadcasts:
+  // a global listener would also receive another window's searches and drag phases.
   const subscribe = (name, cb) => {
-    if (!listeners.has(name)) listeners.set(name, tauri.event.listen(name, event => {
+    if (!listeners.has(name)) listeners.set(name, current.listen(name, event => {
       for (const fn of listeners.get(name).callbacks) fn(event.payload);
     }));
     const task = listeners.get(name);
@@ -72,8 +74,11 @@
   methods.push('undo','undoStatus','bulkRenamePreview','bulkRename','trashList','trashRestore','trashEmpty','archive','deviceList','deviceMount','deviceUnmount');
   const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
   const launchMethods = new Set(['openFile','openTerminal','openWith']);
+  // Other Explorer windows reload these after a successful write instead of overwriting it later.
+  const sharedConfig = { saveCfg: args => args[0], memorySave: () => 'memory' };
   for (const method of methods) api[method] = async (...args) => {
     const result = await call(method, ...args);
+    if (Object.hasOwn(sharedConfig, method) && result?.ok !== 0) tauri.event.emit('fx:cfg-changed', { key: sharedConfig[method](args), from: current.label }).catch(showError);
     if(result?.ok===1&&result.metadataWarnings?.length)showError('Copia completada. Algunos atributos no se pudieron conservar:\n'+result.metadataWarnings.slice(0,8).join('\n'),true);
     if (result?.ok === 0) {
       if (thumbnailMethods.has(method)) { console.warn(`${method}: ${result.error}`); return null; }
@@ -98,6 +103,11 @@
       return 'data:'+result.mime+';base64,'+result.base64;
     },
     openPhotos: (folder, image, sorted) => invoke('open_photos', { folder, image, sorted }),
+    // `main` restores and saves the session; `explorer-N` windows open one folder and never save it.
+    isSecondaryWindow: () => current.label !== 'main',
+    openWindow: folder => invoke('open_window', { folder }),
+    explorerWindowCount: async () => (await tauri.window.getAllWindows()).filter(w => w.label === 'main' || w.label.startsWith('explorer-')).length,
+    onCfgChanged: cb => subscribe('fx:cfg-changed', message => { if (message?.from !== current.label) cb(message); }),
     searchStart: async (id, root, query, opts) => {
       await Promise.all([...listeners.values()]);
       return invoke('search_start', { id, root, query, opts });

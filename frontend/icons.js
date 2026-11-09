@@ -68,6 +68,7 @@
     film: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4"/>',
     tools: '<path d="m14 6 4-3a6 6 0 0 1-7 8L4 21l-3-3 10-7a6 6 0 0 1 8-7l-4 4z"/>',
     open: '<path d="M14 3h7v7M21 3 11 13M10 5H3v16h16v-7"/>',
+    window: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9h18M6 7h.01M8.5 7h.01"/>',
     bug: '<rect x="7" y="7" width="10" height="13" rx="5"/><path d="m9 3 3 4 3-4M3 8l4 3M3 15h4M3 22l5-5M21 8l-4 3M21 15h-4M21 22l-5-5M12 7v13"/>',
     chevronLeft: '<path d="m15 5-7 7 7 7"/>', chevronRight: '<path d="m9 5 7 7-7 7"/>'
   });
