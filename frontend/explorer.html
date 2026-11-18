@@ -252,8 +252,12 @@ function openFileRequests(){
     const requests=await api.takeFileRequests?.()||[];
     for(const request of requests){
       if(ct()?.path!==request.folder)await assignTabToPane(focusedPaneIdx,newTab(request.folder));
-      else {ct().search='';cancelSearch(ct());await loadDir();renderABar();}
-      if(request.select?.length){ct().sel=new Set(request.select);ct().revealRequested=request.select[0];syncSelectionCSS();revealRequestedItem(focusedPane());}
+      else {resetSearchQuery(ct(),'');await loadDir();renderABar();}
+      if(ct()?.path!==request.folder)continue;
+      if(request.select?.length){
+        const paths=request.select.map(name=>childPath(request.folder,name));
+        selectAndReveal(focusedPane(),paths);
+      }
       if(request.properties)await showProps(request.properties);
     }
     if(requests.length)saveSessionSoon();
@@ -262,8 +266,15 @@ function openFileRequests(){
 }
 function revealRequestedItem(pane){
   const t=tabOfPane(pane);if(!t?.revealRequested)return;
-  const item=[...pane.el.querySelectorAll('[data-name]')].find(e=>e.dataset.name===t.revealRequested);
+  const item=tileForPath(pane,t.revealRequested);
   if(item){item.scrollIntoView({block:'nearest'});t.revealRequested=null;}
+}
+function selectAndReveal(pane,paths){
+  const t=tabOfPane(pane);
+  t.sel=new Set(paths);
+  t.anchor=t.cursor=t.revealRequested=paths[0];
+  syncSelectionCSS(pane);
+  revealRequestedItem(pane);
 }
 function applyTheme(){document.body.classList.remove('dark','dvg');if(['dark','dvg'].includes(settings.theme))document.body.classList.add(settings.theme)}
 
@@ -293,6 +304,7 @@ document.addEventListener('visibilitychange',function(){if(document.visibilitySt
 async function clearSession(){
   if(!await uiConfirm('¿Limpiar el historial de la sesión?\nSe cerrarán las pestañas y se abrirá tu carpeta personal.',{title:'Limpiar sesión',acceptLabel:'Limpiar sesión'}))return;
   await queueSessionSave(null);
+  for(const tab of tabs)cancelSearch(tab);
   for(const p of panes){if(p.io)p.io.disconnect();p.wrap.remove();}
   tabs=[];tc=0;panes=[];focusedPaneIdx=0;splitOn=false;
   document.getElementById('panes').classList.remove('split');
@@ -304,7 +316,7 @@ async function doClose(){ await api.winClose(); }
 
 // ═══ TABS + PANES ═══
 // newTab creates a tab object (folder + history + per-tab view state) without attaching it to a pane.
-function newTab(p,st){const id=++tc;const t={id,path:p,hist:[p],hi:0,entries:[],filtered:[],sel:new Set(),search:'',scrollPos:{},vm:'grid',sortBy:'name',sortAsc:true,groupBy:'none',searchResults:[],searchPaths:new Set(),searchId:0,searchActive:false,searchDone:true,searchScanned:0};
+function newTab(p,st){const id=++tc;const t={id,path:p,hist:[p],hi:0,entries:[],filtered:[],sel:new Set(),search:'',scrollPos:{},vm:'grid',sortBy:'name',sortAsc:true,groupBy:'none',searchResults:new Map()};
   // Restore a tab's saved back/forward history + view (from the session), if given.
   if(st&&typeof st==='object'){if(Array.isArray(st.hist)&&st.hist.length){t.hist=st.hist.slice();t.hi=Math.min(Math.max(0,st.hi|0),t.hist.length-1);t.path=t.hist[t.hi]||p;}if(st.vm)t.vm=st.vm;}
   tabs.push(t);loadFolderSort(t);return id}
@@ -313,6 +325,7 @@ function addTab(p){const id=newTab(p);assignTabToPane(focusedPaneIdx,id);saveSes
 function closeTab(id){
   const minTabs=splitOn?2:1; if(tabs.length<=minTabs)return;
   const i=tabs.findIndex(t=>t.id===id); if(i<0)return;
+  cancelSearch(tabs[i]);
   tabs.splice(i,1);
   for(let pi=0;pi<panes.length;pi++){
     if(panes[pi].tabId===id){
@@ -321,6 +334,7 @@ function closeTab(id){
     }
   }
   renderTabs();
+  saveSessionSoon();
 }
 // Clicking a tab loads it into the FOCUSED pane.
 function switchTab(id){assignTabToPane(focusedPaneIdx,id);}
@@ -442,57 +456,101 @@ function doSort(){const t=ct();sortEnt(t);filterEnt(focusedPane());renderTB();so
 function loadFolderSort(t){const dir=t.path;const p=sortPrefs[dir];if(p){t.sortBy=p.sortBy||'name';t.sortAsc=p.sortAsc!==undefined?p.sortAsc:true;t.groupBy=p.groupBy||'none'}else{const nm=dir.split('/').pop()?.toLowerCase()||'';if(nm==='pictures'||nm==='photos'){t.sortBy='modified';t.sortAsc=false}else if(nm==='downloads'){t.sortBy='modified';t.sortAsc=false}else{t.sortBy='name';t.sortAsc=true}t.groupBy='none'}}
 function sortEnt(t){t=t||ct();const sb=t.sortBy,asc=t.sortAsc;t.entries.sort((a,b)=>{if(a.isDirectory!==b.isDirectory)return a.isDirectory?-1:1;let c=0;switch(sb){case'name':c=natCmp(a.name,b.name);break;case'modified':c=a.modifiedMs-b.modifiedMs;break;case'created':c=a.createdMs-b.createdMs;break;case'size':c=a.size-b.size;break;case'type':c=fileCategory(a).localeCompare(fileCategory(b))||natCmp(a.name,b.name);break;case'ext':c=(a.ext||'zzz').localeCompare(b.ext||'zzz')||natCmp(a.name,b.name);break;default:c=natCmp(a.name,b.name)}return asc?c:-c})}
 function filterEnt(pane){
-  pane=pane||focusedPane();const t=tabOfPane(pane);if(!t)return;
-  const q=(t.search||'').toLowerCase();
-  if(!q){ t.filtered=[...t.entries]; buildContent(pane); return; }
-  // Instant: current-folder matches. Then append the streamed subfolder results (deduped by path).
-  const local=t.entries.filter(e=>e.name.toLowerCase().includes(q));
-  t.filtered = t.searchResults.length ? local.concat(t.searchResults) : local;
+  pane=pane||focusedPane();
+  const t=tabOfPane(pane);if(!t)return;
+  const q=t.search.trim().toLowerCase();
+  if(!q){t.filtered=[...t.entries];buildContent(pane);return;}
+  if(/[?*]/.test(q)){
+    // The backend applies the same Unicode wildcard rules at every depth.
+    const byPath=new Map(t.entries.map(entry=>[entry.path,entry]));
+    t.filtered=[...t.searchResults.values()].map(entry=>byPath.get(entry.path)||entry);
+  }else{
+    const local=t.entries.filter(entry=>entry.name.toLowerCase().includes(q));
+    const localPaths=new Set(local.map(entry=>entry.path));
+    t.filtered=local.concat([...t.searchResults.values()].filter(entry=>!localPaths.has(entry.path)));
+  }
   buildContent(pane);
 }
 
-// ═══ RECURSIVE STREAMING SEARCH (renderer side) ═══
-// As you type, current-folder matches show instantly (filterEnt); ~250ms later we kick off a
-// cancellable recursive walk in main whose results stream in and append below the local matches.
-let searchSeq=0, _searchTmr=null, _searchSpinTmr=null, _searchRenderTmr=null;
-function onSearchInput(v){ const t=ct(); t.search=v; filterEnt(); clearTimeout(_searchTmr); _searchTmr=setTimeout(()=>startRecursiveSearch(), 250); }
+// Each tab owns its delayed start, results and timers, even while it is hidden.
+let searchSeq=0;
+function resetSearchQuery(t,query){
+  t.search=query;
+  t.sel.clear();
+  t.cursor=t.anchor=t.revealRequested=null;
+  queueSearch(t,250);
+}
+function onSearchInput(query){
+  const t=ct();if(!t||t.search===query)return;
+  resetSearchQuery(t,query);
+  renderTabContents(t);
+}
 function cancelSearch(t){
-  t=t||ct(); if(!t) return;
-  if(t.searchId) api.searchCancel(t.searchId);
-  t.searchId=0; t.searchActive=false; t.searchDone=true; t.searchResults=[]; t.searchPaths=new Set(); t.searchScanned=0;
-  clearTimeout(_searchTmr); clearTimeout(_searchSpinTmr); clearTimeout(_searchRenderTmr);
-  const sb=document.querySelector('#abar .sbox'); if(sb) sb.classList.remove('searching');
+  const id=t.searchId;
+  t.searchId=0;
+  clearTimeout(t.searchTimer);
+  clearTimeout(t.searchSpinner);
+  clearTimeout(t.searchRender);
+  t.searchResults.clear();
+  t.removedSearchPaths=null;
+  t.searching=t.searchIndicator=t.searchCapped=false;
+  t.searchError='';
+  if(id)api.searchCancel(id).catch(showAppError);
 }
-function startRecursiveSearch(){
-  const t=ct(); if(!t) return;
-  const q=(t.search||'').trim();
-  // cancel any prior search for this tab
-  if(t.searchId) api.searchCancel(t.searchId);
-  if(!q){ cancelSearch(t); updStat(); return; }
-  const id=++searchSeq;
-  t.searchId=id; t.searchActive=true; t.searchDone=false; t.searchResults=[]; t.searchScanned=0;
-  // dedupe streamed results against the current-folder matches already on screen
-  t.searchPaths=new Set(t.entries.filter(e=>e.name.toLowerCase().includes(q.toLowerCase())).map(e=>e.path));
-  // delayed "searching" affordance — only show it if the search is still running after 400ms
-  clearTimeout(_searchSpinTmr);
-  _searchSpinTmr=setTimeout(()=>{ const cur=ct(); if(cur&&cur.searchId===id&&!cur.searchDone){ const sb=document.querySelector('#abar .sbox'); if(sb) sb.classList.add('searching'); } },400);
-  api.searchStart(id,t.path,q,{maxResults:5000,maxDepth:16}).catch(error=>{if(t.searchId===id){t.searchDone=true;t.searchActive=false;filterEnt();const sb=document.querySelector('#abar .sbox');if(sb)sb.classList.remove('searching');}showAppError(error);});
-  updStat();
+function queueSearch(t,delay){
+  cancelSearch(t);
+  if(t.search.trim()){
+    t.searching=true;
+    t.searchTimer=setTimeout(()=>startRecursiveSearch(t),delay);
+  }
+  if(t===ct())updateSearchIndicator();
 }
-// One-time IPC wiring (installed from init). Results/progress/done are matched to their owning tab
-// by searchId, so a stale or background-tab search never corrupts the active view.
+function updateSearchIndicator(){
+  document.querySelector('#abar .sbox')?.classList.toggle('searching',!!ct()?.searchIndicator);
+}
+function renderTabContents(t){
+  const pane=panes.find(p=>tabOfPane(p)===t);
+  if(pane&&!pane.loading&&!pane.el.querySelector('.rename-input'))filterEnt(pane);
+}
+function finishSearch(t,{capped=false,error=''}={}){
+  t.searchId=0;
+  t.searching=t.searchIndicator=false;
+  t.searchCapped=capped;
+  t.searchError=error;
+  t.removedSearchPaths=null;
+  clearTimeout(t.searchSpinner);
+  clearTimeout(t.searchRender);
+  if(t===ct())updateSearchIndicator();
+  renderTabContents(t);
+}
+function startRecursiveSearch(t){
+  const query=t.search.trim();
+  if(!query)return;
+  const id=t.searchId=++searchSeq;
+  t.searchSpinner=setTimeout(()=>{
+    t.searchIndicator=true;
+    if(t===ct())updateSearchIndicator();
+  },400);
+  api.searchStart(id,t.path,query,{maxResults:5000,maxDepth:16}).then(()=>{
+    // Listener registration can delay searchStart until after this query was cancelled.
+    if(t.searchId!==id)return api.searchCancel(id);
+  },error=>{
+    if(t.searchId===id)finishSearch(t,{error:error?.message||String(error)});
+  }).catch(showAppError);
+}
 function wireSearch(){
-  api.onSearchResult(m=>{
-    const t=tabs.find(x=>x.searchId===m.id); if(!t) return;
-    let added=false;
-    for(const it of m.items){ if(t.searchPaths.has(it.path)) continue; t.searchPaths.add(it.path); t.searchResults.push({...it,size:0,modified:'',modifiedMs:0,searchLoc:relLoc(t.path,it.dir)}); added=true; }
-    if(added && t===ct()){ clearTimeout(_searchRenderTmr); _searchRenderTmr=setTimeout(()=>{ if(ct()===t) filterEnt(); }, 80); }
+  api.onSearchResult(({id,items})=>{
+    const t=tabs.find(tab=>tab.searchId===id);if(!t)return;
+    for(const item of items){
+      if(t.removedSearchPaths?.has(item.path))continue;
+      t.searchResults.set(item.path,{...item,searchLoc:relLoc(t.path,item.dir)});
+    }
+    clearTimeout(t.searchRender);
+    t.searchRender=setTimeout(()=>renderTabContents(t),80);
   });
-  api.onSearchProgress(m=>{ const t=tabs.find(x=>x.searchId===m.id); if(t){ t.searchScanned=m.scanned; if(t===ct()) updStat(); } });
-  api.onSearchDone(m=>{
-    const t=tabs.find(x=>x.searchId===m.id); if(!t) return;
-    t.searchDone=true; t.searchActive=false; t.searchCapped=m.capped;if(m.error)showAppError(m.error);
-    if(t===ct()){ filterEnt(); updStat(); const sb=document.querySelector('#abar .sbox'); if(sb) sb.classList.remove('searching'); }
+  api.onSearchDone(message=>{
+    const t=tabs.find(tab=>tab.searchId===message.id);
+    if(t)finishSearch(t,message);
   });
 }
 // Folder of a result relative to the searched root, e.g. "Photos › 2024" (blank if it's in the root).
@@ -510,7 +568,7 @@ async function navPane(paneIdx,dir,addH=true,saveScroll=true){
     // Don't push a duplicate of where we already are — that's what made Back "do nothing".
     if(t.hist[t.hi]!==dir){ t.hist=t.hist.slice(0,t.hi+1); t.hist.push(dir); t.hi=t.hist.length-1; }
   }
-  t.path=dir;t.sel=new Set();t.search='';cancelSearch(t);t._restoreScroll=true;
+  t.path=dir;t.entries=[];t.filtered=[];resetSearchQuery(t,'');t._restoreScroll=true;
   if(pane===focusedPane())syncPreviewSelection();
   loadFolderSort(t);
   renderTabs();renderPaneHdrs();
@@ -531,14 +589,27 @@ function loadDir(){return loadDirInto(focusedPane());}
 async function loadDirInto(pane){
   const t=tabOfPane(pane);if(!t)return;const el=pane.el;
   const dir=t.path,version=pane.loadVersion=(pane.loadVersion||0)+1;
-  const stale=()=>pane.loadVersion!==version||tabOfPane(pane)!==t||t.path!==dir;
+  const stale=()=>!panes.includes(pane)||pane.loadVersion!==version||tabOfPane(pane)!==t||t.path!==dir;
+  pane.loading=true;
   if(pane.io)pane.io.disconnect();pane.pending.clear();clearTimeout(pane.flushTmr);
   el.innerHTML='<div class="loading">Cargando…</div>';
-  await api.cancelThumbBatch(); // Kill any running batch immediately
-
-  const r=await api.readdirPaged(dir, 0, 500);
+  let r;
+  try{
+    await api.cancelThumbBatch(); // Kill any running batch immediately
+    if(stale())return;
+    r=await api.readdirPaged(dir,0,500);
+  }finally{
+    if(!stale())pane.loading=false;
+  }
   if(stale())return;
-  if(!r.ok){el.innerHTML=`<div class="empty"><div class="big">${DvgIcons.action('warning')}</div><div>${escAttr(r.error)}</div></div>`;return}
+  if(!r.ok){
+    cancelSearch(t);
+    if(t===ct())updateSearchIndicator();
+    t.entries=[];t.filtered=[];t.sel.clear();
+    if(pane===focusedPane())updStat();
+    el.innerHTML=`<div class="empty"><div class="big">${DvgIcons.action('warning')}</div><div>${escAttr(r.error)}</div></div>`;
+    return;
+  }
 
   t.entries=r.entries;
 
@@ -565,22 +636,32 @@ async function loadDirInto(pane){
     api.memorySyncFolder(t.path);
   }
 }
-// Ctrl/Cmd+R (forwarded from main) → re-list every pane in place, keeping scroll position.
-async function refreshAllPanes(){
-  for(let i=0;i<panes.length;i++){
-    const pane=panes[i],t=tabOfPane(pane);
-    if(t){ if(!t.scrollPos)t.scrollPos={}; t.scrollPos[t.path]=pane.el.scrollTop; t._restoreScroll=true; }
-    await loadDirInto(pane);
-  }
+// Re-list a pane in place, keeping its scroll position and repeating any active query.
+function refreshPane(pane=focusedPane()){
+  const t=tabOfPane(pane);if(!t)return;
+  t.scrollPos[t.path]=pane.el.scrollTop;
+  t._restoreScroll=true;
+  queueSearch(t,0);
+  return loadDirInto(pane);
 }
-if(window.api&&window.api.onRefresh) window.api.onRefresh(refreshAllPanes);
+function refreshAllPanes(){return Promise.all(panes.map(refreshPane));}
+if(window.api&&window.api.onRefresh) window.api.onRefresh(()=>refreshAllPanes().catch(showAppError));
 
-function renderABar(){const t=ct(),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" onclick="nav('/')">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" onclick="nav('${esc(acc)}')">${escAttr(parts[i])}</span>`}document.getElementById('abar').innerHTML=`<button class="nb" title="Atrás" aria-label="Atrás" onclick="goBack()" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Adelante" aria-label="Adelante" onclick="goFwd()" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Subir una carpeta" aria-label="Subir una carpeta" onclick="goUp()" ${t.path==='/'?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" onclick="if(event.target===this)editAddress()" title="Escribir una ruta (Ctrl+L)">${ph}</div><div class="sbox"><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" value="${escAttr(t.search||'')}" oninput="onSearchInput(this.value)" onkeydown="searchKey(event)" placeholder="Buscar en ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Buscando en subcarpetas"></span></div>`}
+function renderABar(){const t=ct(),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" onclick="nav('/')">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" onclick="nav('${esc(acc)}')">${escAttr(parts[i])}</span>`}document.getElementById('abar').innerHTML=`<button class="nb" title="Atrás" aria-label="Atrás" onclick="goBack()" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Adelante" aria-label="Adelante" onclick="goFwd()" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Subir una carpeta" aria-label="Subir una carpeta" onclick="goUp()" ${t.path==='/'?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" onclick="if(event.target===this)editAddress()" title="Escribir una ruta (Ctrl+L)">${ph}</div><div class="sbox"><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" value="${escAttr(t.search||'')}" oninput="onSearchInput(this.value)" onkeydown="searchKey(event)" placeholder="Buscar en ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Buscando en subcarpetas"></span></div>`;updateSearchIndicator()}
 // Enter = search subfolders now (skip the debounce); Escape = clear the search and return to the folder.
 function searchKey(e){
-  e.stopPropagation();
-  if(e.key==='Enter'){ e.preventDefault(); clearTimeout(_searchTmr); startRecursiveSearch(); }
-  else if(e.key==='Escape'){ e.preventDefault(); const t=ct(); t.search=''; cancelSearch(t); const s=document.getElementById('searchBox'); if(s) s.value=''; filterEnt(); updStat(); s&&s.blur(); }
+  if(e.key==='Enter'){
+    e.stopPropagation();
+    e.preventDefault();
+    queueSearch(ct(),0);
+    renderTabContents(ct());
+  }else if(e.key==='Escape'){
+    e.stopPropagation();
+    e.preventDefault();
+    e.currentTarget.value='';
+    onSearchInput('');
+    e.currentTarget.blur();
+  }
 }
 
 // Editable address bar (Ctrl+L / Alt+D / click empty area) — type or paste a path, Enter navigates.
@@ -699,7 +780,11 @@ function renderSB(){
 function buildContent(pane){
   pane=pane||focusedPane();const t=tabOfPane(pane),el=pane.el;if(!t)return;
   const isFocused=(pane===focusedPane());
-  if(!t.filtered.length){el.innerHTML=`<div class="empty"><div class="big">${DvgIcons.asset('folder')}</div><div>Esta carpeta está vacía</div></div>`;pane.imgMap=new Map();if(isFocused)updStat();return}
+  if(!t.filtered.length){
+    const message=t.search.trim()
+      ? (t.searching?'Buscando en subcarpetas…':t.searchError?'No se pudo completar la búsqueda':'No se encontraron resultados')
+      : 'Esta carpeta está vacía';
+    el.innerHTML=`<div class="empty"><div class="big">${DvgIcons.asset('folder')}</div><div>${message}</div></div>`;pane.io?.disconnect();pane.pending.clear();pane.imgMap=new Map();if(isFocused)updStat();return}
 
   // Group
   let groups;
@@ -718,14 +803,14 @@ function buildContent(pane){
     if(isGrid)html+='<div class="gv">';
     if(isTile)html+='<div class="tv">';
     for(const e of items){
-      const p=esc(e.path),sel=t.sel.has(e.name)?'sel':'';
+      const p=esc(e.path),sel=t.sel.has(e.path)?'sel':'';
       // data-path / data-isdir drive the mouse-emulated internal drag (see drag section).
       // In search results, show the containing subfolder on hover (and in the Modified column).
       const isResult=e.searchLoc!=null&&e.searchLoc!=='';
       const data=`data-name="${escAttr(e.name)}" data-path="${escAttr(e.path)}" data-isdir="${e.isDirectory?1:0}"${isResult?` title="${escAttr(e.searchLoc+' › '+e.name)}"`:''}`;
       // External drops (from Nemo/desktop) onto a folder tile still use HTML5 DnD.
       const dropAttr=e.isDirectory?`ondragover="dov(event)" ondragleave="dlv(event)" ondrop="drp(event,'${p}')"`:''
-      const click=`onclick="event.stopPropagation();sel(event,'${esc(e.name)}')" ondblclick="openItem('${p}',${!!e.isDirectory},${!!e.isImage})" oncontextmenu="showCtx(event,'${p}',${!!e.isDirectory},${!!e.isImage},${!!e.isVideo})"${e.isDirectory?` onauxclick="if(event.button===1){event.preventDefault();addTab('${p}')}"`:''}`;
+      const click=`onclick="event.stopPropagation();sel(event,'${p}')" ondblclick="openItem('${p}',${!!e.isDirectory},${!!e.isImage})" oncontextmenu="showCtx(event,'${p}',${!!e.isDirectory},${!!e.isImage},${!!e.isVideo})"${e.isDirectory?` onauxclick="if(event.button===1){event.preventDefault();addTab('${p}')}"`:''}`;
       const hasThumb=e.isImage||e.isVideo;
       const cachedUrl=hasThumb?thumbCache[e.path]:null;
       // NOTE: no loading="lazy" — we lazy-load via IntersectionObserver already, and lazy + the
@@ -746,7 +831,6 @@ function buildContent(pane){
   }
   const prevScroll=el.scrollTop;
   el.innerHTML=html;
-  revealRequestedItem(pane);
   // Build this pane's direct element reference map (no CSS selector ever used for thumb assignment)
   pane.imgMap=new Map();
   el.querySelectorAll('img[data-fpath]').forEach(imgEl=>{
@@ -758,6 +842,7 @@ function buildContent(pane){
   // "load more" re-renders keep wherever the user has scrolled to.
   if(t._restoreScroll){ el.scrollTop=(t.scrollPos&&t.scrollPos[t.path])||0; t._restoreScroll=false; }
   else el.scrollTop=prevScroll;
+  revealRequestedItem(pane);
   observeThumbs(pane);
 }
 
@@ -833,12 +918,27 @@ async function flushThumbs(pane){
 }
 
 // ═══ SELECTION — toggle CSS class, NO re-render (operates on the focused pane) ═══
-function sel(ev,name){
-  const pane=focusedPane(),t=tabOfPane(pane);if(!t)return;
-  const idx=t.filtered.findIndex(e=>e.name===name);
-  if(ev.ctrlKey){t.sel.has(name)?t.sel.delete(name):t.sel.add(name); t.cursor=idx; t.anchor=idx;}
-  else if(ev.shiftKey){const names=t.filtered.map(e=>e.name),last=[...t.sel].pop();if(last){const a=names.indexOf(last),b=names.indexOf(name),[lo,hi]=a<b?[a,b]:[b,a];for(let i=lo;i<=hi;i++)t.sel.add(names[i])}else t.sel.add(name); t.cursor=idx;}
-  else { t.sel=new Set([name]); t.cursor=idx; t.anchor=idx; }
+function selectedEntries(t){
+  return t?.sel?.size?t.filtered.filter(entry=>t.sel.has(entry.path)):[];
+}
+function tileForPath(pane,path){
+  return [...pane.el.querySelectorAll('.gi,.li,.ti')].find(tile=>tile.dataset.path===path);
+}
+function sel(ev,path){
+  const pane=focusedPane(),t=tabOfPane(pane);
+  const index=t?.filtered.findIndex(entry=>entry.path===path)??-1;
+  if(index<0)return;
+  const anchor=t.filtered.findIndex(entry=>entry.path===t.anchor);
+  if(ev.ctrlKey){
+    t.sel.has(path)?t.sel.delete(path):t.sel.add(path);
+    t.anchor=path;
+  }else if(ev.shiftKey&&anchor>=0){
+    for(const entry of t.filtered.slice(Math.min(anchor,index),Math.max(anchor,index)+1))t.sel.add(entry.path);
+  }else{
+    t.sel=new Set([path]);
+    t.anchor=path;
+  }
+  t.cursor=path;
   syncSelectionCSS(pane);
 }
 
@@ -851,7 +951,8 @@ function gridCols(pane){
 }
 function moveCursor(dir,extend){
   const pane=focusedPane(),t=tabOfPane(pane); if(!t||!t.filtered.length)return;
-  let cur=(t.cursor!=null&&t.cursor<t.filtered.length)?t.cursor:t.filtered.findIndex(e=>t.sel.has(e.name));
+  let cur=t.filtered.findIndex(entry=>entry.path===t.cursor);
+  if(cur<0)cur=t.filtered.findIndex(entry=>t.sel.has(entry.path));
   if(cur<0)cur=0;
   const cols=(t.vm==='list')?1:gridCols(pane);
   let ni=cur;
@@ -859,39 +960,65 @@ function moveCursor(dir,extend){
   else if(dir==='up')ni=cur-cols; else if(dir==='down')ni=cur+cols;
   else if(dir==='home')ni=0; else if(dir==='end')ni=t.filtered.length-1;
   ni=Math.max(0,Math.min(t.filtered.length-1,ni));
-  t.cursor=ni;
-  if(extend){ const a=(t.anchor!=null)?t.anchor:cur; const lo=Math.min(a,ni),hi=Math.max(a,ni); t.sel=new Set(t.filtered.slice(lo,hi+1).map(e=>e.name)); }
-  else { t.sel=new Set([t.filtered[ni].name]); t.anchor=ni; }
+  const path=t.filtered[ni].path;
+  if(extend){
+    const found=t.filtered.findIndex(entry=>entry.path===t.anchor);
+    const anchor=found<0?cur:found;
+    t.anchor=t.filtered[anchor].path;
+    t.sel=new Set(t.filtered.slice(Math.min(anchor,ni),Math.max(anchor,ni)+1).map(entry=>entry.path));
+  }else{
+    t.sel=new Set([path]);
+    t.anchor=path;
+  }
+  t.cursor=path;
   syncSelectionCSS(pane);
-  let el=null; pane.el.querySelectorAll('.gi,.li,.ti').forEach(x=>{ if(!el&&x.getAttribute('data-name')===t.filtered[ni].name)el=x; });
-  if(el)el.scrollIntoView({block:'nearest'});
+  tileForPath(pane,path)?.scrollIntoView({block:'nearest'});
 }
-function openCursor(){ const t=ct(); if(!t)return; const e=t.filtered[t.cursor!=null?t.cursor:0]; if(e)openItem(e.path,e.isDirectory,e.isImage); }
+function openCursor(){
+  const t=ct();
+  const entry=t?.filtered.find(item=>item.path===t.cursor)||selectedEntries(t)[0]||t?.filtered[0];
+  if(entry)openItem(entry.path,entry.isDirectory,entry.isImage);
+}
 function syncSelectionCSS(pane){
   pane=pane||focusedPane();const t=tabOfPane(pane);if(!t)return;
-  pane.el.querySelectorAll('.gi,.li,.ti').forEach(el=>{
-    const name=el.getAttribute('data-name');
-    if(name&&t.sel.has(name))el.classList.add('sel');else el.classList.remove('sel');
-  });
+  pane.el.querySelectorAll('.gi,.li,.ti').forEach(el=>el.classList.toggle('sel',t.sel.has(el.dataset.path)));
   if(pane===focusedPane())updStat();
 }
-function selAbove(){const t=ct(),names=t.filtered.map(e=>e.name),cur=[...t.sel][0];if(!cur)return;const idx=names.indexOf(cur);for(let i=0;i<=idx;i++)t.sel.add(names[i]);syncSelectionCSS()}
-function selBelow(){const t=ct(),names=t.filtered.map(e=>e.name),cur=[...t.sel].pop();if(!cur)return;const idx=names.indexOf(cur);for(let i=idx;i<names.length;i++)t.sel.add(names[i]);syncSelectionCSS()}
+function selAbove(path=selectedEntries(ct())[0]?.path){
+  const t=ct(),index=t.filtered.findIndex(entry=>entry.path===path);
+  if(index<0)return;
+  for(const entry of t.filtered.slice(0,index+1))t.sel.add(entry.path);
+  syncSelectionCSS();
+}
+function selBelow(path=selectedEntries(ct()).at(-1)?.path){
+  const t=ct(),index=t.filtered.findIndex(entry=>entry.path===path);
+  if(index<0)return;
+  for(const entry of t.filtered.slice(index))t.sel.add(entry.path);
+  syncSelectionCSS();
+}
 
 function updTitle(){document.getElementById('ttl').textContent=(ct().path.split('/').filter(Boolean).pop()||'/')+ ' — Explorador de archivos'}
-function syncPreviewSelection(){const t=ct();QuickPreview.syncSelection((t?.filtered||[]).filter(entry=>t.sel.has(entry.name)),t?.path||'');}
+function syncPreviewSelection(selection=selectedEntries(ct())){QuickPreview.syncSelection(selection,ct()?.path||'');}
 function togglePreviewPane(){syncPreviewSelection();QuickPreview.toggle();}
-function previewItem(path,large=false){const t=ct(),entry=t?.filtered.find(item=>item.path===path);if(entry){t.sel=new Set([entry.name]);t.cursor=t.anchor=t.filtered.indexOf(entry);syncSelectionCSS();}if(large)QuickPreview.openLarge(entry||path);else QuickPreview.open(entry||path);}
-function updStat(){const t=ct();syncPreviewSelection();
+function previewItem(path,large=false){
+  const t=ct(),entry=t?.filtered.find(item=>item.path===path);
+  if(entry){t.sel=new Set([path]);t.cursor=t.anchor=path;syncSelectionCSS();}
+  if(large)QuickPreview.openLarge(entry||path);else QuickPreview.open(entry||path);
+}
+function updStat(){
+  const t=ct();if(!t)return;
+  const selection=selectedEntries(t),count=selection.length;
+  syncPreviewSelection(selection);
   // Search status: "Searching … N found" while running, "N results" when done, capped note if hit.
   if((t.search||'').trim()){
     let s;
-    if(!t.searchDone) s=`Buscando “${t.search}” … ${t.filtered.length} encontrados`;
+    if(t.searching) s=`Buscando “${t.search}” … ${t.filtered.length} encontrados`;
     else s=`${t.filtered.length} resultado${t.filtered.length===1?'':'s'} para “${t.search}”${t.searchCapped?' (límite alcanzado; afina la búsqueda)':''}`;
-    if(t.sel.size)s+=`  |  ${t.sel.size} seleccionados`;
+    if(t.searchError)s+=` · ${t.searchError}`;
+    if(count)s+=`  |  ${count} seleccionados`;
     document.getElementById('status').textContent=s; return;
   }
-  const imgs=t.filtered.filter(e=>e.isImage).length,dirs=t.filtered.filter(e=>e.isDirectory).length,files=t.filtered.length-dirs;let s=`${t.filtered.length} elementos`;if(dirs)s+=` · ${dirs} carpetas`;if(files)s+=` · ${files} archivos`;if(imgs)s+=` · ${imgs} imágenes`;if(t.sel.size)s+=`  |  ${t.sel.size} seleccionados`;document.getElementById('status').textContent=s}
+  const imgs=t.filtered.filter(e=>e.isImage).length,dirs=t.filtered.filter(e=>e.isDirectory).length,files=t.filtered.length-dirs;let s=`${t.filtered.length} elementos`;if(dirs)s+=` · ${dirs} carpetas`;if(files)s+=` · ${files} archivos`;if(imgs)s+=` · ${imgs} imágenes`;if(count)s+=`  |  ${count} seleccionados`;document.getElementById('status').textContent=s}
 
 // Resource monitor — visible windows update every 10 seconds
 setInterval(async()=>{
@@ -926,58 +1053,128 @@ function setVM(m){const t=ct();if(t)t.vm=m;renderTB();buildContent(focusedPane()
 function setSortCol(col){const t=ct();if(!t)return;if(t.sortBy===col)t.sortAsc=!t.sortAsc;else{t.sortBy=col;t.sortAsc=true}doSort()}
 // Windows-feel: update the in-memory listing + re-render instead of re-reading the whole folder.
 // A full readdir of a 10k-file ntfs-3g folder after every op is what made delete/rename/paste feel slow.
-const IMG_RE=/\.(jpg|jpeg|png|gif|bmp|webp|svg|ico|tiff|avif|heic)$/i;
-const VID_RE=/\.(mp4|avi|mkv|mov|webm|flv|wmv|m4v|mpg|mpeg|3gp)$/i;
-function dropEntries(names,t=ct()){const set=new Set(names);t.entries=t.entries.filter(e=>!(set.has(e.name)||set.has(e.path)));for(const pane of panes){if(tabOfPane(pane)===t)filterEnt(pane);}}
-async function addEntries(paths,t=ct()){
-  for(const p of paths){ const r=await api.stat(p); if(!r||!r.ok||p.slice(0,p.lastIndexOf('/'))!==(t.path==='/'?'':t.path))continue; const name=p.split('/').pop(); const ext=name.includes('.')?name.split('.').pop().toLowerCase():'';
-    t.entries=t.entries.filter(e=>e.path!==p);
-    t.entries.push({name,path:p,isDirectory:!!r.stats.isDirectory,isImage:IMG_RE.test(name),isVideo:VID_RE.test(name),ext,size:r.stats.size,modified:(r.stats.modified||'').split('T')[0],modifiedMs:Date.parse(r.stats.modified)||0,createdMs:Date.parse(r.stats.created)||0,permissions:r.stats.permissions});
+const IMG_RE=/\.(jpg|jpeg|png|gif|bmp|webp|svg|ico|tif|tiff|avif|heic|heif)$/i;
+const VID_RE=/\.(mp4|avi|mkv|mov|webm|flv|wmv|m4v|mpg|mpeg|3gp|ts)$/i;
+function parentFolder(path){return path.slice(0,path.lastIndexOf('/'))||'/';}
+function childPath(dir,name){return dir.replace(/\/+$/,'')+'/'+name;}
+function dropEntries(paths){
+  if(!paths.length)return;
+  const removed=new Set(paths);
+  for(const t of tabs){
+    const previous=t.entries.length;
+    t.entries=t.entries.filter(entry=>!removed.has(entry.path));
+    let changed=t.entries.length!==previous;
+    for(const path of removed){
+      if(t.searchId&&(t.path==='/'||path.startsWith(t.path.replace(/\/+$/,'')+'/'))){
+        t.removedSearchPaths??=new Set();
+        t.removedSearchPaths.add(path);
+      }
+      changed=t.searchResults.delete(path)||changed;
+      changed=t.sel.delete(path)||changed;
+      if(t.revealRequested===path)t.revealRequested=null;
+    }
+    if(changed)renderTabContents(t);
   }
-  sortEnt(t);for(const pane of panes){if(tabOfPane(pane)===t)filterEnt(pane);}
+}
+async function addEntries(paths,t=ct()){
+  const folder=t.path,parent=folder.replace(/\/+$/,'')||'/';
+  let changed=false;
+  for(const path of paths){
+    if(!path||parentFolder(path)!==parent)continue;
+    const r=await api.stat(path);
+    if(t.path!==folder||!tabs.includes(t))return;
+    if(!r?.ok)continue;
+    const name=path.split('/').pop(),ext=name.includes('.')?name.split('.').pop().toLowerCase():'';
+    t.entries=t.entries.filter(entry=>entry.path!==path);
+    const isDirectory=!!r.stats.isDirectory;
+    t.entries.push({name,path,isDirectory,isImage:!isDirectory&&IMG_RE.test(name),isVideo:!isDirectory&&VID_RE.test(name),ext,size:r.stats.size,modified:(r.stats.modified||'').split('T')[0],modifiedMs:Date.parse(r.stats.modified)||0,createdMs:Date.parse(r.stats.created)||0,permissions:r.stats.permissions});
+    changed=true;
+  }
+  if(changed){sortEnt(t);renderTabContents(t);}
 }
 async function newFolder(){const n=await uiPrompt('Nombre de la carpeta:','',{title:'Nueva carpeta',acceptLabel:'Crear'});if(n){if(n.includes('/')||n==='.'||n==='..')return showAppError('Escribe un nombre de carpeta sin barras.');const t=ct(),np=t.path.replace(/\/$/,'')+'/'+n;const r=await api.mkdir(np);if(!r?.ok)return showAppError('No se pudo crear la carpeta: '+(r?.error||'Error desconocido'));await addEntries([np],t)}}
-function renameSel(){if(ct().sel.size>1){FileTools.bulkRename().catch(showAppError);return;}const t=ct(),name=[...t.sel][0];if(!name)return;startRename(name)}
-// In-place rename overlay (Windows Explorer F2 behaviour): edit the label, Enter commits, Esc cancels.
-async function startRename(name){
-  const t=ct(); const e=t&&t.entries.find(x=>x.name===name); if(!e)return;
-  const pane=focusedPane(); let tile=null; pane.el.querySelectorAll('.gi,.li,.ti').forEach(x=>{ if(!tile&&x.getAttribute('data-name')===name)tile=x; });
-  if(!tile){ const nn=await uiPrompt('Nuevo nombre:',name,{title:'Renombrar',acceptLabel:'Renombrar'}); if(nn&&nn!==name)api.smartRename(e.path,nn).then(r=>{ if(r&&r.ok)loadDir(); else if(r&&r.error)showAppError('No se pudo renombrar: '+r.error); }); return; }
-  const label=tile.querySelector('.fn,.tname,.ln span'); if(!label)return;
-  const inp=document.createElement('input'); inp.className='rename-input'; inp.value=name; inp.spellcheck=false;
-  label.replaceWith(inp); inp.focus();
-  const dot=name.lastIndexOf('.'); try{ inp.setSelectionRange(0, dot>0?dot:name.length); }catch{}
-  let done=false;
-  const commit=async(save)=>{ if(done)return; done=true; const nn=inp.value.trim();
-    if(save&&nn&&nn!==name){ const r=await api.smartRename(e.path,nn);
-      if(!r?.ok){ showAppError('No se pudo renombrar: '+(r?.error||'Error desconocido')); }
-      else { const dir=e.path.slice(0,e.path.lastIndexOf('/')); e.name=nn; e.path=dir+'/'+nn; t.sel=new Set([nn]); } }
-    sortEnt(t); filterEnt(focusedPane());
-  };
-  inp.addEventListener('keydown',ev=>{ ev.stopPropagation(); if(ev.key==='Enter'){ ev.preventDefault(); commit(true); } else if(ev.key==='Escape'){ ev.preventDefault(); commit(false); } });
-  inp.addEventListener('blur',()=>commit(true));
-  inp.addEventListener('mousedown',ev=>ev.stopPropagation());
-  inp.addEventListener('click',ev=>ev.stopPropagation());
-  inp.addEventListener('dblclick',ev=>ev.stopPropagation());
+function renameSel(){
+  const entries=selectedEntries(ct());
+  if(entries.length>1)FileTools.bulkRename(entries.map(entry=>entry.path)).catch(showAppError);
+  else if(entries.length===1)startRename(entries[0].path).catch(showAppError);
 }
-async function deleteSel(){const t=ct();if(!t.sel.size)return;if(!await uiConfirm(`¿Mover ${t.sel.size} elementos a la papelera?`,{title:'Mover a la papelera',acceptLabel:'Mover a la papelera'}))return;const removed=[];for(const n of [...t.sel]){const e=t.entries.find(x=>x.name===n);if(!e)continue;const r=await api.trash(e.path);if(r?.ok){removed.push(n);t.sel.delete(n)}else showAppError('No se pudo enviar a la papelera: '+n+'\n'+(r?.error||'Error desconocido'))}dropEntries(removed,t)}
-async function permanentlyDeleteEntries(entries,t=ct()){
+// F2 and the context menu both rename the row identified by its full path.
+async function startRename(path){
+  const pane=focusedPane(),t=tabOfPane(pane);
+  const entry=t?.filtered.find(item=>item.path===path);if(!entry)return;
+  const label=tileForPath(pane,path)?.querySelector('.fn,.tname,.ln span');
+  const {name}=entry,folder=t.path;
+  async function rename(nextName){
+    const next=nextName?.trim();if(!next||next===name)return;
+    const r=await api.smartRename(path,next);
+    if(!r?.ok)throw new Error('No se pudo renombrar: '+(r?.error||'Error desconocido'));
+    if(t.path===folder&&tabs.includes(t)){
+      const target=childPath(parentFolder(path),next);
+      t.sel=new Set([target]);
+      t.anchor=t.cursor=target;
+      dropEntries([path]);
+      if(t.search.trim())queueSearch(t,0);
+      await addEntries([target],t);
+    }else dropEntries([path]);
+  }
+  if(!label){await rename(await uiPrompt('Nuevo nombre:',name,{title:'Renombrar',acceptLabel:'Renombrar'}));return;}
+  const input=document.createElement('input');
+  input.className='rename-input';input.value=name;input.spellcheck=false;
+  label.replaceWith(input);input.focus();
+  const dot=name.lastIndexOf('.');
+  input.setSelectionRange(0,dot>0?dot:name.length);
+  let done=false;
+  async function commit(save){
+    if(done)return;
+    done=true;
+    if(input.isConnected)input.replaceWith(label);
+    try{if(save)await rename(input.value);}
+    catch(error){showAppError(error);}
+    finally{renderTabContents(t);}
+  }
+  input.addEventListener('keydown',ev=>{
+    ev.stopPropagation();
+    if(ev.key==='Enter'||ev.key==='Escape'){ev.preventDefault();commit(ev.key==='Enter');}
+  });
+  input.addEventListener('blur',()=>commit(true));
+  for(const event of ['mousedown','click','dblclick'])input.addEventListener(event,ev=>ev.stopPropagation());
+}
+async function trashEntries(entries){
+  const removed=[];
+  for(const {path,name} of entries){
+    try{
+      const result=await api.trash(path);
+      if(result?.ok)removed.push(path);
+      else showAppError('No se pudo enviar a la papelera: '+name+'\n'+(result?.error||'Error desconocido'));
+    }catch(error){showAppError('No se pudo enviar a la papelera: '+name+'\n'+error.message);}
+  }
+  dropEntries(removed);
+}
+async function deleteSel(){
+  const entries=selectedEntries(ct());
   if(!entries.length)return;
-  const preview=entries.slice(0,8).map(e=>e.name).join('\n')+(entries.length>8?'\n…':'');
+  if(await uiConfirm(`¿Mover ${entries.length} elementos a la papelera?`,{title:'Mover a la papelera',acceptLabel:'Mover a la papelera'}))
+    await trashEntries(entries);
+}
+async function permanentlyDeleteEntries(entries){
+  if(!entries.length)return;
+  const preview=entries.slice(0,8).map(entry=>entry.path).join('\n')+(entries.length>8?'\n…':'');
   if(!await uiConfirm(`¿Eliminar permanentemente ${entries.length} elementos?\n\n${preview}\n\nSe incluye todo el contenido de las carpetas. No pasarán por la papelera y no se puede deshacer.`,{title:'Eliminar permanentemente',acceptLabel:'Eliminar permanentemente'}))return;
   const removed=[];
-  for(const entry of entries){
+  for(const {path,name} of entries){
     try{
-      const r=await api.permanentDelete(entry.path,{confirm:true});
-      if(r?.ok){removed.push(entry.name);t.sel.delete(entry.name);}
-      else showAppError('No se pudo eliminar: '+entry.name+'\n'+(r?.error||'Error desconocido'));
-    }catch(error){showAppError('No se pudo eliminar: '+entry.name+'\n'+error.message);}
+      const r=await api.permanentDelete(path,{confirm:true});
+      if(r?.ok)removed.push(path);
+      else showAppError('No se pudo eliminar: '+name+'\n'+(r?.error||'Error desconocido'));
+    }catch(error){showAppError('No se pudo eliminar: '+name+'\n'+error.message);}
   }
-  dropEntries(removed,t);
+  dropEntries(removed);
 }
-async function permDeleteSel(){const t=ct();await permanentlyDeleteEntries(t.entries.filter(e=>t.sel.has(e.name)),t);}
-async function cutSel(){const t=ct();const paths=[...t.sel].map(n=>t.entries.find(x=>x.name===n)?.path).filter(Boolean);if(!paths.length)return;await api.clipSet({paths,action:'cut'})}
-async function copySel(){const t=ct();const paths=[...t.sel].map(n=>t.entries.find(x=>x.name===n)?.path).filter(Boolean);if(!paths.length)return;await api.clipSet({paths,action:'copy'})}
+async function permDeleteSel(){await permanentlyDeleteEntries(selectedEntries(ct()));}
+async function copySelection(action){
+  const paths=selectedEntries(ct()).map(entry=>entry.path);
+  if(paths.length)await api.clipSet({paths,action});
+}
 async function pasteHere(){
   const dest=ct()?.path,clip=await api.clipGet();
   if(dest&&clip?.paths?.length)await Transfers.start(clip.paths,dest,clip.action==='cut'?'move':'copy');
@@ -990,10 +1187,7 @@ async function applyTransferResult(result){
       const paths=clip.paths.filter(path=>path!==result.source);
       await api.clipSet({paths,action:paths.length?'cut':''});
     }
-    for(const tab of tabs){
-      for(const entry of tab.entries)if(entry.path===result.source)tab.sel.delete(entry.name);
-      dropEntries([result.source],tab);
-    }
+    dropEntries([result.source]);
   }
   for(const tab of tabs)await addEntries([result.target],tab);
 }
@@ -1226,9 +1420,9 @@ function wirePane(pane){
     // WebKit would otherwise start a text selection that highlights the whole pane while dragging.
     if(!e.target.closest('input,textarea,[contenteditable]'))e.preventDefault();
     if(tile){
-      const tab=tabOfPane(pane),name=tile.getAttribute('data-name');
-      const paths=tab?.sel.has(name)?tab.entries.filter(entry=>tab.sel.has(entry.name)).map(entry=>entry.path):[tile.getAttribute('data-path')];
-      dragState={srcPath:tile.getAttribute('data-path'),srcName:name,paths,srcDir:tab?.path,count:paths.length,srcPaneIdx:panes.indexOf(pane),startX:e.clientX,startY:e.clientY,active:false,dropTile:null};
+      const tab=tabOfPane(pane),{path,name}=tile.dataset;
+      const paths=tab?.sel.has(path)?selectedEntries(tab).map(entry=>entry.path):[path];
+      dragState={srcPath:path,srcName:name,paths,count:paths.length,startX:e.clientX,startY:e.clientY,active:false,dropTile:null};
       api.nativeDrag(paths,false);
     } else if(!e.target.closest('.lh,.group-hdr')){
       rbState={paneIdx:panes.indexOf(pane),sx:e.clientX,sy:e.clientY};
@@ -1237,7 +1431,7 @@ function wirePane(pane){
   });
   el.addEventListener('click',e=>{
     if(dragJustHappened){e.stopPropagation();e.preventDefault();return;}
-    if(!e.target.closest('.gi,.li,.ti')){const t=tabOfPane(pane);if(t){t.sel=new Set();syncSelectionCSS(pane);}hideCtx();}
+    if(!e.target.closest('.gi,.li,.ti')){const t=tabOfPane(pane);if(t){t.sel.clear();t.cursor=t.anchor=null;syncSelectionCSS(pane);}hideCtx();}
   },true);
 }
 
@@ -1272,7 +1466,7 @@ document.addEventListener('mousemove',e=>{
     const pane=panes[rbState.paneIdx],t=tabOfPane(pane);if(!t)return;t.sel=new Set();
     pane.el.querySelectorAll('.gi,.li,.ti').forEach(el=>{
       const r=el.getBoundingClientRect();
-      if(r.left<rect.right&&r.right>rect.left&&r.top<rect.bottom&&r.bottom>rect.top){const nm=el.getAttribute('data-name');if(nm)t.sel.add(nm);el.classList.add('sel');}
+      if(r.left<rect.right&&r.right>rect.left&&r.top<rect.bottom&&r.bottom>rect.top){t.sel.add(el.dataset.path);el.classList.add('sel');}
       else el.classList.remove('sel');
     });
     updStat();
@@ -1292,10 +1486,8 @@ document.addEventListener('mouseup',async e=>{
   else if(tabEl){dest=tabs.find(t=>t.id===Number(tabEl.dataset.tabId))?.path;}
   else{const idx=paneIndexOfEl(under);if(idx>=0){const dt=tabOfPane(panes[idx]);if(dt)dest=dt.path;}}
   if(!dest)return;
-  // Dropped on the same folder the files already live in → nothing to do.
-  if(!st.dropTile&&dest===st.srcDir)return;
   // The paths were fixed when the drag began: switching tabs mid-drag must not change what is moved.
-  const paths=(st.paths||[st.srcPath]).filter(p=>p&&p!==dest);
+  const paths=(st.paths||[st.srcPath]).filter(path=>path&&path!==dest&&(st.dropTile||parentFolder(path)!==dest));
   if(!paths.length)return;
   const move=!e.ctrlKey; // default = move; hold Ctrl = copy
   await Transfers.start(paths,dest,move?'move':'copy');
@@ -1313,8 +1505,10 @@ if(isDir)h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${Dvg
 if(isDir)h+=`<button class="ci" onclick="openInNewWindow('${esc(path)}')">${DvgIcons.action('window')} Abrir en nueva ventana</button>`;
 if(!isDir)h+=`<button class="ci" onclick="previewItem('${esc(path)}',true);hideCtx()">${DvgIcons.action('eye')} Vista previa grande <span style="margin-left:auto">Espacio</span></button>`;
 h+=`<button class="ci" onclick="previewItem('${esc(path)}');hideCtx()">${DvgIcons.action('details')} Panel de vista previa y detalles <span style="margin-left:auto">Alt+P</span></button>`;
+if(ct().search.trim()&&ct().filtered.some(entry=>entry.path===path))
+  h+=`<button class="ci" onclick="openResultLocation('${esc(path)}').catch(showAppError)">${DvgIcons.action('folder')} Mostrar en su carpeta</button>`;
 if(isImage)h+=`<button class="ci" onclick="openItem('${esc(path)}',false,true);hideCtx()">${DvgIcons.action('image')} Ver en Fotos</button>`;
-h+=`<button class="ci" onclick="api.openTerminal('${esc(isDir?path:ct().path)}');hideCtx()">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
+h+=`<button class="ci" onclick="api.openTerminal('${esc(isDir?path:parentFolder(path))}');hideCtx()">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
 h+='<div class="csp"></div>';
 h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'cut'});hideCtx()">${DvgIcons.action('cut')} Cortar</button>`;
 h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'copy'});hideCtx()">${DvgIcons.action('copy')} Copiar</button>`;
@@ -1323,8 +1517,8 @@ h+=`<button class="ci" onclick="renCtx('${esc(path)}')">${DvgIcons.action('renam
 h+=`<button class="ci" onclick="delCtx('${esc(path)}')">${DvgIcons.action('trash')} Papelera</button>`;
 h+=`<button class="ci" onclick="permDelCtx('${esc(path)}')">${DvgIcons.action('warning')} Eliminar permanentemente</button>`;
 h+='<div class="csp"></div>';
-h+=`<button class="ci" onclick="selAbove();hideCtx()">${DvgIcons.action('up')} Seleccionar anteriores</button>`;
-h+=`<button class="ci" onclick="selBelow();hideCtx()">${DvgIcons.action('down')} Seleccionar siguientes</button>`;
+h+=`<button class="ci" onclick="selAbove('${esc(path)}');hideCtx()">${DvgIcons.action('up')} Seleccionar anteriores</button>`;
+h+=`<button class="ci" onclick="selBelow('${esc(path)}');hideCtx()">${DvgIcons.action('down')} Seleccionar siguientes</button>`;
 if(isDir){h+='<div class="csp"></div>';h+=`<button class="ci" onclick="addFavP('${esc(path)}')">${DvgIcons.action('star')} Favorito</button>`;h+=`<button class="ci" onclick="addBmP('${esc(path)}')">${DvgIcons.action('bookmark')} Marcador</button>`}
 h+='<div class="csp"></div>';h+=`<button class="ci" onclick="showProps('${esc(path)}')">${DvgIcons.action('info')} Propiedades</button>`;
 h+=`<button class="ci" onclick="showOpenWith('${esc(path)}')">${DvgIcons.action('tools')} Abrir con…</button>`;
@@ -1334,9 +1528,25 @@ function hideCtx(){document.getElementById('ctx').style.display='none'}
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea,[contenteditable],#quick-preview'))e.preventDefault();});
 // Use mousedown instead of click — click fires after contextmenu and hides the menu immediately
 document.addEventListener('mousedown',e=>{if(e.button===0&&!e.target.closest('.ctx'))hideCtx()});
-function renCtx(p){hideCtx();startRename(p.split('/').pop())}
-async function delCtx(p){hideCtx();if(await uiConfirm(`¿Enviar "${p.split('/').pop()}" a la papelera?`,{title:'Mover a la papelera',acceptLabel:'Mover a la papelera'})){const r=await api.trash(p);if(!r?.ok)return showAppError('No se pudo enviar a la papelera: '+(r?.error||'Error desconocido'));ct().sel=new Set();dropEntries([p])}}
-async function permDelCtx(p){hideCtx();const t=ct();const entry=t.entries.find(e=>e.path===p)||{path:p,name:p.split('/').pop()};await permanentlyDeleteEntries([entry],t);}
+function renCtx(path){hideCtx();startRename(path).catch(showAppError);}
+async function delCtx(path){
+  hideCtx();
+  const name=path.split('/').pop();
+  if(await uiConfirm(`¿Enviar "${name}" a la papelera?
+
+${path}`,{title:'Mover a la papelera',acceptLabel:'Mover a la papelera'}))
+    await trashEntries([{path,name}]);
+}
+async function permDelCtx(path){
+  hideCtx();
+  await permanentlyDeleteEntries([{path,name:path.split('/').pop()}]);
+}
+async function openResultLocation(path){
+  hideCtx();
+  const pane=focusedPane(),tab=tabOfPane(pane),folder=parentFolder(path);
+  await nav(folder);
+  if(tabOfPane(pane)===tab&&tab.path===folder)selectAndReveal(pane,[path]);
+}
 async function showProps(p){hideCtx();const r=await api.stat(p);if(r.ok){const s=r.stats;await uiAlert(`Ruta: ${p}\nTamaño: ${fmt(s.size)}\nCreado: ${s.created?.split('T')[0]||'N/A'}\nModificado: ${s.modified?.split('T')[0]||'N/A'}\nPermisos: ${s.permissions}`)}}
 async function addFavP(p){if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
 async function addBmP(p){if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
@@ -1360,11 +1570,12 @@ document.addEventListener('keydown',e=>{
   // Address-bar / search shortcuts work regardless of focus
   if(e.ctrlKey&&(e.key==='l'||e.key==='L')){e.preventDefault();editAddress();return;}
   if(e.altKey&&(e.key==='d'||e.key==='D')){e.preventDefault();editAddress();return;}
-  if(e.ctrlKey&&(e.key==='f'||e.key==='F')){e.preventDefault();const s=document.getElementById('searchBox');if(s){s.focus();s.select();}return;}
+  if(e.key==='F3'||(e.ctrlKey&&(e.key==='f'||e.key==='F'))){e.preventDefault();const s=document.getElementById('searchBox');if(s){s.focus();s.select();}return;}
   if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key.toLowerCase()==='p'){e.preventDefault();togglePreviewPane();return;}
   if(e.target.closest?.('#quick-preview'))return; // preserve text selection and native keys inside the side panel
+  if(e.key==='F5'&&(!inEditable||e.target.id==='searchBox')){e.preventDefault();refreshPane().catch(showAppError);return;}
   if(inEditable||e.target.closest?.('button'))return; // preserve native control keys
-  if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();if(!e.repeat){const t=ct(),entry=t?.filtered.find(item=>t.sel.has(item.name));if(entry&&!entry.isDirectory)QuickPreview.openLarge(entry);}return;}
+  if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();if(!e.repeat){const entry=selectedEntries(ct())[0];if(entry&&!entry.isDirectory)QuickPreview.openLarge(entry);}return;}
   if(e.key==='Escape'&&QuickPreview.isOpen()){e.preventDefault();QuickPreview.close();return;}
   if(e.key==='Backspace'||(e.altKey&&e.key==='ArrowLeft')){e.preventDefault();goBack();return;}
   if(e.altKey&&e.key==='ArrowRight'){e.preventDefault();goFwd();return;}
@@ -1372,16 +1583,15 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Delete'&&e.shiftKey){e.preventDefault();permDeleteSel();return;}
   if(e.key==='Delete'){deleteSel();return;}
   if(e.key==='F2'){renameSel();return;}
-  if(e.key==='F5'){loadDir();return;}
   if(e.ctrlKey&&e.shiftKey&&(e.key==='N'||e.key==='n')){e.preventDefault();newFolder();return;}
   if(e.ctrlKey&&!e.shiftKey&&(e.key==='n'||e.key==='N')){e.preventDefault();openInNewWindow(ct().path);return;}
   if(e.ctrlKey&&!e.shiftKey&&e.key.toLowerCase()==='z'){e.preventDefault();FileTools.undo().catch(showAppError);return;}
-  if(e.ctrlKey&&(e.key==='c'||e.key==='C')){e.preventDefault();copySel();return;}
-  if(e.ctrlKey&&(e.key==='x'||e.key==='X')){e.preventDefault();cutSel();return;}
+  if(e.ctrlKey&&(e.key==='c'||e.key==='C')){e.preventDefault();copySelection('copy').catch(showAppError);return;}
+  if(e.ctrlKey&&(e.key==='x'||e.key==='X')){e.preventDefault();copySelection('cut').catch(showAppError);return;}
   if(e.ctrlKey&&(e.key==='v'||e.key==='V')){e.preventDefault();pasteHere();return;}
   if(e.ctrlKey&&(e.key==='t'||e.key==='T')){e.preventDefault();addTab(ct().path);return;}
   if(e.ctrlKey&&(e.key==='w'||e.key==='W')){e.preventDefault();closeTab(focusedPane()?.tabId);return;}
-  if(e.ctrlKey&&(e.key==='a'||e.key==='A')){e.preventDefault();ct().sel=new Set(ct().filtered.map(x=>x.name));syncSelectionCSS();return;}
+  if(e.ctrlKey&&(e.key==='a'||e.key==='A')){e.preventDefault();ct().sel=new Set(ct().filtered.map(entry=>entry.path));syncSelectionCSS();return;}
   if(e.key==='F6'){e.preventDefault();if(panes.length>1)setFocus((focusedPaneIdx+1)%panes.length);return;}
   if(e.key==='F12'){e.preventDefault();showDebugLog();return;}
   // Arrow-key navigation + Enter to open (Windows Explorer behaviour)
@@ -1404,10 +1614,7 @@ function typeAhead(ch){
   let match=t.filtered.find(e=>e.name.toLowerCase().startsWith(taBuf));
   if(!match&&taBuf.length>1){ taBuf=ch.toLowerCase(); match=t.filtered.find(e=>e.name.toLowerCase().startsWith(taBuf)); } // restart on the new letter
   if(!match) return;
-  t.sel=new Set([match.name]);
-  const pane=focusedPane(); syncSelectionCSS(pane);
-  let el=null; pane.el.querySelectorAll('.gi,.li,.ti').forEach(x=>{ if(!el&&x.getAttribute('data-name')===match.name) el=x; });
-  if(el) el.scrollIntoView({block:'nearest'});
+  selectAndReveal(focusedPane(),[match.path]);
 }
 
 function showDebugLog(){

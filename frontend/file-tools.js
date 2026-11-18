@@ -15,7 +15,7 @@
     d.addEventListener('close',()=>{d.remove();activeDialog=null;if(previous?.isConnected)previous.focus();});
     actions.append(button('Cerrar',()=>{if(d.dataset.busy!=='true')d.close();}));d.showModal();return {d,body,actions};
   }
-  async function undo(){if(undoing)return;undoing=true;try{checked(await api.undo());await loadDir();}finally{undoing=false;}}
+  async function undo(){if(undoing)return;undoing=true;try{checked(await api.undo());await refreshAllPanes();}finally{undoing=false;}}
   async function trash(){
     const view=dialog('Papelera');if(!view)return;
     const {d,body,actions}=view;let items=[],chosen=new Set();
@@ -31,12 +31,12 @@
       const question=method==='trashEmpty'?`¿Eliminar definitivamente los ${ids.length} elementos mostrados? Esta acción no se puede deshacer.`:`¿Restaurar ${ids.length} elementos? Los nombres ocupados se conservarán.`;
       if(!await uiConfirm(question,{title:method==='trashEmpty'?'Vaciar papelera':'Restaurar archivos',acceptLabel:method==='trashEmpty'?'Eliminar definitivamente':'Restaurar'}))return;
       d.dataset.busy='true';restore.disabled=empty.disabled=reload.disabled=true;
-      try{const r=await api[method]({ids,confirmed:true});await refresh();await loadDir();checked(r);}finally{d.dataset.busy='false';reload.disabled=false;}
+      try{const r=await api[method]({ids,confirmed:true});await refresh();await refreshAllPanes();checked(r);}finally{d.dataset.busy='false';reload.disabled=false;}
     }
     await refresh();
   }
   async function bulkRename(paths){
-    paths=paths||ct().entries.filter(e=>ct().sel.has(e.name)).map(e=>e.path);if(!paths.length)return;const view=dialog('Renombrar varios archivos');if(!view)return;
+    paths=paths||selectedEntries(ct()).map(entry=>entry.path);if(!paths.length)return;const view=dialog('Renombrar varios archivos');if(!view)return;
     const {d,body,actions}=view;let generation=0,reviewed=null;const fields=el('div',undefined,'file-tools-fields');
     function field(label,input){const row=el('label',label);row.append(input);fields.append(row);return input;}
     const mode=field('Operación',el('select'));for(const [value,label] of [['number','Numeración'],['replace','Reemplazar texto']]){const o=el('option',label);o.value=value;mode.append(o);}
@@ -45,7 +45,7 @@
     const status=el('p','','file-tools-status'),table=el('table',undefined,'file-tools-preview');body.append(fields,status,table);
     const apply=button('Aplicar cambios',async()=>{
       if(!reviewed||d.dataset.busy==='true')return;d.dataset.busy='true';apply.disabled=true;fields.querySelectorAll('input,select').forEach(e=>e.disabled=true);
-      try{checked(await api.bulkRename({...options(),reviewed}));d.close();await loadDir();}finally{d.dataset.busy='false';fields.querySelectorAll('input,select').forEach(e=>e.disabled=false);if(d.isConnected)await preview();}
+      try{const result=await api.bulkRename({...options(),reviewed});await refreshAllPanes();checked(result);d.close();}finally{d.dataset.busy='false';fields.querySelectorAll('input,select').forEach(e=>e.disabled=false);if(d.isConnected)await preview();}
     });apply.disabled=true;actions.prepend(apply);
     function options(){return {paths,mode:mode.value,text:text.value,replacement:replacement.value,start:Number(start.value),digits:Number(digits.value)};}
     async function preview(){
@@ -59,7 +59,7 @@
   }
   async function archive(action,paths){checked(await api.archive(action,paths));}
   function context(menu,path){
-    const selection=ct().entries.filter(e=>ct().sel.has(e.name)),paths=selection.some(e=>e.path===path)?selection.map(e=>e.path):[path];menu.append(el('div',undefined,'csp'));
+    const selection=selectedEntries(ct()),paths=selection.some(e=>e.path===path)?selection.map(e=>e.path):[path];menu.append(el('div',undefined,'csp'));
     function item(label,fn){const b=button(label,()=>{hideCtx();return fn();});b.className='ci';menu.append(b);}
     item('Comprimir… (ZIP, 7z)',()=>archive('create',paths));if(/\.(zip|7z|rar|tar|gz|bz2|xz|zst|tgz)$/i.test(path))item('Extraer… (ZIP, 7z, RAR)',()=>archive('extract',[path]));if(paths.length>1)item('Renombrar selección…',()=>bulkRename(paths));item('Deshacer · Ctrl+Z',undo);
     menu.style.maxHeight='calc(100vh - 24px)';menu.style.overflowY='auto';

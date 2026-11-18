@@ -144,10 +144,10 @@
     document.getElementById('quick-preview-large-close').click();
     selectPreview('sample.png');
     await waitFor(()=>previewName()==='sample.png'&&document.getElementById('quick-preview-image'),'restore PNG preview');
-    const imageIndex=ct().filtered.findIndex(entry=>entry.name==='sample.png'),previousName=ct().filtered[Math.max(0,imageIndex-1)].name;
+    const imageIndex=ct().filtered.findIndex(entry=>entry.name==='sample.png'),previousEntry=ct().filtered[Math.max(0,imageIndex-1)];
     focusedPane().el.tabIndex=0;focusedPane().el.focus();
     focusedPane().el.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
-    check('Arrow selection continues while preview is open',ct().sel.has(previousName)&&previewName()===previousName&&document.activeElement===focusedPane().el);
+    check('Arrow selection continues while preview is open',ct().sel.has(previousEntry.path)&&previewName()===previousEntry.name&&document.activeElement===focusedPane().el);
     selectPreview('preview.pdf');
     await waitFor(()=>document.getElementById('quick-preview-page').textContent==='Página 1 de 2'&&!document.getElementById('quick-preview-next').disabled,'PDF first page');
     check('PDF preview renders first page',document.getElementById('quick-preview-image').height>document.getElementById('quick-preview-image').width);
@@ -172,7 +172,7 @@
     await nav(root+'/Escritorio');
     check('Navigating folders leaves the panel open and clears old selection',QuickPreview.isOpen()&&!document.getElementById('quick-preview-image')&&!document.getElementById('quick-preview-text')&&previewName()!=='Escritorio');
     await nav(root);selectPreview('hello.txt');
-    sel({ctrlKey:true},'sample.png');
+    sel({ctrlKey:true},root+'/sample.png');
     check('Multiple selection shows a summary instead of stale pixels',QuickPreview.isOpen()&&document.getElementById('quick-preview-title').textContent.includes('2 elementos')&&!document.getElementById('quick-preview-text')&&!document.getElementById('quick-preview-image'));
     selectPreview('hello.txt');
     toggleSplit();await nav(root+'/Escritorio');selectPreview('desktop-fixture.txt');
@@ -324,11 +324,11 @@
     check('Configuration persists', (await api.loadCfg('smoke', {})).text === 'carmín');
     const first = tabs.length; addTab(root + '/created'); await sleep(350);
     check('Tabs navigate', tabs.length === first + 1 && ct().path === root + '/created');
-    ct().sel=new Set(['renamed.txt']);
+    ct().sel=new Set([root+'/created/renamed.txt']);
     const deletion=deleteSel(); await sleep(100);
     document.querySelector('.ui-dialog-accept').click(); await deletion;
     check('Confirmed trash updates the real directory', !(await api.readdir(root+'/created')).entries.some(e=>e.name==='renamed.txt'));
-    await api.smartCopy(root+'/hello.txt',root+'/created');await loadDir();ct().sel=new Set(['hello.txt']);
+    await api.smartCopy(root+'/hello.txt',root+'/created');await loadDir();ct().sel=new Set([root+'/created/hello.txt']);
     const cancelled=permDeleteSel();await sleep(100);document.querySelector('.ui-dialog-cancel').click();await cancelled;
     check('Cancel permanent deletion preserves real fixture',(await api.stat(root+'/created/hello.txt')).ok===1);
     const permanent=permDeleteSel();await sleep(100);document.querySelector('.ui-dialog-accept').click();await permanent;
@@ -339,7 +339,7 @@
     await api.smartCopy(root+'/preview.txt',root+'/tools');
     check('Undo records a rename',(await api.smartRename(root+'/tools/hello.txt','undo-name.txt')).ok===1&&(await api.undoStatus()).available);
     check('Undo restores the original name',(await api.undo()).ok===1&&(await api.stat(root+'/tools/hello.txt')).ok===1);
-    await nav(root+'/tools');ct().sel=new Set(['hello.txt','preview.txt']);
+    await nav(root+'/tools');ct().sel=new Set([root+'/tools/hello.txt',root+'/tools/preview.txt']);
     await FileTools.bulkRename();
     check('Bulk rename displays reviewed names',document.querySelector('.file-tools-preview').textContent.includes('Archivo-001.txt'));
     [...document.querySelectorAll('.file-tools-dialog button')].find(b=>b.textContent==='Aplicar cambios').click();
@@ -373,7 +373,7 @@
     check('Context menu exposes ZIP 7z and RAR',document.getElementById('ctx').textContent.includes('ZIP, 7z, RAR'));hideCtx();
     const takeRequests=api.takeFileRequests;api.takeFileRequests=async()=>[{folder:root+'/tools',select:['preview.txt']}];
     await openFileRequests();api.takeFileRequests=takeRequests;
-    check('Show in folder selects the requested item',ct().path===root+'/tools'&&ct().sel.has('preview.txt'));
+    check('Show in folder selects the requested item',ct().path===root+'/tools'&&ct().sel.has(root+'/tools/preview.txt'));
     await saveSession();
     check('Session saves', (await api.sessionLoad()).tabs.length === tabs.length);
     await new Promise((resolve, reject) => {
@@ -384,6 +384,71 @@
       api.searchStart(987, root, 'needle', {maxResults:100,maxDepth:8});
     });
     check('Recursive search streams results', true);
+    const searchFor=query=>{
+      const box=document.getElementById('searchBox');
+      box.value=query;
+      box.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    await nav(root);
+    document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'F3',bubbles:true}));
+    check('F3 focuses the search field',document.activeElement.id==='searchBox');
+    const searchTab=ct(),otherTab=newTab(root+'/nested');
+    searchFor('hello.txt');
+    await assignTabToPane(focusedPaneIdx,otherTab);
+    await waitFor(()=>!searchTab.searching,'background tab search');
+    check('Debounced search stays with its original tab',searchTab.searchResults.has(root+'/collision-source/hello.txt')&&!ct().search);
+    await assignTabToPane(focusedPaneIdx,searchTab.id);
+    const topLevel=root+'/hello.txt',duplicate=root+'/collision-source/hello.txt';
+    const selectedPaths=()=>[...focusedPane().el.querySelectorAll('.sel[data-path]')].map(tile=>tile.dataset.path);
+    const duplicateTile=tileForPath(focusedPane(),duplicate);
+    duplicateTile.click();
+    QuickPreview.open();
+    await waitFor(()=>document.getElementById('quick-preview-text')?.textContent.includes('Replacement fixture'),'preview of nested duplicate');
+    await copySelection('copy');
+    const copied=await api.clipGet();
+    check('Search selects and copies only the clicked path among equal names',
+      JSON.stringify(selectedPaths())===JSON.stringify([duplicate])&&JSON.stringify(copied.paths)===JSON.stringify([duplicate]));
+    duplicateTile.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
+    const pathsPreparedForDrag=dragState?.paths||[];
+    duplicateTile.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
+    await api.cancelNativeDrag();
+    check('Dragging a search result prepares only its exact path',
+      JSON.stringify(pathsPreparedForDrag)===JSON.stringify([duplicate]));
+    const renamed=root+'/collision-source/hello-renamed.txt';
+    await startRename(duplicate);
+    const renameInput=focusedPane().el.querySelector('.rename-input');
+    renameInput.value='hello-renamed.txt';
+    renameInput.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    await waitFor(async()=>!ct().searching&&!tileForPath(focusedPane(),duplicate)&&(await api.stat(renamed)).ok===1,'rename nested duplicate');
+    check('Rename in search preserves the identically named root file',
+      (await api.stat(topLevel)).ok===1&&(await api.stat(duplicate)).ok===0&&!tileForPath(focusedPane(),duplicate));
+    searchFor(' hello*.txt ');
+    check('Editing the query immediately clears earlier recursive rows and selection',
+      !tileForPath(focusedPane(),topLevel)&&selectedPaths().length===0);
+    await waitFor(()=>!ct().searching,'wildcard search');
+    check('Wildcard search matches the current folder and its subfolders with one row per path',
+      ct().filtered.filter(entry=>entry.path===topLevel).length===1&&!!tileForPath(focusedPane(),renamed));
+    const result=tileForPath(focusedPane(),renamed);
+    result.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+    [...document.querySelectorAll('#ctx .ci')].find(item=>item.textContent.includes('Mostrar en su carpeta')).click();
+    await waitFor(()=>ct().path===root+'/collision-source'&&selectedPaths().includes(renamed),'show matching file in parent');
+    check('Show in folder reveals the exact result and clears the query',!ct().search&&selectedPaths().length===1);
+    await nav(root);searchFor('hello*.txt');
+    await waitFor(()=>!ct().searching,'search before trash');
+    tileForPath(focusedPane(),renamed).click();
+    const trashSearchResult=deleteSel();
+    await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'trash search result confirmation');
+    document.querySelector('#ui-dialog .ui-dialog-accept').click();
+    await trashSearchResult;
+    check('Trashing a recursive result removes only that path',
+      (await api.stat(topLevel)).ok===1&&(await api.stat(renamed)).ok===0&&!tileForPath(focusedPane(),renamed));
+    searchFor('hello*');
+    await waitFor(()=>!ct().searching,'search before refresh');
+    await api.mkdir(root+'/nested/hello-after-search');
+    document.getElementById('searchBox').dispatchEvent(new KeyboardEvent('keydown',{key:'F5',bubbles:true}));
+    await waitFor(()=>!ct().searching&&tileForPath(focusedPane(),root+'/nested/hello-after-search'),'F5 refreshes recursive matches');
+    check('F5 repeats the active search and finds new nested results',ct().search==='hello*');
+    await nav(root);
     await new Promise(async (resolve, reject) => {
       const timer = setTimeout(() => reject(Error('Photos window timed out')), 20000);
       const unlisten = await window.__TAURI__.event.listen('smoke-photo', event => {

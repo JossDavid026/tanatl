@@ -114,7 +114,7 @@ vm.runInContext(`
   tabs[0].filtered=tabs[0].entries;
   panes=[{tabId:1,el:previewPaneElement,wrap:previewPaneElement}];focusedPaneIdx=0;
 `,context);
-context.sel({},'first.txt');
+context.sel({},'/preview/first.txt');
 assert.equal(previewSelection[0].name,'first.txt','Click selection must update the side panel');
 assert.equal(previewFolder,'/preview');
 context.togglePreviewPane();
@@ -123,7 +123,7 @@ const explorerKey=documentListeners.get('keydown').at(-1);
 const key=(value,extra={})=>({key:value,target:{tagName:'DIV',closest:()=>null},preventDefault(){this.prevented=true;},...extra});
 explorerKey(key('ArrowDown'));
 assert.equal(previewSelection[0].name,'second.txt','Open side panel must allow arrow navigation in Explorer');
-context.sel({ctrlKey:true},'first.txt');
+context.sel({ctrlKey:true},'/preview/first.txt');
 assert.equal(previewSelection.length,2,'Multiple selection must reach the details panel');
 explorerKey(key('ArrowUp',{target:{tagName:'PRE',closest:selector=>selector==='#quick-preview'?{}:null}}));
 assert.equal(previewSelection.length,2,'Reading preview text must not change Explorer selection');
@@ -131,15 +131,15 @@ explorerKey(key('p',{altKey:true}));
 assert(!previewOpen,'Alt+P toggles the panel');
 context.previewItem('/preview/second.txt');
 assert.equal(previewSelection[0].path,'/preview/second.txt','Context-menu preview selects the requested file');
-assert.deepEqual(Array.from(vm.runInContext('tabs[0].sel',context)),['second.txt']);
-assert.equal(vm.runInContext('tabs[0].cursor',context),1,'Context-menu preview moves the keyboard cursor to the file');
-assert.equal(vm.runInContext('tabs[0].anchor',context),1,'Shift navigation must start at the context-menu file');
+assert.deepEqual(Array.from(vm.runInContext('tabs[0].sel',context)),['/preview/second.txt']);
+assert.equal(vm.runInContext('tabs[0].cursor',context),'/preview/second.txt','Context-menu preview moves the keyboard cursor to the file');
+assert.equal(vm.runInContext('tabs[0].anchor',context),'/preview/second.txt','Shift navigation must start at the context-menu file');
 explorerKey(key(' ',{code:'Space'}));
 assert(largePreviewOpen,'Space opens the large preview');
 assert.equal(largePreviewEntry.path,'/preview/second.txt');
 assert(previewOpen,'Space must leave the side panel open');
 explorerKey(key('ArrowUp'));
-assert.deepEqual(Array.from(vm.runInContext('tabs[0].sel',context)),['second.txt'],'Modal keys must not navigate the file list');
+assert.deepEqual(Array.from(vm.runInContext('tabs[0].sel',context)),['/preview/second.txt'],'Modal keys must not navigate the file list');
 context.QuickPreview.closeLarge();
 context.QuickPreview.close();
 explorerKey(key(' ',{code:'Space',repeat:true}));
@@ -220,15 +220,16 @@ for(const value of hostileNames){
   assert.equal(decode(context.escAttr(value)),value,'Data attributes must preserve CR/LF and literal entities');
 }
 vm.runInContext(`
-  globalThis.testTab={path:'/dest',entries:[{name:'a',path:'/a'},{name:'b',path:'/b'}],sel:new Set(['a','b'])};
-  ct=()=>testTab;dropEntries=names=>{testTab.entries=testTab.entries.filter(e=>!names.includes(e.name));};
+  globalThis.testTab={path:'/dest',entries:[{name:'a',path:'/a'},{name:'b',path:'/b'}],sel:new Set(['/a','/b']),searchResults:new Map()};
+  testTab.filtered=testTab.entries;
+  ct=()=>testTab;tabs=[testTab];panes=[];
 `,context);
 api.trash=async path=>path==='/a'?{ok:1}:{ok:0,error:'denied'};
 await context.deleteSel();
 assert.deepEqual(Array.from(context.testTab.entries,e=>e.name),['b'],'Failed trash must remain visible');
-assert.deepEqual(Array.from(context.testTab.sel),['b'],'Failed trash must remain selected');
+assert.deepEqual(Array.from(context.testTab.sel),['/b'],'Failed trash must remain selected');
 
-vm.runInContext("testTab.entries=[{name:'a',path:'/a'},{name:'b',path:'/b'}];testTab.sel=new Set(['a','b']);",context);
+vm.runInContext("testTab.entries=[{name:'a',path:'/a'},{name:'b',path:'/b'}];testTab.filtered=testTab.entries;testTab.sel=new Set(['/a','/b']);",context);
 let permanentRequests=[];
 api.permanentDelete=async(path,options)=>{permanentRequests.push({path,confirm:options.confirm});return path==='/a'?{ok:1}:{ok:0,error:'denied'};};
 context.uiConfirm=async()=>false;
@@ -238,7 +239,7 @@ context.uiConfirm=async(message)=>{assert.match(message,/no se puede deshacer/);
 await context.permDeleteSel();
 assert.deepEqual(permanentRequests,[{path:'/a',confirm:true},{path:'/b',confirm:true}]);
 assert.deepEqual(Array.from(context.testTab.entries,e=>e.name),['b'],'Failed permanent deletion must remain visible');
-assert.deepEqual(Array.from(context.testTab.sel),['b'],'Failed permanent deletion must remain selected');
+assert.deepEqual(Array.from(context.testTab.sel),['/b'],'Failed permanent deletion must remain selected');
 context.uiConfirm=async()=>true;
 
 // Credentials enumerate folders first; only the chosen folder is mounted and persisted.
@@ -614,7 +615,7 @@ clipboard={paths:['/a'],action:'copy'};
 await context.pasteHere();
 assert.equal(transferRequests.at(-1).action,'copy');
 vm.runInContext(`
-  tabs=[{id:1,path:'/source',entries:[{name:'a',path:'/source/a'}],sel:new Set(['a'])},{id:2,path:'/target'}];
+  tabs=[{id:1,path:'/source',entries:[{name:'a',path:'/source/a'}],sel:new Set(['/source/a'])},{id:2,path:'/target'}];
   panes=[{tabId:1},{tabId:2}];loadDirInto=async()=>{};
   globalThis.startTestDrag=()=>{dragState={srcPath:'/source/a',srcName:'a',srcPaneIdx:0,active:true,dropTile:{getAttribute:()=>'/target'}};};
 `,context);

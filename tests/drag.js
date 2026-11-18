@@ -4,7 +4,7 @@
   try{
     for(let i=0;i<100&&(!window.api||typeof ct!=='function'||!ct()?.entries?.length);i++)await sleep(100);
     const name='drag # ñ.txt';
-    ct().sel=new Set([name,'second.txt']);syncSelectionCSS();await sleep(200);
+    ct().sel=new Set(ct().entries.filter(entry=>[name,'second.txt'].includes(entry.name)).map(entry=>entry.path));syncSelectionCSS();await sleep(200);
     const tile=[...document.querySelectorAll('[data-name]')].find(e=>e.getAttribute('data-name')===name);
     if(!tile)throw Error('Drag fixture tile missing');
     const rect=tile.getBoundingClientRect();

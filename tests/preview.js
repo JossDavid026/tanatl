@@ -24,7 +24,7 @@
     } else if (cfg.scene === 'quickpreview' || cfg.scene === 'largepreview') {
       await nav(root + '/Proyectos');
       const entry=ct().filtered.find(entry=>entry.name==='Vista previa de proyecto.pdf');
-      sel({},entry.name);await QuickPreview.open(entry);
+      sel({},entry.path);await QuickPreview.open(entry);
       for(let i=0;i<150&&(!document.getElementById('quick-preview-image')||document.getElementById('quick-preview-next').disabled);i++)await sleep(50);
       const canvas=document.getElementById('quick-preview-image');
       if (!canvas || !canvas.width || !document.getElementById('quick-preview-page').textContent.includes('Página 1 de 2')) throw new Error('La vista previa PDF no mostró la primera página.');
