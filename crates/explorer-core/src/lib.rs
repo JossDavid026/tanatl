@@ -12,6 +12,7 @@ pub mod search;
 mod sshfs;
 mod storage;
 mod transfers;
+mod zip_photos;
 
 use serde_json::{json, Value};
 use std::{
@@ -73,6 +74,9 @@ impl ExplorerCore {
         if method == "bulkRenamePreview" {
             return actions::rename_plan(args.first().ok_or("Faltan opciones")?);
         }
+        if matches!(method, "zipPhotoList" | "zipPhotoPreview") {
+            return zip_photos::call(method, args);
+        }
         if method == "archive" {
             return actions::archive(args);
         }
@@ -86,6 +90,7 @@ impl ExplorerCore {
         let _mutation = if matches!(
             method,
             "undo"
+                | "zipPhotoExtract"
                 | "bulkRename"
                 | "rename"
                 | "smartRename"
@@ -113,6 +118,7 @@ impl ExplorerCore {
         };
         match method {
             "undo" => return self.history.undo(),
+            "zipPhotoExtract" => return zip_photos::call(method, args),
             "bulkRename" => {
                 return actions::rename_batch(&self.history, args.first().ok_or("Faltan opciones")?)
             }

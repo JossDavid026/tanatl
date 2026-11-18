@@ -62,6 +62,7 @@ select{font-family:inherit;color:var(--tx);background:var(--ib);border:1px solid
 .gi .th{width:var(--thumb-size);height:var(--thumb-size);border-radius:4px;overflow:hidden;display:flex;align-items:center;justify-content:center;background:transparent;position:relative}
 .gi .th img{width:100%;height:100%;object-fit:cover}.gi .fi{font-size:var(--icon-font)}
 .gi .fn{font-size:11px;line-height:15px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gi .result-folder{max-width:100%;font-size:11px;color:var(--t2);overflow-wrap:anywhere;line-height:1.25}
 .gi.sel .fn{font-weight:600}
 .gi .vbadge{position:absolute;bottom:2px;right:2px;background:rgba(0,0,0,.7);color:#fff;font-size:9px;padding:1px 4px;border-radius:3px}
 /* Tamaño de iconos presets (--gi-h = approx tile height, used by content-visibility virtualization) */
@@ -142,6 +143,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <script src="quick-preview.js"></script>
 <script src="network-management.js"></script>
 <script src="file-tools.js"></script>
+<script src="zip-photos.js"></script>
 <script>
 function natCmp(a,b){return a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'})}
 
@@ -171,6 +173,7 @@ function esc(s){return escAttr(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,
 function fileCategory(e){if(e.isDirectory)return'Carpetas';if(e.isImage)return'Imágenes';if(e.isVideo)return'Videos';const d=new Set(['txt','pdf','doc','docx','xls','xlsx','csv','md','json','xml','yaml','yml','html','css']);if(d.has(e.ext))return'Documentos';return'Otros'}
 
 async function init(){
+  api.onFolderChanged(folderChanged);
   wireSearch(); // install the streaming-search IPC listeners once
   qp=await api.quickPaths();
   settings=await api.loadCfg('settings',{theme:'dvg'});
@@ -394,6 +397,7 @@ function toggleSplit(){
     const rm=panes.pop();
     if(rm){if(rm.io)rm.io.disconnect();rm.wrap.remove();}
     splitOn=false;focusedPaneIdx=0;
+    syncFolderWatches();
     document.getElementById('panes').classList.remove('split');
     setFocus(0);
   } else {
@@ -590,16 +594,16 @@ async function loadDirInto(pane){
   const t=tabOfPane(pane);if(!t)return;const el=pane.el;
   const dir=t.path,version=pane.loadVersion=(pane.loadVersion||0)+1;
   const stale=()=>!panes.includes(pane)||pane.loadVersion!==version||tabOfPane(pane)!==t||t.path!==dir;
-  pane.loading=true;
+  pane.loading=true;pane.paging=false;
   if(pane.io)pane.io.disconnect();pane.pending.clear();clearTimeout(pane.flushTmr);
   el.innerHTML='<div class="loading">Cargando…</div>';
   let r;
   try{
-    await api.cancelThumbBatch(); // Kill any running batch immediately
+    await Promise.all([syncFolderWatches(),api.cancelThumbBatch()]);
     if(stale())return;
     r=await api.readdirPaged(dir,0,500);
   }finally{
-    if(!stale())pane.loading=false;
+    if(!stale()){pane.loading=false;scheduleFolderRefresh(pane);}
   }
   if(stale())return;
   if(!r.ok){
@@ -615,16 +619,19 @@ async function loadDirInto(pane){
 
   if(r.hasMore){
     let offset=500;
+    pane.paging=true;
     const loadMore=async()=>{
       if(stale())return;
-      const r2=await api.readdirPaged(dir, offset, 500);
-      if(stale())return;
-      if(r2.ok&&r2.entries.length){
+      try{
+        const r2=await api.readdirPaged(dir,offset,500);
+        if(stale())return;
+        if(!r2.ok)throw Error(r2.error);
         t.entries=t.entries.concat(r2.entries);
         offset+=500;
-        if(r2.hasMore) setTimeout(loadMore, 50);
-        else { sortEnt(t); filterEnt(pane); }
-      }
+        if(r2.hasMore){setTimeout(loadMore,50);return;}
+        sortEnt(t);filterEnt(pane);
+      }catch(error){if(!stale())showAppError(error);}
+      if(!stale()){pane.paging=false;scheduleFolderRefresh(pane);}
     };
     sortEnt(t); filterEnt(pane);
     setTimeout(loadMore, 100);
@@ -635,6 +642,96 @@ async function loadDirInto(pane){
   if(memory.cachedFolders&&memory.cachedFolders.includes(t.path)){
     api.memorySyncFolder(t.path);
   }
+}
+// Only the folders currently displayed in this window need kernel watches.
+let watchKey='',watchRegistration=Promise.resolve();
+function watchPath(path){return '/'+path.split('/').filter(part=>part&&part!=='.').join('/');}
+function syncFolderWatches(){
+  const folders=[...new Set(panes.map(p=>tabOfPane(p)?.path).filter(Boolean).map(watchPath))].sort();
+  const key=JSON.stringify(folders);
+  if(key!==watchKey){
+    watchKey=key;
+    watchRegistration=watchRegistration.then(async()=>{
+      if(watchKey!==key)return;
+      const unavailable=await api.watchFolders(folders);
+      if(unavailable.length&&watchKey===key)watchKey='';
+    }).catch(error=>{if(watchKey===key)watchKey='';console.warn('Vigilancia de carpetas:',error);});
+  }
+  return watchRegistration;
+}
+function folderChanged({folder,names}){
+  for(const pane of panes){
+    const path=tabOfPane(pane)?.path;
+    if(!path||watchPath(path)!==folder)continue;
+    if(pane.dirtyFolder!==path)pane.changedNames=new Set();
+    pane.dirtyFolder=path;
+    if(names&&pane.changedNames){
+      for(const name of names)pane.changedNames.add(name);
+      if(pane.changedNames.size>256)pane.changedNames=null;
+    }else pane.changedNames=null;
+    scheduleFolderRefresh(pane);
+  }
+}
+function scheduleFolderRefresh(pane){
+  if(!pane.dirtyFolder||pane.watchTimer||pane.watchReading||pane.loading||pane.paging)return;
+  pane.watchTimer=setTimeout(()=>{
+    pane.watchTimer=null;
+    if(pane.loading||pane.paging||pane.el.querySelector('.rename-input')||dragState||rbState)return;
+    const folder=pane.dirtyFolder,names=pane.changedNames;
+    pane.dirtyFolder=null;
+    if(!panes.includes(pane)||tabOfPane(pane)?.path!==folder)return;
+    pane.watchReading=true;
+    refreshChangedFolder(pane,names).catch(error=>console.warn('Actualización de carpeta:',error))
+      .finally(()=>{pane.watchReading=false;scheduleFolderRefresh(pane);});
+  },60);
+}
+async function refreshChangedFolder(pane,names){
+  const t=tabOfPane(pane),folder=t.path,version=pane.loadVersion;
+  const current=()=>panes.includes(pane)&&tabOfPane(pane)===t&&t.path===folder&&pane.loadVersion===version;
+  if(!names){
+    watchKey='';await syncFolderWatches();
+    if(!current())return;
+  }
+  const entries=[];
+  for(let offset=0;;offset+=1000){
+    const page=names?await api.folderEntries(folder,[...names]):await api.readdirPaged(folder,offset,1000);
+    if(!current())return;
+    // An edit can start while a page is in flight. Leave the input and scroll intact.
+    if(pane.el.querySelector('.rename-input')||dragState||rbState){pane.dirtyFolder=folder;pane.changedNames=null;return;}
+    if(!page.ok){
+      if(names){pane.dirtyFolder=folder;pane.changedNames=null;return;}
+      watchKey='';
+      t.entries=[];t.filtered=[];t.sel.clear();cancelSearch(t);
+      pane.el.textContent=page.error||'Carpeta no disponible';
+      if(pane===focusedPane()){updStat();updateSearchIndicator();}
+      return;
+    }
+    entries.push(...page.entries);
+    if(!page.hasMore)break;
+  }
+  const affected=names?t.entries.filter(entry=>names.has(entry.name)):t.entries;
+  const previous=new Map(affected.map(entry=>[entry.path,entry]));
+  let changed=affected.length!==entries.length;
+  for(const entry of entries){
+    const old=previous.get(entry.path);
+    previous.delete(entry.path);
+    if(!old||old.size!==entry.size||old.modifiedMs!==entry.modifiedMs||old.createdMs!==entry.createdMs||
+       old.permissions!==entry.permissions||old.isDirectory!==entry.isDirectory||old.isSymlink!==entry.isSymlink){
+      changed=true;
+      delete thumbCache[entry.path];
+    }
+  }
+  if(!changed&&!previous.size)return;
+  for(const path of previous.keys()){
+    t.sel.delete(path);
+    delete thumbCache[path];
+  }
+  // Discard any thumbnail still being decoded for an older version of a changed file.
+  pane.loadVersion++;
+  t.entries=names?t.entries.filter(entry=>!names.has(entry.name)).concat(entries):entries;
+  sortEnt(t);
+  if(t.search.trim())queueSearch(t,0);
+  filterEnt(pane);
 }
 // Re-list a pane in place, keeping its scroll position and repeating any active query.
 function refreshPane(pane=focusedPane()){
@@ -779,6 +876,7 @@ function renderSB(){
 // ═══ BUILD CONTENT — builds DOM once, then thumbs load into existing elements ═══
 function buildContent(pane){
   pane=pane||focusedPane();const t=tabOfPane(pane),el=pane.el;if(!t)return;
+  if(el.querySelector('.rename-input'))return;
   const isFocused=(pane===focusedPane());
   if(!t.filtered.length){
     const message=t.search.trim()
@@ -792,6 +890,14 @@ function buildContent(pane){
   else if(t.groupBy==='date'){groups={};for(const e of t.filtered){const d=e.modified||'Desconocida';if(!groups[d])groups[d]=[];groups[d].push(e)}}
   else groups={'':t.filtered};
 
+  const duplicateNames=new Set();
+  if(t.search.trim()&&t.vm==='grid'){
+    const names=new Set();
+    for(const {name} of t.filtered){
+      if(names.has(name))duplicateNames.add(name);
+      names.add(name);
+    }
+  }
   let html='';
   for(const[gn,items]of Object.entries(groups)){
     if(gn)html+=`<div class="group-hdr">${escAttr(gn)}</div>`;
@@ -818,7 +924,13 @@ function buildContent(pane){
       const imgTag=hasThumb?`<img data-fpath="${escAttr(e.path)}" decoding="async" src="${escAttr(cachedUrl||'')}">`:`<span class="fi">${DvgIcons.file(e)}</span>`;
 
       if(isGrid){
-        html+=`<div class="gi ${sel}" ${data} ${click} ${dropAttr}><div class="th">${imgTag}${e.isVideo?'<span class="vbadge">▶</span>':''}</div><div class="fn">${escAttr(e.name)}</div></div>`;
+        let location='';
+        if(duplicateNames.has(e.name)){
+          const parent=parentFolder(e.path);
+          const relative=parent.slice(t.path.replace(/\/+$/,'').length+1);
+          location=`<div class="result-folder" title="${escAttr(parent)}">${escAttr(relative?'./'+relative:'Carpeta actual')}</div>`;
+        }
+        html+=`<div class="gi ${sel}" ${data} ${click} ${dropAttr}><div class="th">${imgTag}${e.isVideo?'<span class="vbadge">▶</span>':''}</div><div class="fn">${escAttr(e.name)}</div>${location}</div>`;
       } else if(isTile){
         html+=`<div class="ti ${sel}" ${data} ${click} ${dropAttr}><div class="th">${imgTag}</div><div class="tinfo"><div class="tname">${escAttr(e.name)}</div><div class="tmeta">${e.isDirectory?'Carpeta':fmt(e.size)}</div><div class="tdate">${escAttr(e.modified)}</div></div></div>`;
       } else {
@@ -1043,6 +1155,7 @@ function openItem(path,isDir,isImage){
     const sortedPaths=t.filtered.filter(e=>e.isImage).map(e=>e.path);
     api.openPhotos(t.path,path,sortedPaths);
   }
+  else if(/\.zip$/i.test(path))ZipPhotos.open(path).catch(showAppError);
   else api.openFile(path);
 }
 function openPhotosGallery(){api.openPhotos(ct().path,'',[])}
@@ -1130,7 +1243,7 @@ async function startRename(path){
     if(input.isConnected)input.replaceWith(label);
     try{if(save)await rename(input.value);}
     catch(error){showAppError(error);}
-    finally{renderTabContents(t);}
+    finally{renderTabContents(t);scheduleFolderRefresh(pane);}
   }
   input.addEventListener('keydown',ev=>{
     ev.stopPropagation();
@@ -1474,6 +1587,7 @@ document.addEventListener('mousemove',e=>{
 });
 
 document.addEventListener('mouseup',async e=>{
+  panes.forEach(scheduleFolderRefresh);
   if(rbState){rbState=null;rbEl.style.display='none';}
   if(!dragState)return;
   const st=dragState;dragState=null;clearTimeout(st.hoverTimer);hideDragGhost();clearDropHi();

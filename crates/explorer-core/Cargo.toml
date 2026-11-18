@@ -19,3 +19,4 @@ sha2 = "0.10"
 gio = "0.18"
 resvg = { version = "0.45", default-features = false, features = ["text"] }
 roxmltree = "0.20"
+zip = { version = "=9.7.0", default-features = false, features = ["deflate-flate2"] }

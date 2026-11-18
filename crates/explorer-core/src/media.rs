@@ -24,7 +24,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_VIDEO_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_PIXELS: u64 = 32_000_000;
 const MAX_DECODED_BYTES: u64 = 160 * 1024 * 1024;
@@ -398,6 +398,14 @@ fn image_bytes(core: &ExplorerCore, path: &Path, side: u32) -> Result<Vec<u8>, S
     }
     write_atomic(&cached, &bytes)?;
     Ok(bytes)
+}
+
+// Short-lived ZIP members have no stable cache key.
+pub(crate) fn preview_temporary(path: &Path) -> Result<Value, String> {
+    let _guard = DECODE_LOCK
+        .lock()
+        .map_err(|_| "El lector de imágenes no está disponible")?;
+    Ok(data_url(&decode_jpeg(path, DISPLAY_SIDE)?))
 }
 
 fn data_url(bytes: &[u8]) -> Value {

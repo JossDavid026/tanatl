@@ -30,6 +30,7 @@ pub(crate) fn call(
         "quickPaths",
         "readdir",
         "readdirPaged",
+        "folderEntries",
         "stat",
         "mkdir",
         "copy",
@@ -72,6 +73,31 @@ pub(crate) fn call(
                     None
                 },
             )
+        }
+        "folderEntries" => {
+            let folder = Path::new(string_arg(args, 0)?);
+            let names = args
+                .get(1)
+                .and_then(Value::as_array)
+                .ok_or("Se esperaba una lista de nombres.")?;
+            if !folder.is_absolute() || names.len() > 256 {
+                return Err("Solicitud de actualización inválida.".into());
+            }
+            let mut entries = Vec::new();
+            for name in names {
+                let name = name.as_str().ok_or("Nombre inválido.")?;
+                if name.starts_with('.')
+                    || name.contains('/')
+                    || name.is_empty()
+                    || name.contains('\0')
+                {
+                    return Err("Se esperaba el nombre de un archivo visible de la carpeta.".into());
+                }
+                if let Some(item) = read_entry(&folder.join(name))? {
+                    entries.push(item);
+                }
+            }
+            Ok(json!({"ok":1,"entries":entries}))
         }
         "stat" => {
             let path = Path::new(string_arg(args, 0)?);
@@ -138,6 +164,22 @@ pub(crate) fn entry(path: &Path, meta: &Metadata) -> Value {
     json!({"name":name,"path":path,"ext":ext,"isImage":IMAGES.contains(&ext.as_str()),"isVideo":VIDEOS.contains(&ext.as_str()),"isDirectory":meta.is_dir(),"size":meta.len(),"modified":modified.get(..10).unwrap_or(""),"modifiedMs":millis(meta.modified().ok()),"createdMs":millis(meta.created().ok()),"permissions":format!("{:o}",meta.mode() & 0o777),"isSymlink":meta.file_type().is_symlink()})
 }
 
+fn read_entry(path: &Path) -> Result<Option<Value>, String> {
+    match fs::metadata(path) {
+        Ok(meta) => Ok(Some(entry(path, &meta))),
+        Err(error) => match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                let mut value = entry(path, &meta);
+                value["stale"] = json!(true);
+                value["metadataError"] = json!(error.to_string());
+                Ok(Some(value))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        },
+    }
+}
+
 fn read_dir(path: &Path, page: Option<(usize, usize)>) -> Result<Value, String> {
     let mut entries = fs::read_dir(path)
         .map_err(|e| e.to_string())?
@@ -151,20 +193,7 @@ fn read_dir(path: &Path, page: Option<(usize, usize)>) -> Result<Value, String> 
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|e| {
-            let path = e.path();
-            // Follow links for browsing, but keep a broken link visible and marked stale.
-            match fs::metadata(&path) {
-                Ok(meta) => Ok(entry(&path, &meta)),
-                Err(error) => {
-                    let meta = fs::symlink_metadata(&path).map_err(|_| error.to_string())?;
-                    let mut value = entry(&path, &meta);
-                    value["stale"] = json!(true);
-                    value["metadataError"] = json!(error.to_string());
-                    Ok(value)
-                }
-            }
-        })
+        .filter_map(|e| read_entry(&e.path()).transpose())
         .collect::<Result<Vec<_>, String>>()?;
     let mut result = json!({"ok":1,"entries":entries});
     if page.is_some() {

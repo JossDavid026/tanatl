@@ -7,6 +7,8 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import threading
+import zipfile
 import zlib
 from contextlib import contextmanager
 
@@ -88,6 +90,31 @@ def main():
         if shutil.which('ffmpeg'):
             subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=red:s=64x48:r=1','-t','1','-threads','1','-c:v','mpeg4',str(files/'video.mp4')],check=True,timeout=10)
         (files / 'evil&\"\'><img data-evil src=x onerror=\"window.__injected=1\">.txt').write_text('literal name')
+        album = files / 'álbum.zip'
+        with zipfile.ZipFile(album, 'w', zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('Primera/foto.png', png())
+            archive.writestr('Segunda/foto.png', png(72, 36))
+            archive.writestr('notas.txt', 'Prueba')
+        watched = files / 'vigilar'
+        watched.mkdir()
+        for index in range(90):
+            (watched / f'foto-{index:02}.txt').write_text('Fixture')
+        replaceable = files / 'reponer'
+        replaceable.mkdir()
+        (replaceable / 'anterior.txt').touch()
+        stopped = threading.Event()
+        def external_writer():
+            while not stopped.wait(0.05):
+                if (files / '.iniciar-cambio').is_dir():
+                    (watched / 'apareció.txt').write_text('Cambio externo')
+                    break
+            while not stopped.wait(0.05):
+                if (files / '.reemplazar-carpeta').is_dir():
+                    replaceable.rename(files / 'retirada')
+                    replaceable.mkdir()
+                    (replaceable / 'nuevo.txt').touch()
+                    return
+        writer = threading.Thread(target=external_writer, daemon=True)
         report = root / 'report.json'
         network_fixture = {}
         if os.environ.get('FLUENT_SMB_FIXTURE_PORT'):
@@ -105,13 +132,22 @@ def main():
         env.update(XDG_CONFIG_HOME=str(root/'xdg-config'), XDG_CACHE_HOME=str(root/'xdg-cache'), XDG_DATA_HOME=str(root/'xdg-data'))
         # WebKit's display connection is real; all files/configuration remain temporary.
         with (artifacts / 'smoke-runtime.log').open('w') as log:
+            writer.start()
             try:
                 process = subprocess.run([str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=90)
             except subprocess.TimeoutExpired:
                 raise SystemExit('Native smoke test timed out; see .artifacts/smoke-runtime.log')
+            finally:
+                stopped.set()
+                writer.join()
         if not report.exists():
             raise SystemExit('No native report; see .artifacts/smoke-runtime.log')
         data = json.loads(report.read_text())
+        if data.get('ok'):
+            if (files / 'vigilar/foto.png').read_bytes() != png(72, 36):
+                data.update(ok=False, error='The extracted ZIP member differs from the selected original')
+            else:
+                data['results'].append('ZIP extraction preserves the selected original bytes')
         if data.get('ok') and data.get('expectClose'):
             saved = json.loads((root / 'config/session.json').read_text())
             if saved != data['expectedSession'] or process.returncode != 0:

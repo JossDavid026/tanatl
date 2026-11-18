@@ -400,6 +400,10 @@
     await assignTabToPane(focusedPaneIdx,searchTab.id);
     const topLevel=root+'/hello.txt',duplicate=root+'/collision-source/hello.txt';
     const selectedPaths=()=>[...focusedPane().el.querySelectorAll('.sel[data-path]')].map(tile=>tile.dataset.path);
+    setVM('grid');
+    check('Grid disambiguates equal search results by their folders',
+      tileForPath(focusedPane(),topLevel).querySelector('.result-folder')?.textContent==='Carpeta actual'&&
+      tileForPath(focusedPane(),duplicate).querySelector('.result-folder')?.textContent==='./collision-source');
     const duplicateTile=tileForPath(focusedPane(),duplicate);
     duplicateTile.click();
     QuickPreview.open();
@@ -429,6 +433,7 @@
     check('Wildcard search matches the current folder and its subfolders with one row per path',
       ct().filtered.filter(entry=>entry.path===topLevel).length===1&&!!tileForPath(focusedPane(),renamed));
     const result=tileForPath(focusedPane(),renamed);
+    check('Unique search names keep a single grid caption',!result.querySelector('.result-folder'));
     result.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
     [...document.querySelectorAll('#ctx .ci')].find(item=>item.textContent.includes('Mostrar en su carpeta')).click();
     await waitFor(()=>ct().path===root+'/collision-source'&&selectedPaths().includes(renamed),'show matching file in parent');
@@ -449,6 +454,68 @@
     await waitFor(()=>!ct().searching&&tileForPath(focusedPane(),root+'/nested/hello-after-search'),'F5 refreshes recursive matches');
     check('F5 repeats the active search and finds new nested results',ct().search==='hello*');
     await nav(root);
+    const watched=root+'/vigilar',editPath=watched+'/foto-22.txt';
+    await nav(watched);setVM('list');
+    const watchPane=focusedPane();
+    tileForPath(watchPane,editPath).click();
+    watchPane.el.scrollTop=400;
+    await startRename(editPath);
+    const edit=watchPane.el.querySelector('.rename-input');
+    edit.value='edición sin terminar';
+    const scroll=watchPane.el.scrollTop;
+    await api.mkdir(root+'/.iniciar-cambio');
+    await waitFor(()=>watchPane.dirtyFolder===watched,'external change during rename');
+    await sleep(250);
+    check('External changes preserve the active rename and typed text',
+      edit.isConnected&&document.activeElement===edit&&edit.value==='edición sin terminar');
+    edit.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    await waitFor(()=>tileForPath(watchPane,watched+'/apareció.txt'),'external file appears automatically');
+    check('Automatic refresh preserves scroll and selection',
+      scroll>0&&Math.abs(watchPane.el.scrollTop-scroll)<3&&tileForPath(watchPane,editPath).classList.contains('sel'));
+    await api.smartRename(watched+'/apareció.txt','cambió.txt');
+    await waitFor(()=>tileForPath(watchPane,watched+'/cambió.txt')&&!tileForPath(watchPane,watched+'/apareció.txt'),'external rename');
+    await api.trash(watched+'/cambió.txt');
+    await waitFor(()=>!tileForPath(watchPane,watched+'/cambió.txt'),'external deletion');
+    check('Renamed and removed entries update without F5',true);
+    toggleSplit();await nav(root+'/nested');
+    await api.mkdir(watched+'/otro-panel');
+    await waitFor(()=>tileForPath(watchPane,watched+'/otro-panel'),'watch in the unfocused pane');
+    check('The unfocused split pane updates independently',ct().path===root+'/nested');
+    toggleSplit();
+    const replaced=root+'/reponer';
+    await nav(replaced);
+    await api.mkdir(root+'/.reemplazar-carpeta');
+    await waitFor(()=>tileForPath(focusedPane(),replaced+'/nuevo.txt')&&!tileForPath(focusedPane(),replaced+'/anterior.txt'),'replaced directory at the same path');
+    await api.mkdir(replaced+'/después');
+    await waitFor(()=>tileForPath(focusedPane(),replaced+'/después'),'watch attached to replacement');
+    check('Replacing the open directory reattaches live updates to the new one',true);
+    await nav(root);setVM('grid');
+    const zip=root+'/álbum.zip';
+    tileForPath(focusedPane(),zip).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+    const album=()=>document.getElementById('zip-photos');
+    await waitFor(()=>album()?.querySelector('img').naturalWidth===48,'ZIP preview');
+    const select=album().querySelector('select');
+    check('ZIP lists nested photos with their exact member paths',
+      [...select.options].map(o=>o.text).join('|')==='Primera/foto.png|Segunda/foto.png');
+    select.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+    await waitFor(()=>album().querySelector('img').naturalWidth===72,'second ZIP photo');
+    select.dispatchEvent(new KeyboardEvent('keydown',{key:' ',code:'Space',bubbles:true,cancelable:true}));
+    check('Space enlarges the selected ZIP photo and Escape returns to the list',
+      album().classList.contains('zip-photo-large')&&getComputedStyle(select).display==='none');
+    album().dispatchEvent(new Event('cancel',{cancelable:true}));
+    check('ZIP gallery restores keyboard focus to the photo list',document.activeElement===select);
+    const albumButton=label=>[...album().querySelectorAll('button')].find(b=>b.textContent===label);
+    const picker=api.pickFolder;
+    api.pickFolder=async()=>watched;
+    try{
+      albumButton('Extraer foto…').click();
+      await waitFor(()=>album().querySelector('[role="status"]').textContent.includes('Foto guardada'),'extract selected photo');
+      albumButton('Extraer foto…').click();
+      await waitFor(()=>album().querySelector('[role="status"]').textContent.includes('Ya existe'),'existing extraction protected');
+      check('Extracting one photo keeps both the ZIP and an existing destination',(await api.stat(zip)).ok===1);
+    }finally{api.pickFolder=picker;}
+    albumButton('Cerrar').click();
+    await waitFor(()=>!album(),'ZIP closes');
     await new Promise(async (resolve, reject) => {
       const timer = setTimeout(() => reject(Error('Photos window timed out')), 20000);
       const unlisten = await window.__TAURI__.event.listen('smoke-photo', event => {

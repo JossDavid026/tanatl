@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop;
+mod folder_watch;
 mod native_drag;
 mod windows;
 use desktop::take_file_requests;
+use folder_watch::watch_folders;
 use native_drag::{cancel_drag, prepare_drag};
 
 use explorer_core::ExplorerCore;
@@ -84,6 +86,7 @@ async fn backend_call(
             | "generateThumbBatch"
             | "imageUrl"
             | "displayImage"
+            | "zipPhotoPreview"
             | "imageBytes"
             | "imageAnimation"
     );
@@ -308,6 +311,7 @@ fn main() {
         }))
     };
     let builder = builder
+        .manage(folder_watch::Registry::default())
         .manage(runtime)
         .manage(OpenRequests(Mutex::new(requested)))
         .manage(desktop::Requests::default())
@@ -335,6 +339,9 @@ fn main() {
                 window
                     .state::<native_drag::Registry>()
                     .forget(window.label());
+                window
+                    .state::<folder_watch::Registry>()
+                    .forget(window.label());
                 let runtime = window.state::<Arc<Runtime>>();
                 runtime.photos.lock().unwrap().remove(window.label());
                 let prefix = format!("{}:", window.label());
@@ -357,6 +364,7 @@ fn main() {
             search_cancel,
             open_photos,
             open_window,
+            watch_folders,
             prepare_drag,
             cancel_drag,
             take_open_requests,
@@ -384,6 +392,7 @@ fn main() {
         search_cancel,
         open_photos,
         open_window,
+        watch_folders,
         prepare_drag,
         cancel_drag,
         take_open_requests
