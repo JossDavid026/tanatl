@@ -1,6 +1,6 @@
 [package]
 name = "tanatl"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2021"
 description = "Tanatl, the DVG OS file manager"
 license = "MIT"

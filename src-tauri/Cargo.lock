@@ -3684,7 +3684,7 @@ dependencies = [
 
 [[package]]
 name = "tanatl"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "explorer-core",
  "gtk",
