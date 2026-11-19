@@ -1,3 +1,4 @@
+mod auth;
 use crate::{storage, string_arg, ExplorerCore};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct State {
     config: Option<PathBuf>,
+    login: std::sync::Mutex<Option<auth::Login>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -83,7 +85,11 @@ fn set_enabled(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
         .and_then(Value::as_bool)
         .ok_or("Indica si la nube está activada.")?;
     let _guard = registry(core)?;
-    storage::save(&root(core), "preferences", &json!({"enabled":enabled}))
+    let result = storage::save(&root(core), "preferences", &json!({"enabled":enabled}))?;
+    if !enabled {
+        *core.cloud.login.lock().unwrap() = None;
+    }
+    Ok(result)
 }
 fn pairs(core: &ExplorerCore) -> Result<Vec<Pair>, String> {
     serde_json::from_value(storage::load(&root(core), "folders", json!([]))?)
@@ -183,7 +189,7 @@ fn account_list(core: &ExplorerCore) -> Result<Vec<Value>, String> {
     c.args(["listremotes", "--json"]);
     let rows: Vec<Value> = serde_json::from_slice(&execute(c)?)
         .map_err(|_| "rclone no devolvió una lista de cuentas válida.")?;
-    Ok(rows
+    let mut accounts: Vec<_> = rows
         .into_iter()
         .filter_map(|v| {
             let n = v["name"].as_str()?;
@@ -191,7 +197,12 @@ fn account_list(core: &ExplorerCore) -> Result<Vec<Value>, String> {
             (safe_name(n) && matches!(t, "drive" | "webdav"))
                 .then(|| json!({"name":n,"provider":t}))
         })
-        .collect())
+        .collect();
+    for (name, provider) in auth::profiles(core)? {
+        accounts.retain(|item| item["name"] != name);
+        accounts.push(json!({"name":name,"provider":provider}));
+    }
+    Ok(accounts)
 }
 fn provider(core: &ExplorerCore, name: &str) -> Result<String, String> {
     account_list(core)?
@@ -221,7 +232,7 @@ fn location(account: &str, path: &str) -> String {
 fn folder_list(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     let account = string_arg(args, 0)?;
     let path = remote_path(args.get(1).ok_or("Falta la ruta.")?)?;
-    let mut c = rclone(core);
+    let mut c = auth::account_command(core, account)?;
     flags(&mut c, &provider(core, account)?);
     c.args([
         "lsjson",
@@ -304,32 +315,6 @@ fn add(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     let _ = work.keep();
     Ok(json!({"ok":1,"id":id}))
 }
-fn setup() -> Result<Value, String> {
-    for (program, arg) in [
-        ("konsole", "-e"),
-        ("gnome-terminal", "--"),
-        ("xfce4-terminal", "-x"),
-        ("xterm", "-e"),
-    ] {
-        match Command::new(program)
-            .args([arg, "rclone", "config"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(json!({"ok":1}));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("No se encontró una terminal para abrir el asistente de cuentas de rclone.".into())
-}
 fn run_once(core: &ExplorerCore, p: &Pair) -> Result<(), String> {
     let meta = fs::metadata(&p.local).map_err(|_| "La carpeta local no está disponible.")?;
     if meta.dev() != p.device
@@ -342,7 +327,7 @@ fn run_once(core: &ExplorerCore, p: &Pair) -> Result<(), String> {
         return Err("Cambió el tipo de cuenta. Revisa el vínculo.".into());
     }
     let remote = location(&p.account, &p.remote);
-    let mut stat = rclone(core);
+    let mut stat = auth::account_command(core, &p.account)?;
     flags(&mut stat, &p.provider);
     stat.args(["lsjson", "--stat", "--no-modtime", "--no-mimetype", "--"])
         .arg(&remote);
@@ -352,7 +337,7 @@ fn run_once(core: &ExplorerCore, p: &Pair) -> Result<(), String> {
         return Err("La carpeta remota ya no está disponible.".into());
     }
     let work = root(core).join(&p.id);
-    let mut c = rclone(core);
+    let mut c = auth::account_command(core, &p.account)?;
     flags(&mut c, &p.provider);
     c.args(["bisync", "--workdir"]).arg(&work).args([
         "--max-lock",
@@ -476,7 +461,7 @@ pub(crate) fn call(
     // Browsing and the account wizard can invoke rclone before taking a registry lock.
     if matches!(
         method,
-        "cloudAccounts" | "cloudSetup" | "cloudFolders" | "cloudAdd"
+        "cloudAccounts" | "cloudSetupBegin" | "cloudSetup" | "cloudFolders" | "cloudAdd"
     ) {
         if let Err(err) = require_enabled(core) {
             return Some(Err(err));
@@ -485,7 +470,9 @@ pub(crate) fn call(
     Some(match method {
         "cloudSetEnabled" => set_enabled(core, args),
         "cloudAccounts" => account_list(core).map(|accounts| json!({"ok":1,"accounts":accounts})),
-        "cloudSetup" => setup(),
+        "cloudSetupBegin" => auth::begin(core),
+        "cloudSetup" => auth::setup(core, args),
+        "cloudSetupCancel" => auth::cancel(core, string_arg(args, 0).unwrap_or("")),
         "cloudFolders" => folder_list(core, args),
         "cloudAdd" => add(core, args),
         "cloudRun" => run(core, args),

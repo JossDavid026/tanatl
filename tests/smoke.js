@@ -279,6 +279,18 @@
       netButton('Nube').click();
       await waitFor(()=>focusedPane().el.querySelectorAll('.cloud-account').length===2,'isolated Drive and Nextcloud accounts');
       check('Cloud tab exposes both providers',focusedPane().el.textContent.includes('Google Drive')&&focusedPane().el.textContent.includes('Nextcloud'));
+      netButton('Conectar cuenta').click();
+      await waitFor(()=>document.querySelector('dialog[aria-label="Conectar cuenta"][open]'),'browser login dialog');
+      const login=document.querySelector('dialog[aria-label="Conectar cuenta"]'), service=login.querySelector('select');
+      const server=login.querySelector('input[type=text]'), start=login.querySelector('button[type=submit]');
+      check('Drive offers browser login without requiring credentials',service.value==='drive'&&server.parentElement.hidden&&!start.disabled);
+      service.value='nextcloud';service.dispatchEvent(new Event('change'));
+      check('Nextcloud requires only its server address',!server.parentElement.hidden&&server.required&&!login.querySelector('input[type=password]')&&!login.querySelector('form').checkValidity());
+      server.value='file:///invalid';start.click();
+      await waitFor(()=>!start.disabled&&login.querySelector('[role=status]').textContent.includes('HTTPS'),'native address validation');
+      login.querySelector('.ui-dialog-cancel').click();
+      await waitFor(()=>!login.isConnected,'close account dialog');
+      check('Cancel leaves configured accounts intact',(await api.cloudAccounts()).accounts.length===2);
       if(cloudFixture.remote){
         netButton('Vincular carpeta').click();
         await waitFor(()=>document.querySelector('.cloud-dialog select'),'cloud link dialog');

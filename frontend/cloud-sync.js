@@ -72,10 +72,71 @@ const CloudSync=(()=>{
     catch(e){if(!automatic)showAppError(e);}
     finally{active.delete(p.id);await refresh();}
   }
-  async function setup(){
-    if(await uiConfirm('Se abrirá el asistente de rclone en una terminal. Crea una cuenta con «n». Para Google elige «drive», indica tu cliente OAuth de escritorio y autoriza el acceso en el navegador. Para Nextcloud elige «webdav», proveedor «nextcloud», la dirección WebDAV de Archivos y una contraseña de aplicación. Al terminar, vuelve aquí y pulsa «Actualizar cuentas».',{title:'Conectar una cuenta',acceptLabel:'Abrir asistente'})){
-      checked(await api.cloudSetup());
+  function setup(afterConnect){
+    if(!enabled||document.querySelector('.cloud-dialog[open]'))return;
+    const dialog=el('dialog','ui-dialog cloud-dialog'), form=el('form');
+    dialog.setAttribute('aria-label','Conectar cuenta');
+    const prior=document.activeElement;
+    const service=el('label','','Servicio'), select=el('select');
+    for(const [value,title] of [['drive','Google Drive'],['nextcloud','Nextcloud']]){
+      const option=el('option','',title);option.value=value;select.append(option);
     }
+    service.append(select);
+    const address=el('label','','Dirección de Nextcloud'), server=el('input');
+    server.type='text';server.inputMode='url';server.placeholder='https://nube.ejemplo.com';
+    server.autocapitalize='none';server.spellcheck=false;address.append(server);
+    const advanced=el('details'), file=el('input'), fileLabel=el('label','','Cliente de escritorio de Google (JSON)');
+    file.type='file';file.accept='.json,application/json';fileLabel.append(file);
+    advanced.append(el('summary','','Opciones de Google'),fileLabel);
+    const notice=el('p','nr-message');notice.setAttribute('role','status');
+    const hint=el('p','nr-message','Autoriza el acceso en tu navegador. Tanatl guardará la conexión en el llavero de este equipo.');
+    const footer=el('div','ui-dialog-actions'), cancel=action('Cancelar',()=>dialog.close(),'ui-dialog-cancel');
+    const connect=el('button','ui-dialog-accept','Abrir navegador');connect.type='submit';
+    footer.append(cancel,connect);
+    form.append(el('h2','','Conectar cuenta'),service,address,advanced,hint,notice,footer);
+    dialog.append(form);
+    let pending='',busy=false;
+    function update(){
+      const nc=select.value==='nextcloud';
+      address.hidden=!nc;server.required=nc;advanced.hidden=nc;
+      select.disabled=busy;server.disabled=busy;file.disabled=busy;connect.disabled=busy;
+      connect.textContent=busy?'Esperando autorización…':'Abrir navegador';
+    }
+    select.onchange=()=>{notice.textContent='';update();if(!address.hidden)server.focus();};
+    const stop=()=>{if(pending){const id=pending;pending='';api.cloudSetupCancel(id).catch(showAppError);}};
+    form.onsubmit=async event=>{
+      event.preventDefault();if(busy)return;
+      busy=true;update();notice.textContent='';
+      try{
+        let client=null;
+        if(select.value==='drive'&&file.files.length){
+          try{
+            const selected=file.files[0];if(selected.size>65536)throw Error();
+            const data=JSON.parse(await selected.text()).installed;
+            if(!data?.client_id||!data.client_secret)throw Error();
+            client={client_id:data.client_id,client_secret:data.client_secret};
+          }catch{throw Error('Elige el archivo JSON de un cliente de escritorio de Google.');}
+        }
+        if(!dialog.open)return;
+        pending=checked(await api.cloudSetupBegin()).id;
+        if(!dialog.open){stop();return;}
+        notice.textContent='Completa el acceso en tu navegador y vuelve a Tanatl.';
+        const result=checked(await api.cloudSetup(pending,select.value,server.value.trim(),client));
+        pending='';
+        if(!dialog.open)return;
+        dialog.close();await load();
+        if(afterConnect===true&&enabled&&accounts.some(a=>a.name===result.name))await add(result.name);
+      }catch(error){
+        if(dialog.open){notice.textContent=error.message||String(error);busy=false;update();}
+      }finally{stop();}
+    };
+    dialog.addEventListener('keydown',e=>e.stopPropagation());
+    dialog.addEventListener('close',()=>{
+      stop();window.removeEventListener('pagehide',stop);dialog.remove();
+      if(prior?.isConnected)prior.focus();
+    },{once:true});
+    window.addEventListener('pagehide',stop);
+    document.body.append(dialog);update();dialog.showModal();select.focus();
   }
   function render(wrap,pane){
     const body=el('div','nr-columns'),main=el('section','nr-main'),info=el('aside','nr-detail');
@@ -105,11 +166,11 @@ const CloudSync=(()=>{
     for(const a of accounts){const row=el('div','cloud-account');row.append(el('strong','',a.name),el('small','',provider(a.provider)));info.append(row);}
     info.append(action('Conectar cuenta',setup),action('Actualizar cuentas',load));
   }
-  async function add(){
+  async function add(preselected){
     if(!enabled)return;
     if(!loaded)await load();
     if(!enabled)return;
-    if(!accounts.length){if(accountError)throw Error(accountError);await setup();return;}
+    if(!accounts.length){if(accountError)throw Error(accountError);setup(true);return;}
     const dialog=el('dialog','ui-dialog cloud-dialog'),form=el('form'),title=el('h2','','Vincular carpeta');
     dialog.setAttribute('aria-label','Vincular carpeta');dialog.append(form);
     const prior=document.activeElement;
@@ -117,7 +178,7 @@ const CloudSync=(()=>{
     const accountLabel=el('label','','Cuenta'),account=el('select');
     const choose=el('option','','Selecciona una cuenta');choose.value='';choose.disabled=true;account.append(choose);
     for(const a of accounts){const opt=el('option','',a.name+' · '+provider(a.provider));opt.value=a.name;account.append(opt);}
-    account.value=accounts.length===1?accounts[0].name:'';accountLabel.append(account);
+    account.value=typeof preselected==='string'?preselected:accounts.length===1?accounts[0].name:'';accountLabel.append(account);
     const browser=el('fieldset','cloud-browser'),legend=el('legend','','Carpeta en la nube');
     const crumb=el('strong'),rows=el('div','cloud-folders'),notice=el('p','nr-message');
     notice.setAttribute('role','status');

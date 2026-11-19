@@ -66,3 +66,7 @@ body.nr-context #quick-preview{display:none}.network-modal .nr-options{border-to
 #app-settings legend{font-size:13px;font-weight:600;padding:0 4px}
 #cloud-schedule-list small{display:block;color:var(--t2)}
 #settings-error:not(:empty){margin-top:12px;color:var(--tx)}
+
+.cloud-dialog [hidden]{display:none}
+.cloud-dialog input[type=text]{width:100%;box-sizing:border-box;padding:8px;border-radius:5px;background:var(--sb);color:var(--tx);border:1px solid var(--bd)}
+.cloud-dialog details label{margin-top:8px}.cloud-dialog input[type=file]{max-width:100%}

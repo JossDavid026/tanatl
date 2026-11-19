@@ -251,6 +251,7 @@ async function init(){
 async function reloadSharedConfig({key}={}){
   if(key==='settings'){await settingsSaves;settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();renderTB();}
   else if(key==='bookmarks'){bm=await api.loadCfg('bookmarks',{favourites:[],bookmarks:[]});if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];renderSB();}
+  else if(key==='cloud-accounts'){await CloudSync.load();}
   else if(key==='cloud'){await CloudSync.refresh();}
   else if(key==='network-servers'){await NetworkView.reload();}
   else if(key==='networks'){netLoc=await api.loadCfg('networks',{locations:[]});if(!netLoc.locations)netLoc.locations=[];renderSB();}
