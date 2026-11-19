@@ -618,6 +618,7 @@ assert.equal(transferRequests.at(-1).action,'copy');
 vm.runInContext(`
   tabs=[{id:1,path:'/source',entries:[{name:'a',path:'/source/a'}],sel:new Set(['/source/a'])},{id:2,path:'/target'}];
   panes=[{tabId:1},{tabId:2}];loadDirInto=async()=>{};
+  document.elementFromPoint=()=>({closest:selector=>selector==='[data-isdir="1"]'?{getAttribute:()=>'/target'}:null});
   globalThis.startTestDrag=()=>{dragState={srcPath:'/source/a',srcName:'a',srcPaneIdx:0,active:true,dropTile:{getAttribute:()=>'/target'}};};
 `,context);
 context.startTestDrag();await documentListeners.get('mouseup')[0]({ctrlKey:false});

@@ -10,6 +10,8 @@ Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer),
 
 En **Red → Añadir equipo**, elige el NAS detectado o escribe su dirección y pulsa **Abrir equipo**. Tanatl guarda un acceso por servidor y cuenta. En SMB, la raíz muestra los recursos compartidos como carpetas. Un doble clic monta y abre la elegida, y **Subir** vuelve al NAS. En SSHFS, Tanatl abre la raíz remota y respeta los permisos de tu usuario.
 
+Dentro del NAS puedes hacer clic derecho sobre una subcarpeta y elegir **Anclar a Favoritos**. El botón **+** de Favoritos ancla la carpeta abierta. El acceso recuerda el equipo y la ruta. Arrastra archivos desde otro panel sobre una tarjeta de carpeta en Red o sobre una carpeta anclada para copiarlos. Tanatl conecta el recurso y muestra el progreso y los conflictos en **Transferencias**.
+
 **Recordar contraseña** usa el llavero del escritorio mediante `secret-tool` (Arch: `libsecret`). La opción **Al iniciar mi sesión** vuelve a conectar las carpetas SMB visitadas o la raíz SSHFS. En **Red → Llaves SSH** puedes crear una llave Ed25519, copiar su parte pública para autorizarla en tu servidor y desbloquearla en el agente. La creación requiere un diálogo de OpenSSH como `ksshaskpass`.
 
 ## Versión 0.6.1: vistas previas SVG

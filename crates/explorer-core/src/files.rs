@@ -65,14 +65,25 @@ pub(crate) fn call(
                 .and_then(Value::as_u64)
                 .unwrap_or(200)
                 .min(10_000) as usize;
-            read_dir(
-                path,
-                if method == "readdirPaged" {
-                    Some((offset, limit))
-                } else {
-                    None
-                },
-            )
+            let page = (method == "readdirPaged").then_some((offset, limit));
+            let mut listing = read_dir(path, page);
+            // GVfs may publish the FUSE path before it can enumerate a freshly
+            // reconnected subdirectory. Retry only that transient first page.
+            if page.is_some() && offset == 0 && args.get(3).and_then(Value::as_bool) == Some(true) {
+                use rustix::io::Errno;
+                for delay_ms in [100, 250, 500, 1000, 1800] {
+                    let transient = listing.as_ref().err().and_then(Errno::from_io_error);
+                    if !matches!(
+                        transient,
+                        Some(Errno::IO | Errno::STALE | Errno::NOTCONN | Errno::AGAIN)
+                    ) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    listing = read_dir(path, page);
+                }
+            }
+            listing.map_err(|e| e.to_string())
         }
         "folderEntries" => {
             let folder = Path::new(string_arg(args, 0)?);
@@ -93,7 +104,7 @@ pub(crate) fn call(
                 {
                     return Err("Se esperaba el nombre de un archivo visible de la carpeta.".into());
                 }
-                if let Some(item) = read_entry(&folder.join(name))? {
+                if let Some(item) = read_entry(&folder.join(name)).map_err(|e| e.to_string())? {
                     entries.push(item);
                 }
             }
@@ -164,7 +175,7 @@ pub(crate) fn entry(path: &Path, meta: &Metadata) -> Value {
     json!({"name":name,"path":path,"ext":ext,"isImage":IMAGES.contains(&ext.as_str()),"isVideo":VIDEOS.contains(&ext.as_str()),"isDirectory":meta.is_dir(),"size":meta.len(),"modified":modified.get(..10).unwrap_or(""),"modifiedMs":millis(meta.modified().ok()),"createdMs":millis(meta.created().ok()),"permissions":format!("{:o}",meta.mode() & 0o777),"isSymlink":meta.file_type().is_symlink()})
 }
 
-fn read_entry(path: &Path) -> Result<Option<Value>, String> {
+fn read_entry(path: &Path) -> std::io::Result<Option<Value>> {
     match fs::metadata(path) {
         Ok(meta) => Ok(Some(entry(path, &meta))),
         Err(error) => match fs::symlink_metadata(path) {
@@ -175,16 +186,13 @@ fn read_entry(path: &Path) -> Result<Option<Value>, String> {
                 Ok(Some(value))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(e),
         },
     }
 }
 
-fn read_dir(path: &Path, page: Option<(usize, usize)>) -> Result<Value, String> {
-    let mut entries = fs::read_dir(path)
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+fn read_dir(path: &Path, page: Option<(usize, usize)>) -> std::io::Result<Value> {
+    let mut entries = fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.retain(|e| !e.file_name().to_string_lossy().starts_with('.'));
     entries.sort_by_key(|e| e.file_name());
     let total = entries.len();
@@ -194,7 +202,7 @@ fn read_dir(path: &Path, page: Option<(usize, usize)>) -> Result<Value, String> 
         .skip(offset)
         .take(limit)
         .filter_map(|e| read_entry(&e.path()).transpose())
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<std::io::Result<Vec<_>>>()?;
     let mut result = json!({"ok":1,"entries":entries});
     if page.is_some() {
         result["total"] = json!(total);

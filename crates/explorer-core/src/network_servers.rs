@@ -10,6 +10,7 @@ use std::{
     fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
     time::Duration,
@@ -36,6 +37,56 @@ struct Server {
     policy: String,
     #[serde(default)]
     recent: Vec<String>,
+    #[serde(default)]
+    pins: Vec<FolderPin>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderPin {
+    share: String,
+    parts: Vec<String>,
+}
+impl FolderPin {
+    fn validate(&self, server: &Server) -> Result<(), String> {
+        let component = |s: &str| {
+            !s.is_empty() && s.len() <= 255 && !matches!(s, "." | "..") && !s.contains(['/', '\0'])
+        };
+        let valid_share = if server.kind == "sshfs" {
+            self.share == "/"
+        } else {
+            component(&self.share)
+                && !self.share.contains('\\')
+                && !self.share.chars().any(char::is_control)
+        };
+        if !valid_share
+            || self.parts.len() > 256
+            || !self.parts.iter().all(|p| component(p))
+            || self.parts.iter().map(|p| p.len() + 1).sum::<usize>() > 4096
+        {
+            return Err("Ruta de carpeta de red inválida.".into());
+        }
+        Ok(())
+    }
+    fn parse(server: &Server, value: &Value) -> Result<Self, String> {
+        let pin: Self =
+            serde_json::from_value(value.clone()).map_err(|_| "Carpeta de red inválida.")?;
+        pin.validate(server)?;
+        Ok(pin)
+    }
+    fn resolve(&self, mount: &Path) -> Result<PathBuf, String> {
+        let root = fs::canonicalize(mount).map_err(|_| "El montaje ya no está disponible.")?;
+        let path = self
+            .parts
+            .iter()
+            .fold(root.clone(), |path, part| path.join(part));
+        let path = fs::canonicalize(path)
+            .map_err(|_| "La carpeta de red ya no existe o no está disponible.")?;
+        if !path.starts_with(&root) || !path.is_dir() {
+            return Err("La carpeta debe estar dentro del recurso de red.".into());
+        }
+        Ok(path)
+    }
 }
 fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
     let value = v[key].as_str().unwrap_or("");
@@ -87,6 +138,7 @@ fn profile(v: &Value) -> Result<Server, String> {
         wallet: v["wallet"] == true,
         policy: policy(v["policy"].as_str().unwrap_or("open"))?,
         recent: vec![],
+        pins: vec![],
     })
 }
 fn policy(p: &str) -> Result<String, String> {
@@ -108,6 +160,9 @@ fn read(core: &ExplorerCore) -> Result<Vec<Server>, String> {
                 serde_json::from_value(v.clone()).map_err(|_| "Equipo guardado no válido.")?;
             if s.id != profile(v)?.id {
                 return Err("La identidad del equipo guardado cambió. Revisa el acceso.".into());
+            }
+            if s.pins.len() > 128 || s.pins.iter().any(|p| p.validate(&s).is_err()) {
+                return Err("La lista de carpetas ancladas es inválida.".into());
             }
             Ok(s)
         })
@@ -263,6 +318,8 @@ pub(crate) fn call(
         "netServers"
             | "netServerSave"
             | "netServerOpen"
+            | "netPinSet"
+            | "netFolderOpen"
             | "netServerPolicy"
             | "netServerForget"
             | "netServerRemove"
@@ -302,6 +359,7 @@ pub(crate) fn call(
             update(core, |all| {
                 if let Some(existing) = all.iter_mut().find(|p| p.id == s.id) {
                     s.recent = existing.recent.clone();
+                    s.pins = existing.pins.clone();
                     *existing = s.clone()
                 } else {
                     if all.len() >= 128 {
@@ -322,6 +380,44 @@ pub(crate) fn call(
         }
         let id = crate::string_arg(args, 0)?;
         let s = get(core, id)?;
+        if matches!(method, "netPinSet" | "netFolderOpen") {
+            let pin = FolderPin::parse(&s, args.get(1).ok_or("Falta la carpeta.")?)?;
+            if method == "netPinSet" {
+                let add = args
+                    .get(2)
+                    .and_then(Value::as_bool)
+                    .ok_or("Indica si quieres anclar la carpeta.")?;
+                update(core, |all| {
+                    let profile = all
+                        .iter_mut()
+                        .find(|p| p.id == id)
+                        .ok_or("El equipo ya no está guardado.")?;
+                    if !add {
+                        profile.pins.retain(|p| p != &pin);
+                    } else if !profile.pins.contains(&pin) {
+                        if profile.pins.len() >= 128 {
+                            return Err("El equipo ya tiene 128 carpetas ancladas.".into());
+                        }
+                        profile.pins.push(pin);
+                    }
+                    Ok(())
+                })?;
+                return Ok(json!({"ok":1}));
+            }
+            let mut result = open(core, &s, Some(&pin.share), false)?;
+            if result["ok"] == 1 {
+                let _guard = core
+                    .network_lifecycle
+                    .lock()
+                    .map_err(|_| "No se pudo verificar el montaje.")?;
+                let root = result["mountPath"]
+                    .as_str()
+                    .ok_or("El equipo no devolvió un montaje.")?;
+                require_mount(core, Path::new(root))?;
+                result["path"] = json!(pin.resolve(Path::new(root))?);
+            }
+            return Ok(result);
+        }
         if method == "netServerOpen" {
             let share = args.get(1).and_then(Value::as_str);
             let result = open(core, &s, share, false)?;
@@ -369,6 +465,23 @@ pub(crate) fn call(
         })?;
         Ok(json!({"ok":1}))
     })())
+}
+
+// A disconnected SSHFS mount can leave an ordinary local directory behind.
+pub(crate) fn require_mount(core: &ExplorerCore, root: &Path) -> Result<(), String> {
+    let mounts = if root.starts_with(core.config_dir.join("sshfs/mounts")) {
+        sshfs::list_mounted(core)
+    } else {
+        network::mounted_snapshot().map_err(|_| "No se pudo verificar el montaje de red.")?
+    };
+    if mounts
+        .iter()
+        .any(|m| m["path"].as_str().map(Path::new) == Some(root))
+    {
+        Ok(())
+    } else {
+        Err("El destino está desconectado. Vuelve a conectar la carpeta de red.".into())
+    }
 }
 
 pub(crate) fn login(core: &ExplorerCore) -> Result<(), String> {
@@ -488,6 +601,58 @@ pub(crate) fn login(core: &ExplorerCore) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_pins_survive_reopening_and_profile_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = || {
+            ExplorerCore::with_dirs(
+                temp.path().join("home"),
+                temp.path().join("cfg"),
+                temp.path().join("cache"),
+            )
+            .unwrap()
+        };
+        let a = app();
+        let server = json!({"type":"smb","host":"nas.local","user":"u"});
+        let id = a.call("netServerSave", json!([server])).unwrap()["server"]["id"].clone();
+        let pin = json!({"share":"Fotos","parts":["Familia","Año 2026"]});
+        for _ in 0..2 {
+            a.call("netPinSet", json!([id, pin, true])).unwrap();
+        }
+        a.call("netServerSave", json!([server])).unwrap();
+        drop(a);
+        let b = app();
+        assert_eq!(
+            b.call("netServers", json!([])).unwrap()["servers"][0]["pins"],
+            json!([pin])
+        );
+        for bad in [
+            json!({"share":"../Fotos","parts":[]}),
+            json!({"share":"Fotos","parts":[".."]}),
+            json!({"share":"Fotos","parts":["/tmp"]}),
+        ] {
+            assert!(b.call("netPinSet", json!([id, bad, true])).is_err());
+        }
+        b.call("netPinSet", json!([id, pin, false])).unwrap();
+        assert_eq!(
+            b.call("netServers", json!([])).unwrap()["servers"][0]["pins"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn resolved_folder_stays_inside_the_mounted_share() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("share");
+        fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(temp.path(), root.join("outside")).unwrap();
+        let pin = FolderPin {
+            share: "Fotos".into(),
+            parts: vec!["outside".into()],
+        };
+        assert!(pin.resolve(&root).is_err());
+    }
 
     #[test]
     fn endpoint_credentials_are_scoped_to_protocol_port_user_and_domain() {

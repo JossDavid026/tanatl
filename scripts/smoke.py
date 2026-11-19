@@ -177,9 +177,19 @@ def main():
             desktop = root / 'autostart/com.dvguzman.tanatl-network.desktop'
             assert '--mount-network-at-login' in desktop.read_text()
             assert len(paths) == 2 and all(not p.exists() for p in paths)
+            pinned = json.loads((root / 'config/smoke-pin-result.json').read_text())
             subprocess.run([str(binary), '--mount-network-at-login'], env=env, timeout=35, check=True)
-            assert all(p.is_file() for p in paths)
+            assert all(p.is_file() for p in paths), [(p.name, p.exists(), list(p.parent.parent.glob('smb-share*'))) for p in paths]
             data['results'].append('A fresh Tanatl process restores both SMB mounts from the unlocked test keyring with Explorer closed')
+            assert all(Path(p).read_bytes() == (files / 'hello.txt').read_bytes() for p in pinned['files'])
+            data['results'].append('Both remote drop targets contain the original bytes')
+            (root / 'config/smoke-reopen-pin.json').write_text(json.dumps({'name':pinned['name'],'mount':str(paths[1].parent)}))
+            followup = root / 'pin-report.json'
+            restored_process = subprocess.run([str(binary)], env={**env, 'FLUENT_SMOKE_REPORT':str(followup)}, timeout=45)
+            reopened = json.loads(followup.read_text())
+            assert reopened['ok'] and restored_process.returncode == 0, reopened
+            data['results'].extend(reopened['results'])
+
         (artifacts / 'smoke.json').write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
         print(json.dumps(data, indent=2, ensure_ascii=False))
         raise SystemExit(0 if data.get('ok') and process.returncode == 0 else 1)

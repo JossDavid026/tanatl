@@ -48,6 +48,30 @@
     for (let i = 0; i < 100 && (!window.api || typeof ct !== 'function' || !ct()?.entries?.length); i++) await sleep(100);
     const root = await api.homedir();
     function check(name, ok) { if (!ok) throw Error(name); results.push(name); }
+    const reopen=await api.loadCfg('smoke-reopen-pin',null);
+    if(reopen){
+      const link=[...document.querySelectorAll('#nr-pins .nr-shortcut')].find(b=>b.querySelector('strong').textContent===reopen.name);
+      check('The sidebar restores the logical NAS favourite in a fresh process',!!link);
+      const disconnected=await api.netUnmount({path:reopen.mount,type:'smb'});
+      check('The persisted favourite can be tested with its share unmounted',disconnected.ok===1);
+      // The status refresh may have replaced the sidebar node.
+      document.querySelector('#nr-pins .nr-shortcut').click();
+      const atFavourite=()=>ct().path.endsWith('/'+reopen.name)&&ct().entries.some(e=>e.name==='needle.txt');
+      for(let i=0;i<300&&!atFavourite();i++)await sleep(50);
+      if(!atFavourite()){
+        const status=await api.netStatus(),alert=document.querySelector('#app-error')?.textContent||document.querySelector('#netStatus')?.textContent;
+        throw Error('No se abrió el favorito de prueba: '+JSON.stringify({path:ct().path,entries:ct().entries.map(e=>e.name),pane:focusedPane().el.innerText.slice(0,300),loading:focusedPane().loading,listing:await api.readdirPaged(ct().path,0,10),alert,mounts:status.mounts?.filter(m=>m.type==='smb').map(m=>m.path)}));
+      }
+      check('One click remounts and opens the nested NAS folder after restarting',true);
+      const mount=NetworkView.mountOrigin(ct())[0];
+      document.querySelector('#nr-pins .nr-unpin').click();
+      for(let i=0;i<100&&document.querySelector('#nr-pins .nr-unpin');i++)await sleep(40);
+      check('Unpinning preserves the remote folder and its files',!document.querySelector('#nr-pins .nr-unpin')&&(await api.stat(ct().path+'/needle.txt')).ok===1);
+      await nav(root);
+      check('The reopened share disconnects cleanly',(await api.netUnmount({path:mount,type:'smb'})).ok===1);
+      await window.__TAURI__.core.invoke('smoke_report',{report:{ok:true,results,expectClose:true}});
+      document.querySelector('.titlebar .wb .cl').click();return;
+    }
     check('Rust IPC lists real fixture files', ct().entries.some(e => e.name === 'hello.txt'));
     check('Webview does not run Electron or Node', !window.require && !!window.__TAURI__);
     const r = await api.readdir(root);
@@ -307,6 +331,46 @@
           loginFiles.push(ct().path+'/'+expected);
           goUp();await waitFor(()=>ct().path===rootTab&&shares().length>0,'Up returns to NAS root');
         }
+        const share=netFixture.secondShare,mount=loginFiles[1].slice(0,-'/segunda.txt'.length);
+        const stamp=String(Date.now()),leaf='Familia '+stamp;
+        await nav(mount);check('Create a nested NAS test folder',(await api.mkdir(mount+'/'+leaf)).ok===1);
+        await api.smartCopy(root+'/nested/needle.txt',mount+'/'+leaf);
+        await loadDir();
+        const folderTile=focusedPane().el.querySelector('[data-name="'+leaf+'"]');
+        folderTile.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+        document.querySelector('#ctx [data-pin-folder]').click();
+        await waitFor(()=>document.querySelector('#nr-pins .nr-shortcut')?.textContent.includes(leaf),'logical NAS pin');
+        const pins=(await api.netServers()).servers.find(s=>s.id===profile.id).pins;
+        check('The favourite stores the share and subfolder without a mount path',pins.length===1&&pins[0].share===share&&pins[0].parts.join('/')===leaf&&!JSON.stringify(pins).includes(mount));
+        await nav(rootTab);
+        await NetworkManagement.refresh();check('Drop target starts disconnected',(await NetworkManagement.unmount({...profile,share})).ok===1);
+        const sourceDir=root+'/envios-'+stamp;
+        await api.mkdir(sourceDir);await api.smartCopy(root+'/hello.txt',sourceDir);
+        const sent='Arrastre '+stamp+'.txt';await api.smartRename(sourceDir+'/hello.txt',sent);
+        await openInOtherPane(sourceDir);
+        const sourcePane=focusedPane(),nasPane=panes.find(p=>p!==sourcePane);
+        const cardForDrop=()=>[...nasPane.el.querySelectorAll('[data-network-drop]')].find(b=>b.querySelector('strong').textContent===share);
+        const src=sourcePane.el.querySelector('[data-name="'+sent+'"]'),card=cardForDrop();
+        card.scrollIntoView({block:'nearest'});src.scrollIntoView({block:'nearest'});
+        const point=node=>{const r=node.getBoundingClientRect();return {clientX:r.left+r.width/2,clientY:r.top+r.height/2,bubbles:true,button:0};};
+        src.dispatchEvent(new MouseEvent('mousedown',point(src)));card.dispatchEvent(new MouseEvent('mousemove',point(card)));
+        check('Dragging over a NAS card highlights the copy destination',card.classList.contains('dov')&&dragGhostEl.textContent.startsWith('Copiar'));
+        card.dispatchEvent(new MouseEvent('mouseup',point(card)));
+        await waitFor(async()=>(await api.transferList()).jobs.some(j=>j.sources.includes(sourceDir+'/'+sent)&&j.state==='completed'),'NAS card drop copy');
+        check('An internal drop mounts the share, copies the file and keeps the original',(await api.stat(mount+'/'+sent)).ok===1&&(await api.stat(sourceDir+'/'+sent)).ok===1);
+        Transfers.hide();toggleSplit();await nav(rootTab);
+        const nativeName='Externo '+stamp+'.txt';await api.smartCopy(root+'/hello.txt',sourceDir);await api.smartRename(sourceDir+'/hello.txt',nativeName);
+        const target=document.querySelector('#nr-pins .nr-shortcut');target.scrollIntoView({block:'nearest'});const pos=point(target);
+        await handleNativeDrop({type:'drop',paths:[sourceDir+'/'+nativeName],position:{x:pos.clientX*devicePixelRatio,y:pos.clientY*devicePixelRatio}});
+        await waitFor(async()=>(await api.transferList()).jobs.some(j=>j.sources.includes(sourceDir+'/'+nativeName)&&j.state==='completed'),'native card drop copy');
+        check('A native drop on a pinned subfolder writes into that exact directory',(await api.stat(mount+'/'+leaf+'/'+nativeName)).ok===1&&(await api.stat(sourceDir+'/'+nativeName)).ok===1);
+        Transfers.hide();
+        const conflict=await target.copyDropped([sourceDir+'/'+nativeName]);
+        await waitJob(conflict.id,'conflict');
+        document.querySelector('[data-transfer-key="keep_both-'+conflict.id+'"]').click();
+        await waitJob(conflict.id,'completed');Transfers.hide();
+        check('A repeated network drop uses the normal keep-both conflict resolver',(await api.readdir(mount+'/'+leaf)).entries.filter(e=>e.name.startsWith('Externo '+stamp)).length===2);
+        await api.saveCfg('smoke-pin-result',{name:leaf,files:[mount+'/'+sent,mount+'/'+leaf+'/'+nativeName]});
         const fresh=(await api.netServers()).servers.find(s=>s.id===profile.id);
         check('The NAS is saved once with both visited shares and no password',fresh.recent.length===2&&!JSON.stringify(fresh).includes(loc.pass));
         if(netFixture.wallet) {
@@ -316,6 +380,12 @@
         }
         for(const share of fresh.recent){await NetworkManagement.refresh();await NetworkManagement.unmount({...fresh,share});}
         if(netFixture.wallet){
+          const before=(await api.transferList()).jobs.length;
+          const pinLink=document.querySelector('#nr-pins .nr-shortcut');
+          await pinLink.copyDropped([sourceDir+'/'+nativeName]);
+          await waitFor(()=>document.getElementById('netBrowse')?.textContent==='Conectar y continuar','drop asks for missing credentials');
+          document.querySelector('[data-net-cancel]').click();
+          check('Cancelling authentication leaves the original and creates no transfer',(await api.transferList()).jobs.length===before&&(await api.stat(sourceDir+'/'+nativeName)).ok===1);
           const setup=await api.netServerSave({...loc,name:'NAS de prueba',wallet:true,policy:'login'});
           check('A login profile can be recreated after forgetting its credential',setup.ok===1);
           await api.saveCfg('smoke-login-files',loginFiles);
@@ -388,6 +458,15 @@
           if(document.getElementById('netStatus'))throw Error('SSH con llave de prueba: '+document.getElementById('netStatus').textContent);
           const server=(await api.netServers()).servers.find(p=>p.type==='sshfs');
           check('The selected SSH key opens the real server root without a password',server?.identity==='tanatl_fixture'&&ct().entries.some(e=>e.name==='etc'));
+          const sshPin={share:'/',parts:['home',loc.user,'folder with spaces']};
+          check('SSHFS also accepts a logical favourite below its root',(await api.netPinSet(server.id,sshPin,true)).ok===1);
+          await NetworkView.reload();
+          const favorite=[...document.querySelectorAll('#nr-pins .nr-shortcut')].find(b=>b.querySelector('strong').textContent==='folder with spaces');
+          const localDir=root+'/envio-ssh';await api.mkdir(localDir);await api.smartCopy(root+'/hello.txt',localDir);
+          const file='SSH '+Date.now()+'.txt';await api.smartRename(localDir+'/hello.txt',file);
+          const transfer=await favorite.copyDropped([localDir+'/'+file]);await waitJob(transfer.id,'completed');Transfers.hide();
+          check('A copy to a nested SSHFS favourite lands in the remote directory',(await api.stat(home.mountPath+'/folder with spaces/'+file)).ok===1);
+          await api.netPinSet(server.id,sshPin,false);await NetworkView.reload();
           await NetworkManagement.refresh();await NetworkManagement.unmount({...server,share:'/'});
         }finally{
           const revoked=await api.smartRename(authorized,'tanatl-revoked-'+Date.now()+'.pub');

@@ -616,7 +616,7 @@ async function loadDirInto(pane){
   try{
     await Promise.all([syncFolderWatches(),api.cancelThumbBatch()]);
     if(stale())return;
-    r=await api.readdirPaged(dir,0,500);
+    r=await api.readdirPaged(dir,0,500,!!NetworkView.mountOrigin(t));
   }finally{
     if(!stale()){pane.loading=false;scheduleFolderRefresh(pane);}
   }
@@ -880,6 +880,7 @@ function renderSB(){
     const f=bm.favourites[i],n=f.split('/').filter(Boolean).pop()||'/';
     h+=`<div class="si${t.path===f?' a':''}" onclick="nav('${esc(f)}')"${sbFolderAttrs(f)}><span class="ico">${DvgIcons.asset('folder-favorite')}</span>${escAttr(n)}<span class="rm" title="Quitar favorito" onclick="event.stopPropagation();rmFav(${i})">${DvgIcons.action('close')}</span></div>`;
   }
+  h+='<div id="nr-pins"></div>';
   h+=`<div class="st">Marcadores <button title="Agregar marcador" aria-label="Agregar marcador" onclick="addBm()">${DvgIcons.action('add')}</button></div>`;
   for(let i=0;i<bm.bookmarks.length;i++){
     const b2=bm.bookmarks[i],n=b2.split('/').filter(Boolean).pop()||'/';
@@ -899,6 +900,7 @@ function renderSB(){
   h+='<div class="st" style="margin-top:8px">Sistema</div>';
   h+=`<div class="si" onclick="nav('/')"${sbFolderAttrs('/')}><span class="ico">${DvgIcons.asset('drive')}</span>Raíz (/)</div>`;
   sb.innerHTML=h;
+  NetworkView.appendPins(document.getElementById('nr-pins'));
   const shortcuts=document.getElementById('nr-shortcuts');if(shortcuts)NetworkView.appendSidebar(shortcuts);
   window.FileTools?.appendDevices(sb);
 }
@@ -1354,7 +1356,7 @@ async function setNetworkDensity(value){
 }
 async function setTheme(theme){if(!['light','dark','dvg'].includes(theme))return;settings.theme=theme;applyTheme();renderTB();const r=await saveSettings();if(r?.ok===0)showAppError('No se pudo guardar el tema: '+r.error)}
 
-async function addFav(){const p=ct().path;if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);memory.favourites=bm.favourites;await api.memorySave(memory);renderSB()}}
+async function addFav(){const p=ct().path;if(await NetworkView.pinPath(p))return;if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);memory.favourites=bm.favourites;await api.memorySave(memory);renderSB()}}
 async function rmFav(i){bm.favourites.splice(i,1);await api.saveCfg('bookmarks',bm);memory.favourites=bm.favourites;await api.memorySave(memory);renderSB()}
 async function addBm(){const p=ct().path;if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}}
 async function rmBmk(i){bm.bookmarks.splice(i,1);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}
@@ -1368,7 +1370,7 @@ function showNetDlg(loc=null,index=-1){serverDialog=null;editingNetwork=index;_n
 <div class="net-endpoint"><div><label for="nHost">Servidor (nombre o dirección IP)</label><input type="text" id="nHost" placeholder="192.168.1.100" oninput="invalidateNetworkShares()"></div><div><label for="nPort">Puerto</label><input type="number" id="nPort" value="445" min="1" max="65535" step="1" oninput="invalidateNetworkShares()"></div></div>
 <div id="netDomain"><label for="nDomain">Dominio / Grupo de trabajo</label><input type="text" id="nDomain" placeholder="WORKGROUP" value="WORKGROUP" oninput="invalidateNetworkShares()"></div>
 <label id="netUserLabel" for="nUser">Usuario (vacío para entrar como invitado)</label><input type="text" id="nUser" oninput="invalidateNetworkShares()">
-<label for="nPass">Contraseña</label><input type="password" id="nPass" autocomplete="off" oninput="invalidateNetworkShares()" onkeydown="if(event.key==='Enter'){event.preventDefault();pickShares()}">
+<label for="nPass">Contraseña</label><input type="password" id="nPass" autocomplete="off" oninput="invalidateNetworkShares()" onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('netBrowse').click()}">
 <p id="netPasswordHint" style="font-size:11px;color:var(--t2);margin-top:4px">La contraseña se usa para esta conexión y no se guarda.</p>
 <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
   <button id="netDiscover" class="tb" onclick="scanNet()" style="background:var(--hv)" title="Buscar equipos que se anuncian en la red local">${DvgIcons.action('search')} Buscar equipos</button>
@@ -1559,20 +1561,28 @@ const rbEl=document.getElementById('rubberband');
 let rbState=null;
 const dragGhostEl=document.getElementById('dragGhost');
 // Visible "grabbed" item that follows the pointer during the internal drag.
-function showDragGhost(e){
+function showDragGhost(e,copy){
   const st=dragState,what=st.count>1?`${st.count} elementos`:st.srcName;
-  dragGhostEl.textContent=`${e.ctrlKey?'Copiar':'Mover'}: ${what}`;
+  dragGhostEl.textContent=`${copy||e.ctrlKey?'Copiar':'Mover'}: ${what}`;
   dragGhostEl.style.left=Math.min(e.clientX+14,innerWidth-dragGhostEl.offsetWidth-4)+'px';
   dragGhostEl.style.top=Math.min(e.clientY+16,innerHeight-40)+'px';dragGhostEl.style.display='block';
 }
 function hideDragGhost(){dragGhostEl.style.display='none';document.body.classList.remove('dragging');}
-function clearDropHi(){document.querySelectorAll('.gi.dov,.li.dov,.ti.dov,#tabbar .tab.dov').forEach(x=>x.classList.remove('dov'))}
+function clearDropHi(){document.querySelectorAll('.gi.dov,.li.dov,.ti.dov,#tabbar .tab.dov,[data-network-drop].dov').forEach(x=>x.classList.remove('dov'))}
 
 // Per-pane wiring: external drop, drag/rubber-band start, click (clear selection / swallow post-drag).
 function wirePane(pane){
   const el=pane.el;
-  el.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy'});
-  el.addEventListener('drop',async e=>{e.preventDefault();const t=tabOfPane(pane);if(t&&!NetworkView.isPage(t.path))await Transfers.start(Array.from(e.dataTransfer.files||[]).map(droppedPath).filter(Boolean),t.path);});
+  el.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy';clearDropHi();NetworkView.dropTarget(e.target)?.classList.add('dov');});
+  el.addEventListener('dragleave',e=>{if(!el.contains(e.relatedTarget))clearDropHi();});
+  el.addEventListener('drop',e=>{
+    e.preventDefault();clearDropHi();
+    const paths=Array.from(e.dataTransfer.files||[]).map(droppedPath).filter(Boolean);
+    if(!paths.length)return;
+    const card=NetworkView.dropTarget(e.target),t=tabOfPane(pane);
+    if(card)card.copyDropped(paths).catch(showAppError);
+    else if(t&&!NetworkView.isPage(t.path))Transfers.start(paths,t.path).catch(showAppError);
+  });
   el.addEventListener('mousedown',e=>{
     if(e.button!==0||NetworkView.isPage(tabOfPane(pane)?.path))return;
     const tile=e.target.closest('.gi,.li,.ti');
@@ -1603,10 +1613,10 @@ document.addEventListener('mousemove',e=>{
       else {dragState.active=true;document.body.classList.add('dragging');}
     }
     if(dragState.active){
-      showDragGhost(e);
-      const el=document.elementFromPoint(e.clientX,e.clientY);
+      const el=document.elementFromPoint(e.clientX,e.clientY),card=NetworkView.dropTarget(el);
+      showDragGhost(e,!!card);
       const tile=el&&el.closest('.gi,.li,.ti');
-      clearDropHi();
+      clearDropHi();card?.classList.add('dov');
       if(tile&&tile.getAttribute('data-isdir')==='1'&&tile.getAttribute('data-path')!==dragState.srcPath){tile.classList.add('dov');dragState.dropTile=tile;}
       else dragState.dropTile=null;
       // Hovering a tab while dragging opens it after a short pause so the drop can land inside it.
@@ -1642,7 +1652,10 @@ document.addEventListener('mouseup',async e=>{
   dragJustHappened=true;setTimeout(()=>dragJustHappened=false,0);
   // Destination: a folder tile under the cursor, a tab (its folder), else the pane under the cursor (its current folder).
   let dest=null;
-  const under=st.dropTile?null:document.elementFromPoint(e.clientX,e.clientY),tabEl=under&&under.closest('#tabbar .tab');
+  const under=document.elementFromPoint(e.clientX,e.clientY),tabEl=under?.closest('#tabbar .tab');
+  const card=NetworkView.dropTarget(under);
+  if(card){await card.copyDropped(st.paths||[st.srcPath]).catch(showAppError);return;}
+  st.dropTile=under?.closest('[data-isdir="1"]');
   if(st.dropTile){dest=st.dropTile.getAttribute('data-path');}
   else if(tabEl){dest=tabs.find(t=>t.id===Number(tabEl.dataset.tabId))?.path;}
   else{const idx=paneIndexOfEl(under);if(idx>=0){const dt=tabOfPane(panes[idx]);if(dt)dest=dt.path;}}
@@ -1680,7 +1693,9 @@ h+=`<button class="ci" onclick="permDelCtx('${esc(path)}')">${DvgIcons.action('w
 h+='<div class="csp"></div>';
 h+=`<button class="ci" onclick="selAbove('${esc(path)}');hideCtx()">${DvgIcons.action('up')} Seleccionar anteriores</button>`;
 h+=`<button class="ci" onclick="selBelow('${esc(path)}');hideCtx()">${DvgIcons.action('down')} Seleccionar siguientes</button>`;
-if(isDir){h+='<div class="csp"></div>';h+=`<button class="ci" onclick="addFavP('${esc(path)}')">${DvgIcons.action('star')} Favorito</button>`;h+=`<button class="ci" onclick="addBmP('${esc(path)}')">${DvgIcons.action('bookmark')} Marcador</button>`}
+if(isDir){h+='<div class="csp"></div>';const pin=NetworkView.pinAction(path);
+  if(pin)h+=`<button class="ci" data-pin-folder onclick="hideCtx();NetworkView.pinPath('${esc(path)}',${pin.enable}).catch(showAppError)">${DvgIcons.action('pin')} ${pin.label}</button>`;
+  else h+=`<button class="ci" onclick="addFavP('${esc(path)}')">${DvgIcons.action('star')} Favorito</button>`;h+=`<button class="ci" onclick="addBmP('${esc(path)}')">${DvgIcons.action('bookmark')} Marcador</button>`}
 h+='<div class="csp"></div>';h+=`<button class="ci" onclick="showProps('${esc(path)}')">${DvgIcons.action('info')} Propiedades</button>`;
 h+=`<button class="ci" onclick="showOpenWith('${esc(path)}')">${DvgIcons.action('tools')} Abrir con…</button>`;
 m.innerHTML=h;FileTools.context(m,path);m.style.left=Math.min(ev.clientX,innerWidth-220)+'px';m.style.top=Math.min(ev.clientY,innerHeight-300)+'px';m.style.display='block'}
@@ -1709,7 +1724,7 @@ async function openResultLocation(path){
   if(tabOfPane(pane)===tab&&tab.path===folder)selectAndReveal(pane,[path]);
 }
 async function showProps(p){hideCtx();const r=await api.stat(p);if(r.ok){const s=r.stats;await uiAlert(`Ruta: ${p}\nTamaño: ${fmt(s.size)}\nCreado: ${s.created?.split('T')[0]||'N/A'}\nModificado: ${s.modified?.split('T')[0]||'N/A'}\nPermisos: ${s.permissions}`)}}
-async function addFavP(p){if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
+async function addFavP(p){hideCtx();if(await NetworkView.pinPath(p))return;if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
 async function addBmP(p){if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
 async function showOpenWith(p){
   hideCtx();const apps=await api.getAppsForFile(p);
@@ -1798,13 +1813,19 @@ async function clearThumbCache(){
   await loadDir(); // reload current folder
 }
 
-api.onNativeDrop(async data=>{
-  if(data.type!=='drop'||!data.paths?.length)return;
+async function handleNativeDrop(data){
+  if(data.type==='leave'){clearDropHi();return;}
+  if(!data.position)return;
   const ratio=devicePixelRatio||1, target=document.elementFromPoint(data.position.x/ratio,data.position.y/ratio);
+  const card=NetworkView.dropTarget(target);clearDropHi();
+  if(data.type!=='drop'){card?.classList.add('dov');return;}
+  if(!data.paths?.length)return;
+  if(card)return card.copyDropped(data.paths);
   const tile=target?.closest('[data-isdir="1"]'), pane=paneOfEl(target)||focusedPane();
   if(!pane)return;const dest=tile?.dataset.path||tabOfPane(pane)?.path;if(!dest||NetworkView.isPage(dest))return;
   await Transfers.start(data.paths,dest);
-}).catch(showAppError);
+}
+api.onNativeDrop(data=>handleNativeDrop(data).catch(showAppError)).catch(showAppError);
 init().catch(showAppError);
 
 </script>

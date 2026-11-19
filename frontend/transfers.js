@@ -171,10 +171,10 @@
     if (!result?.ok) throw new Error(result?.error || 'No se pudo actualizar la transferencia.');
     return refresh();
   }
-  async function start(sources, destination, action = 'copy') {
+  async function start(sources, destination, action = 'copy', networkMount) {
     if (closing) throw new Error('Espera a que termine el cierre de transferencias.');
     if (!sources?.length) return null;
-    const result = await api.transferStart({sources, destination, action});
+    const result = await api.transferStart({sources, destination, action, ...(networkMount?{networkMount}:{})});
     if (!result?.ok) { showAppError(result?.error || 'No se pudo iniciar la transferencia.'); return null; }
     show(); await refresh(); return result;
   }

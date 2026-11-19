@@ -33,3 +33,14 @@ body.nr-context #quick-preview{display:none}.network-modal .nr-options{border-to
 .dvg .nr-card{background:linear-gradient(135deg,#292528,#201e20);border-color:#403b3e}
 .dvg .nr-card:hover,.dvg .nr-card.chosen{background:#312929;border-color:#9d7557}
 .dvg .nr-detail{background:#211e20;border-color:#403b3e}
+
+[data-network-drop].dov{outline:2px solid var(--ac);outline-offset:-2px;background:var(--abg)}
+.nr-pin{display:flex;align-items:center;padding-right:4px}
+.nr-pin .nr-shortcut{min-width:0;flex:1}
+.nr-pin-caption{display:grid;min-width:0}
+.nr-pin-caption strong,.nr-pin-caption small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nr-pin-caption strong{font-weight:500}.nr-pin-caption small{font-size:10px;color:var(--t2)}
+.nr-unpin{flex:none;padding:3px;color:var(--t2);border:0;background:transparent;cursor:pointer}
+.nr-pin:not(:hover):not(:focus-within) .nr-unpin{opacity:0}
+
+[data-network-drop][aria-busy=true]{cursor:progress}

@@ -76,9 +76,9 @@
   const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
   const launchMethods = new Set(['openFile','openTerminal','openWith']);
   // Other Explorer windows reload these after a successful write instead of overwriting it later.
-  methods.push('netServers','netServerOpen','netServerSave','netServerPolicy','netServerForget','netServerRemove','netKeys','netKeyCreate','netKeyUnlock');
+  methods.push('netPinSet','netFolderOpen','netServers','netServerOpen','netServerSave','netServerPolicy','netServerForget','netServerRemove','netKeys','netKeyCreate','netKeyUnlock');
   const sharedConfig = {
-    netServerSave: () => 'network-servers', netServerRemove: () => 'network-servers',
+    netPinSet: () => 'network-servers', netServerSave: () => 'network-servers', netServerRemove: () => 'network-servers',
     netServerPolicy: () => 'network-servers', netServerForget: () => 'network-servers',
     netServerOpen: args => args[1] && 'network-servers',
     saveCfg: args => args[0], memorySave: () => 'memory'

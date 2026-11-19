@@ -145,6 +145,34 @@ impl ExplorerCore {
                 .network_lifecycle
                 .lock()
                 .map_err(|_| "No se pudo iniciar la transferencia.")?;
+            let guarded = if method == "transferStart" {
+                let opts = args.first().ok_or("Falta la transferencia.")?;
+                if let Some(root) = opts.get("networkMount") {
+                    if opts["action"] != "copy" {
+                        return Err("Al soltar en Red sólo se permite copiar.".into());
+                    }
+                    Some((
+                        PathBuf::from(root.as_str().ok_or("Montaje inválido.")?),
+                        PathBuf::from(opts["destination"].as_str().ok_or("Destino inválido.")?),
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                self.transfers
+                    .retry_network_destination(string_arg(args, 0)?)
+            };
+            if let Some((root, dest)) = guarded {
+                if !root.is_absolute() || !dest.starts_with(&root) {
+                    return Err("El destino debe estar dentro de la carpeta de red.".into());
+                }
+                network_servers::require_mount(self, &root)?;
+                if !std::fs::canonicalize(&dest).is_ok_and(|p| p.starts_with(&root)) {
+                    return Err(
+                        "La carpeta de destino ya no está disponible dentro del montaje.".into(),
+                    );
+                }
+            }
             return self
                 .transfers
                 .call(method, args)
@@ -369,6 +397,32 @@ mod tests {
         assert_eq!(unescape_mountinfo("/home/a\\040b/x\\134y"), "/home/a b/x\\y");
         assert_eq!(unescape_mountinfo("/plain"), "/plain");
         assert_eq!(unescape_mountinfo("/end\\04"), "/end\\04");
+    }
+
+    #[test]
+    fn network_drop_cannot_fall_back_to_an_unmounted_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = ExplorerCore::with_dirs(
+            temp.path().join("home"),
+            temp.path().join("cfg"),
+            temp.path().join("cache"),
+        )
+        .unwrap();
+        let root = core.config_dir.join("sshfs/mounts/old");
+        std::fs::create_dir_all(&root).unwrap();
+        let source = temp.path().join("original.txt");
+        std::fs::write(&source, "original").unwrap();
+        for action in ["copy", "move"] {
+            let options =
+                json!({"networkMount":root,"destination":root,"sources":[source],"action":action});
+            assert!(core.call("transferStart", json!([options])).is_err());
+        }
+        assert!(source.exists());
+        assert!(!root.join("original.txt").exists());
+        assert_eq!(
+            core.call("transferList", json!([])).unwrap()["jobs"],
+            json!([])
+        );
     }
 
     #[test]

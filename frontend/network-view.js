@@ -32,14 +32,115 @@ const NetworkView=(()=>{
     return entry?[entry[0],entry[1].id,entry[1].name]:null;
   }
 
+  function folderAt(path,tab=ct()){
+    if(!path?.startsWith('/'))return null;
+    // A folder opened in a new tab can share a mount with the original tab.
+    const origins=Object.assign({},...tabs.map(t=>t.networkMounts),tab?.networkMounts);
+    for(const server of servers){
+      const shares=server.type==='sshfs'?['/']:new Set([...server.recent,...(server.pins||[]).map(p=>p.share)]);
+      for(const share of shares){
+        const state=NetworkManagement.statusFor({...server,share});
+        if(state.state==='connected'&&!origins[state.path])origins[state.path]={id:server.id,name:share};
+      }
+    }
+    const origin=mountOrigin({networkMounts:origins,path});
+    if(!origin)return null;
+    const [base,id,name]=origin,server=servers.find(s=>s.id===id);
+    if(!server)return null;
+    const pin={share:server.type==='sshfs'?'/':name,parts:path.slice(base.length).split('/').filter(Boolean)};
+    return {server,pin};
+  }
+  const samePin=(a,b)=>a.share===b.share&&a.parts.length===b.parts.length&&a.parts.every((p,i)=>p===b.parts[i]);
+  const pinned=(server,pin)=>(server.pins||[]).some(p=>samePin(p,pin));
+  async function setPin(server,pin,enabled){
+    checked(await api.netPinSet(server.id,pin,enabled));await reload();
+  }
+  async function pinPath(path,enabled=true){
+    const folder=folderAt(path);
+    if(!folder)return false;
+    await setPin(folder.server,folder.pin,enabled);return true;
+  }
+  function pinAction(path){
+    const folder=folderAt(path);
+    if(!folder)return null;
+    const enable=!pinned(folder.server,folder.pin);
+    return {enable,label:enable?'Anclar a Favoritos':'Desanclar de Favoritos'};
+  }
+  async function withFolder(server,pin,action,allowPrompt=true){
+    const result=await api.netFolderOpen(server.id,pin);
+    if(!result?.ok&&allowPrompt&&['auth','denied','wallet','hostkey'].includes(result?.code)){
+      if(document.querySelector('.network-modal'))throw Error('Termina la conexión pendiente antes de iniciar otra.');
+      await showServerDialog(server,()=>withFolder(server,pin,action,false));return;
+    }
+    return action(checked(result));
+  }
+  function appendPins(box){
+    for(const server of servers)for(const pin of server.pins||[]){
+      const name=pin.parts.at(-1)||(pin.share==='/'?server.name:pin.share);
+      const context=[server.name,...(pin.share==='/'?[]:[pin.share]),...pin.parts].join(' › ');
+      const row=node('div','nr-pin'),open=button('',()=>{
+        const pane=focusedPane(),tab=tabOfPane(pane),path=tab.path;
+        return withFolder(server,pin,r=>{
+          if(tabOfPane(pane)===tab&&tab.path===path)return mounted(pane,server.id,r.mountPath,pin.share==='/'?null:pin.share,r.path);
+        });
+      },'si nr-shortcut');
+      enableDrop(open,paths=>copyToCard({...server,share:pin.share},paths,pin.parts));
+      open.title=context;const text=node('span','nr-pin-caption');
+      text.append(node('strong','',name),node('small','',context));open.append(icon('folder-favorite'),text);
+      const remove=button('×',()=>setPin(server,pin,false),'nr-unpin');
+      remove.title='Desanclar '+name;remove.setAttribute('aria-label',remove.title);
+      row.append(open,remove);box.append(row);
+    }
+  }
+  function dropTarget(element){return element?.closest('[data-network-drop]');}
+  function enableDrop(element,copy){
+    element.dataset.networkDrop='';
+    let pending=0;
+    element.copyDropped=async paths=>{
+      pending++;element.setAttribute('aria-busy','true');element.querySelector('.nr-state')?.refreshState();
+      try{return await copy(paths);}
+      finally{if(!--pending){element.removeAttribute('aria-busy');element.querySelector('.nr-state')?.refreshState();}}
+    };
+  }
+  async function copyToCard(loc,paths,parts=[]){
+    const sources=[...new Set(paths.filter(p=>typeof p==='string'&&p.startsWith('/')))];
+    if(!sources.length)return;
+    const transfer=r=>Transfers.start(sources,r.path||r.mountPath,'copy',r.mountPath);
+    const server=servers.find(s=>s.id===loc.id);
+    if(server)return withFolder(server,{share:loc.share,parts},transfer);
+    // Older bookmarks can point to an SSH home or a system-managed mount.
+    await NetworkManagement.refresh();
+    const state=NetworkManagement.statusFor(loc);
+    if(state.state==='connected')return transfer({mountPath:state.path});
+    if(state.state==='disconnecting')throw Error('La carpeta se está desconectando.');
+    if(!loc.host||!['smb','sshfs'].includes(loc.type||'smb'))throw Error('Conecta este recurso en el sistema y vuelve a soltar los archivos.');
+    const needsPassword=loc.type!=='sshfs'&&loc.user;
+    const result=needsPassword?{code:'auth'}:await api.netMount(loc);
+    if(result?.ok)return transfer(result);
+    if(!['auth','denied','hostkey'].includes(result?.code))return checked(result);
+    if(document.querySelector('.network-modal'))throw Error('Termina la conexión pendiente antes de iniciar otra.');
+    showNetDlg(loc);
+    const dialog=document.querySelector('.network-modal'),browse=document.getElementById('netBrowse');
+    dialog.querySelector('p').textContent='Conecta la carpeta para copiar los archivos seleccionados a '+loc.share+'.';
+    for(const id of ['nType','nHost','nPort','nUser','nDomain','nName','netDiscover'])document.getElementById(id).disabled=true;
+    browse.textContent='Conectar y copiar';
+    browse.onclick=()=>networkTask(async active=>{
+      const credentials={...loc,pass:document.getElementById('nPass').value};
+      let mounted;try{mounted=await runNetworkRequest('netMount',credentials,active);}finally{delete credentials.pass;}
+      if(!active())return;
+      if(!mounted.ok)return showNetFail(mounted);
+      clsMod();await transfer(mounted).catch(showAppError);
+    });
+    document.getElementById('nPass').focus();
+  }
   function appendSidebar(box){
     for(const s of servers){const b=button('',()=>enter(focusedPane(),s),'si nr-shortcut');b.classList.toggle('a',ct()?.path===route(s.id));b.append(icon('server'),node('span','',s.name));box.append(b);}
   }
   async function keysReload(){keys=checked(await api.netKeys()).keys;}
   async function section(pane,page){const tab=tabOfPane(pane);tab.networkSection=page;tab.networkSelected='';if(page==='Llaves SSH')await keysReload();if(tabOfPane(pane)===tab)paint(pane);}
-  function mounted(pane,id,path,name){
+  function mounted(pane,id,path,name,destination=path){
     const t=tabOfPane(pane);t.networkMounts={...t.networkMounts,[path]:{id,name:name||'Raíz del servidor'}};
-    return navPane(panes.indexOf(pane),path);
+    return navPane(panes.indexOf(pane),destination);
   }
   async function enter(pane,server){
     const tab=tabOfPane(pane),path=route(server.id);
@@ -107,8 +208,10 @@ const NetworkView=(()=>{
     const b=node('button','nr-card');b.type='button';b.classList.toggle('chosen',t.networkSelected===key);b.setAttribute('aria-pressed',String(t.networkSelected===key));
     b.append(icon(symbol,name),node('strong','',name),node('small','',caption));
     if(loc){
+      enableDrop(b,paths=>copyToCard(loc,paths));
       const badge=node('span','nr-state');
       badge.refreshState=()=>{
+        if(b.hasAttribute('aria-busy')){badge.textContent='Preparando copia…';badge.dataset.state='busy';return;}
         const st=NetworkManagement.statusFor(loc);
         badge.textContent=st.state==='connected'?'Conectada':st.state==='disconnected'?'Sin montar':st.label;
         badge.dataset.state=st.state;
@@ -142,6 +245,10 @@ const NetworkView=(()=>{
         field(dl,'Montaje del equipo',policies[owner.policy]);
       }
       d.append(dl,button('Abrir carpeta',item.open,'nr-primary'));
+      if(owner&&item.loc){
+        const pin={share:item.loc.share,parts:[]},enabled=pinned(owner,pin);
+        d.append(button(enabled?'Desanclar de Favoritos':'Anclar a Favoritos',()=>setPin(owner,pin,!enabled)));
+      }
       if(item.loc)addDisconnect(d,item.loc);return;
     }
     if(s){serverDetails(box,pane,s);return;}
@@ -177,16 +284,16 @@ const NetworkView=(()=>{
   function refreshBadges(){
     for(const badge of document.querySelectorAll('.nr-state'))badge.refreshState();
   }
-  return {root,route,isPage,label,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult};
+  return {root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult};
 })();
 
-async function showServerDialog(saved=null){
+async function showServerDialog(saved=null,onConnected=null){
   const pane=focusedPane(),tab=tabOfPane(pane);
   showNetDlg(saved);
-  const context=serverDialog={saved,pane,tab,origin:tab.path};
+  const context=serverDialog={saved,pane,tab,origin:tab.path,onConnected};
   document.getElementById('network-title').lastChild.textContent=saved?' Editar acceso al equipo':' Conectar un equipo';
   document.querySelector('.network-modal > p').textContent='Abre el servidor como una carpeta. Dentro encontrarás los recursos disponibles para tu cuenta.';
-  const browse=document.getElementById('netBrowse');browse.textContent='Abrir equipo';
+  const browse=document.getElementById('netBrowse');browse.textContent=onConnected?'Conectar y continuar':'Abrir equipo';
   const fields=document.createElement('div');fields.className='nr-options';
   fields.innerHTML='<div id="nr-key-field" hidden><label for="nr-identity">Llave SSH</label><select id="nr-identity"><option value="">Agente o llaves predeterminadas</option></select></div><label><input id="nr-wallet" type="checkbox"> Recordar contraseña en el llavero de este equipo</label><label for="nr-policy">Montaje</label><select id="nr-policy"><option value="open">Al abrir el equipo</option><option value="manual">Manual</option><option value="login">Al iniciar mi sesión</option></select>';
   document.getElementById('netPasswordHint').after(fields);
@@ -228,6 +335,7 @@ function connectServerDialog(){
       const r=await api.netServerSave(loc);if(!valid())return;if(!r?.ok)return showNetFail(r);
       NetworkView.rememberResult(r.server,result);
       await NetworkView.reload();if(!valid())return;clsMod();
+      if(context.onConnected){await context.onConnected().catch(showAppError);return;}
       const {pane,tab,origin}=context;
       if(!panes.includes(pane)||tabOfPane(pane)!==tab||tab.path!==origin)return;
       if(ssh)await NetworkView.mounted(pane,r.server.id,result.mountPath);

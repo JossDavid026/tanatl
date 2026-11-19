@@ -50,6 +50,8 @@ struct JobData {
     action: &'static str,
     sources: Vec<PathBuf>,
     destination: PathBuf,
+    #[serde(skip)]
+    network_mount: Option<PathBuf>,
     source: Option<PathBuf>,
     current_path: Option<PathBuf>,
     bytes_total: u64,
@@ -121,6 +123,17 @@ impl TransferManager {
                     || data.sources.iter().any(|source| source.starts_with(path)))
         })
     }
+    pub(crate) fn retry_network_destination(&self, id: &str) -> Option<(PathBuf, PathBuf)> {
+        let queue = self.shared.queue.lock().unwrap();
+        queue.jobs.iter().find_map(|job| {
+            let data = job.data.lock().unwrap();
+            if data.id != id {
+                return None;
+            }
+            Some((data.network_mount.clone()?, data.destination.clone()))
+        })
+    }
+
     fn start(&self, options: &Value) -> Result<Value, String> {
         let requested = options["sources"]
             .as_array()
@@ -131,6 +144,7 @@ impl TransferManager {
             Some("move") => true,
             _ => return Err("La operación debe ser copiar o mover".into()),
         };
+        let network_mount = options.get("networkMount").map(absolute_path).transpose()?;
         let destination = absolute_path(&options["destination"])?;
         let destination = fs::canonicalize(destination)
             .map_err(|e| format!("No se pudo abrir la carpeta de destino: {e}"))?;
@@ -191,6 +205,7 @@ impl TransferManager {
                 can_retry: false,
                 action: if moving { "move" } else { "copy" },
                 sources,
+                network_mount,
                 destination,
                 source: None,
                 current_path: None,
