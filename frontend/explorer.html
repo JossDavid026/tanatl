@@ -142,6 +142,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <script src="transfers.js"></script>
 <script src="quick-preview.js"></script>
 <script src="network-management.js"></script>
+<script src="network-view.js"></script>
 <script src="file-tools.js"></script>
 <script src="zip-photos.js"></script>
 <script>
@@ -208,6 +209,7 @@ async function init(){
   const p0tab=ids[(session&&session.panes&&session.panes[0])||0]||ids[0];
   createPane(p0tab);
   setFocus(0);
+  await NetworkView.reload().catch(showAppError);
   await loadPane(0);
 
   // Restore split (pane 1) if it was on
@@ -236,6 +238,7 @@ async function init(){
 async function reloadSharedConfig({key}={}){
   if(key==='settings'){await settingsSaves;settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();renderTB();}
   else if(key==='bookmarks'){bm=await api.loadCfg('bookmarks',{favourites:[],bookmarks:[]});if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];renderSB();}
+  else if(key==='network-servers'){await NetworkView.reload();}
   else if(key==='networks'){netLoc=await api.loadCfg('networks',{locations:[]});if(!netLoc.locations)netLoc.locations=[];renderSB();}
   else if(key==='sortprefs'){sortPrefs=await api.loadCfg('sortprefs',{});}
   else if(key==='memory'){memory=await api.memoryLoad();if(!memory.cachedFolders)memory.cachedFolders=[];if(!memory.recentPaths)memory.recentPaths=[];renderTB();}
@@ -283,7 +286,7 @@ function applyTheme(){document.body.classList.remove('dark','dvg');if(['dark','d
 
 // Save each tab's FULL state — path + back/forward history + view mode — so a restart
 // restores exactly where every tab was (not just its current folder).
-function sessionData(){return {tabs:tabs.map(t=>({path:t.path,hist:t.hist,hi:t.hi,vm:t.vm})),split:splitOn,panes:panes.map(p=>tabs.findIndex(t=>t.id===p.tabId))};}
+function sessionData(){return {tabs:tabs.map(t=>({path:t.path,hist:t.hist,hi:t.hi,vm:t.vm,networkMounts:t.networkMounts})),split:splitOn,panes:panes.map(p=>tabs.findIndex(t=>t.id===p.tabId))};}
 let sessionWrites=Promise.resolve(),sessionClosing=false,_sessTmr=null;
 function queueSessionSave(data){
   if(api.isSecondaryWindow())return Promise.resolve(); // the session belongs to the main window
@@ -321,7 +324,8 @@ async function doClose(){ await api.winClose(); }
 // newTab creates a tab object (folder + history + per-tab view state) without attaching it to a pane.
 function newTab(p,st){const id=++tc;const t={id,path:p,hist:[p],hi:0,entries:[],filtered:[],sel:new Set(),search:'',scrollPos:{},vm:'grid',sortBy:'name',sortAsc:true,groupBy:'none',searchResults:new Map()};
   // Restore a tab's saved back/forward history + view (from the session), if given.
-  if(st&&typeof st==='object'){if(Array.isArray(st.hist)&&st.hist.length){t.hist=st.hist.slice();t.hi=Math.min(Math.max(0,st.hi|0),t.hist.length-1);t.path=t.hist[t.hi]||p;}if(st.vm)t.vm=st.vm;}
+  if(st&&typeof st==='object'){if(Array.isArray(st.hist)&&st.hist.length){t.hist=st.hist.slice();t.hi=Math.min(Math.max(0,st.hi|0),t.hist.length-1);t.path=t.hist[t.hi]||p;}if(st.vm)t.vm=st.vm;
+    if(st.networkMounts&&typeof st.networkMounts==='object')t.networkMounts=Object.fromEntries(Object.entries(st.networkMounts).filter(([path,origin])=>path.startsWith('/')&&origin&&/^[a-f0-9]{64}$/.test(origin.id)&&typeof origin.name==='string'));}
   tabs.push(t);loadFolderSort(t);return id}
 // addTab creates a tab AND shows it in the focused pane (used by "+", new-tab, etc.)
 function addTab(p){const id=newTab(p);assignTabToPane(focusedPaneIdx,id);saveSessionSoon();}
@@ -348,9 +352,9 @@ function renderTabs(){
   const minTabs=splitOn?2:1;
   let h='';
   for(const t of tabs){
-    const n=t.path.split('/').filter(Boolean).pop()||'/';
+    const n=NetworkView.isPage(t.path)?NetworkView.label(t.path):t.path.split('/').filter(Boolean).pop()||'/';
     const cls='tab'+(t.id===fId?' a':'')+(t.id===oId?' other':'');
-    h+=`<div class="${cls}" data-tab-id="${t.id}" onclick="switchTab(${t.id})" title="${escAttr(t.path)}">${t.path==='/'?DvgIcons.asset('drive'):DvgIcons.folder(t.path)}<span class="tn">${escAttr(n)}</span>${tabs.length>minTabs?`<span class="tc" onclick="event.stopPropagation();closeTab(${t.id})" aria-label="Cerrar pestaña">${DvgIcons.action('close')}</span>`:''}</div>`;
+    h+=`<div class="${cls}" data-tab-id="${t.id}" onclick="switchTab(${t.id})" title="${escAttr(t.path)}">${NetworkView.isPage(t.path)?DvgIcons.asset('network'):t.path==='/'?DvgIcons.asset('drive'):DvgIcons.folder(t.path)}<span class="tn">${escAttr(n)}</span>${tabs.length>minTabs?`<span class="tc" onclick="event.stopPropagation();closeTab(${t.id})" aria-label="Cerrar pestaña">${DvgIcons.action('close')}</span>`:''}</div>`;
   }
   h+=`<button class="tadd" title="Nueva pestaña" aria-label="Nueva pestaña" onclick="addTab(ct().path)">${DvgIcons.action('add')}</button>`;
   b.innerHTML=h;
@@ -378,7 +382,7 @@ function setFocus(idx){
   panes.forEach((p,i)=>p.wrap.classList.toggle('focused',i===focusedPaneIdx));
   renderTabs();renderABar();renderSB();renderTB();updTitle();updStat();
 }
-function renderPaneHdrs(){for(const p of panes){const t=tabOfPane(p);if(t)p.hdrEl.textContent=t.path;}}
+function renderPaneHdrs(){for(const p of panes){const t=tabOfPane(p);if(t)p.hdrEl.textContent=NetworkView.isPage(t.path)?NetworkView.label(t.path):t.path;}}
 // Show an existing tab in a pane (with swap if it's already shown in the other pane).
 async function assignTabToPane(paneIdx,tabId){
   const pane=panes[paneIdx]; if(!pane)return;
@@ -413,6 +417,12 @@ function toggleSplit(){
 
 function renderTB(){
   const t=ct()||{vm:'grid',sortBy:'name',sortAsc:true,groupBy:'none'};
+  const network=NetworkView.isPage(t.path);document.body.classList.toggle('nr-context',network&&!splitOn);
+  document.body.classList.toggle('nr-compact',settings.networkDensity==='compact');
+  if(network){
+    document.getElementById('toolbar').innerHTML=`<button class="tb" onclick="toggleSplit()">${DvgIcons.action('split')} Dividir</button><button class="tb" onclick="refreshPane().catch(showAppError)">${DvgIcons.action('refresh')} Actualizar</button><button class="tb" onclick="Transfers.show()">Transferencias</button><div style="flex:1"></div><label for="nr-density">Densidad</label><select id="nr-density" onchange="setNetworkDensity(this.value).catch(showAppError)"><option value="normal">Cómoda</option><option value="compact"${settings.networkDensity==='compact'?' selected':''}>Compacta</option></select>`;
+    return;
+  }
   const ar=DvgIcons.action(t.sortAsc?'up':'down');
   document.getElementById('toolbar').innerHTML=`
     <button class="tb" onclick="newFolder()">${DvgIcons.action('folder')} Nueva carpeta</button><div class="sp"></div>
@@ -485,7 +495,7 @@ function resetSearchQuery(t,query){
   queueSearch(t,250);
 }
 function onSearchInput(query){
-  const t=ct();if(!t||t.search===query)return;
+  const t=ct();if(NetworkView.isPage(t?.path))return;if(!t||t.search===query)return;
   resetSearchQuery(t,query);
   renderTabContents(t);
 }
@@ -594,6 +604,11 @@ async function loadDirInto(pane){
   const t=tabOfPane(pane);if(!t)return;const el=pane.el;
   const dir=t.path,version=pane.loadVersion=(pane.loadVersion||0)+1;
   const stale=()=>!panes.includes(pane)||pane.loadVersion!==version||tabOfPane(pane)!==t||t.path!==dir;
+  if(NetworkView.isPage(dir)){
+    pane.loading=false;pane.paging=false;pane.dirtyFolder=null;pane.io?.disconnect();pane.pending.clear();pane.imgMap=new Map();
+    clearTimeout(pane.flushTmr);await syncFolderWatches();if(stale())return;
+    await NetworkView.load(pane);if(!stale()&&pane===focusedPane())updStat();return;
+  }
   pane.loading=true;pane.paging=false;
   if(pane.io)pane.io.disconnect();pane.pending.clear();clearTimeout(pane.flushTmr);
   el.innerHTML='<div class="loading">Cargando…</div>';
@@ -647,7 +662,7 @@ async function loadDirInto(pane){
 let watchKey='',watchRegistration=Promise.resolve();
 function watchPath(path){return '/'+path.split('/').filter(part=>part&&part!=='.').join('/');}
 function syncFolderWatches(){
-  const folders=[...new Set(panes.map(p=>tabOfPane(p)?.path).filter(Boolean).map(watchPath))].sort();
+  const folders=[...new Set(panes.map(p=>tabOfPane(p)?.path).filter(p=>p?.startsWith('/')).map(watchPath))].sort();
   const key=JSON.stringify(folders);
   if(key!==watchKey){
     watchKey=key;
@@ -735,6 +750,7 @@ async function refreshChangedFolder(pane,names){
 }
 // Re-list a pane in place, keeping its scroll position and repeating any active query.
 function refreshPane(pane=focusedPane()){
+  if(NetworkView.isPage(tabOfPane(pane)?.path))return NetworkView.refresh(pane);
   const t=tabOfPane(pane);if(!t)return;
   t.scrollPos[t.path]=pane.el.scrollTop;
   t._restoreScroll=true;
@@ -744,7 +760,18 @@ function refreshPane(pane=focusedPane()){
 function refreshAllPanes(){return Promise.all(panes.map(refreshPane));}
 if(window.api&&window.api.onRefresh) window.api.onRefresh(()=>refreshAllPanes().catch(showAppError));
 
-function renderABar(){const t=ct(),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" onclick="nav('/')">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" onclick="nav('${esc(acc)}')">${escAttr(parts[i])}</span>`}document.getElementById('abar').innerHTML=`<button class="nb" title="Atrás" aria-label="Atrás" onclick="goBack()" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Adelante" aria-label="Adelante" onclick="goFwd()" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Subir una carpeta" aria-label="Subir una carpeta" onclick="goUp()" ${t.path==='/'?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" onclick="if(event.target===this)editAddress()" title="Escribir una ruta (Ctrl+L)">${ph}</div><div class="sbox"><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" value="${escAttr(t.search||'')}" oninput="onSearchInput(this.value)" onkeydown="searchKey(event)" placeholder="Buscar en ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Buscando en subcarpetas"></span></div>`;updateSearchIndicator()}
+function renderABar(){const t=ct(),virtual=NetworkView.isPage(t.path), origin=NetworkView.mountOrigin(t),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" onclick="nav('/')">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" onclick="nav('${esc(acc)}')">${escAttr(parts[i])}</span>`}if(virtual||origin){
+    ph=`<button class="ps" onclick="nav(NetworkView.root)">Red</button>`;
+    const id=origin?.[1]||t.path.slice(NetworkView.root.length+1);
+    if(id&&/^[a-f0-9]{64}$/.test(id)){
+      const root=NetworkView.route(id);ph+=`<span class="psep">›</span><button class="ps" onclick="nav('${esc(root)}')">${escAttr(NetworkView.label(root))}</button>`;
+      if(origin){
+        const [path,,share]=origin;let acc=path;const names=t.path.slice(path.length).split('/').filter(Boolean);
+        ph+=`<span class="psep">›</span><button class="ps" onclick="nav('${esc(path)}')">${escAttr(share||'Carpeta montada')}</button>`;
+        for(const n of names){acc+='/'+n;ph+=`<span class="psep">›</span><button class="ps" onclick="nav('${esc(acc)}')">${escAttr(n)}</button>`;}
+      }
+    }
+  }document.getElementById('abar').innerHTML=`<button class="nb" title="Atrás" aria-label="Atrás" onclick="goBack()" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Adelante" aria-label="Adelante" onclick="goFwd()" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Subir una carpeta" aria-label="Subir una carpeta" onclick="goUp()" ${t.path==='/'?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" onclick="if(event.target===this)editAddress()" title="Escribir una ruta (Ctrl+L)">${ph}</div><div class="sbox" ${virtual?'style="display:none"':''}><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" ${virtual?'hidden disabled':''} value="${escAttr(t.search||'')}" oninput="onSearchInput(this.value)" onkeydown="searchKey(event)" placeholder="Buscar en ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Buscando en subcarpetas"></span></div>`;updateSearchIndicator()}
 // Enter = search subfolders now (skip the debounce); Escape = clear the search and return to the folder.
 function searchKey(e){
   if(e.key==='Enter'){
@@ -858,7 +885,9 @@ function renderSB(){
     const b2=bm.bookmarks[i],n=b2.split('/').filter(Boolean).pop()||'/';
     h+=`<div class="si${t.path===b2?' a':''}" onclick="nav('${esc(b2)}')"${sbFolderAttrs(b2)}><span class="ico">${DvgIcons.action('bookmark')}</span>${escAttr(n)}<span class="rm" title="Quitar marcador" onclick="event.stopPropagation();rmBmk(${i})">${DvgIcons.action('close')}</span></div>`;
   }
-  h+=`<div class="st">Red <button title="Conectar carpeta de red" aria-label="Conectar carpeta de red" onclick="showNetDlg()">${DvgIcons.action('add')}</button></div>`;
+  h+=`<div class="st">Accesos de red <button title="Añadir equipo de red" aria-label="Añadir equipo de red" onclick="showServerDialog()">${DvgIcons.action('add')}</button></div>`;
+  h+=`<button class="si nr-shortcut${t.path===NetworkView.root?' a':''}" onclick="nav(NetworkView.root)">${DvgIcons.asset('network')} Red</button>`;
+  h+='<div id="nr-shortcuts"></div>';
   for(let i=0;i<netLoc.locations.length;i++){
     const nl=netLoc.locations[i],state=NetworkManagement.statusFor(nl);
     const connected=state.state==='connected',busy=state.state==='disconnecting';
@@ -870,12 +899,14 @@ function renderSB(){
   h+='<div class="st" style="margin-top:8px">Sistema</div>';
   h+=`<div class="si" onclick="nav('/')"${sbFolderAttrs('/')}><span class="ico">${DvgIcons.asset('drive')}</span>Raíz (/)</div>`;
   sb.innerHTML=h;
+  const shortcuts=document.getElementById('nr-shortcuts');if(shortcuts)NetworkView.appendSidebar(shortcuts);
   window.FileTools?.appendDevices(sb);
 }
 
 // ═══ BUILD CONTENT — builds DOM once, then thumbs load into existing elements ═══
 function buildContent(pane){
   pane=pane||focusedPane();const t=tabOfPane(pane),el=pane.el;if(!t)return;
+  if(NetworkView.isPage(t.path)){NetworkView.paint(pane);return;}
   if(el.querySelector('.rename-input'))return;
   const isFocused=(pane===focusedPane());
   if(!t.filtered.length){
@@ -1109,7 +1140,7 @@ function selBelow(path=selectedEntries(ct()).at(-1)?.path){
   syncSelectionCSS();
 }
 
-function updTitle(){document.getElementById('ttl').textContent=(ct().path.split('/').filter(Boolean).pop()||'/')+ ' — Explorador de archivos'}
+function updTitle(){document.getElementById('ttl').textContent=(NetworkView.isPage(ct().path)?NetworkView.label(ct().path):(ct().path.split('/').filter(Boolean).pop()||'/'))+ ' — Explorador de archivos'}
 function syncPreviewSelection(selection=selectedEntries(ct())){QuickPreview.syncSelection(selection,ct()?.path||'');}
 function togglePreviewPane(){syncPreviewSelection();QuickPreview.toggle();}
 function previewItem(path,large=false){
@@ -1119,6 +1150,7 @@ function previewItem(path,large=false){
 }
 function updStat(){
   const t=ct();if(!t)return;
+  if(NetworkView.isPage(t.path)){document.getElementById('status').textContent=NetworkView.label(t.path);return;}
   const selection=selectedEntries(t),count=selection.length;
   syncPreviewSelection(selection);
   // Search status: "Searching … N found" while running, "N results" when done, capped note if hit.
@@ -1161,7 +1193,10 @@ function openItem(path,isDir,isImage){
 function openPhotosGallery(){api.openPhotos(ct().path,'',[])}
 function goBack(){const t=ct();if(t&&t.hi>0){t.hi--;nav(t.hist[t.hi],false)}}
 function goFwd(){const t=ct();if(t&&t.hi<t.hist.length-1){t.hi++;nav(t.hist[t.hi],false)}}
-function goUp(){const t=ct();if(t&&t.path!=='/')nav(t.path.replace(/\/[^/]+\/?$/,'')||'/')}
+function goUp(){const t=ct();if(!t)return;
+  if(NetworkView.isPage(t.path)){if(t.path!==NetworkView.root)return nav(NetworkView.root);return;}
+  const origin=NetworkView.mountOrigin(t);if(origin&&origin[0]===t.path)return nav(NetworkView.route(origin[1]));
+  if(t.path!=='/')nav(t.path.replace(/\/[^/]+\/?$/,'')||'/')}
 function setVM(m){const t=ct();if(t)t.vm=m;renderTB();buildContent(focusedPane())}
 function setSortCol(col){const t=ct();if(!t)return;if(t.sortBy===col)t.sortAsc=!t.sortAsc;else{t.sortBy=col;t.sortAsc=true}doSort()}
 // Windows-feel: update the in-memory listing + re-render instead of re-reading the whole folder.
@@ -1312,6 +1347,11 @@ QuickPreview.configure({onVisibilityChange(open){
   settings.previewPane=open;
   saveSettings().then(result=>{if(result?.ok===0)showAppError('No se pudo guardar la vista previa: '+result.error);}).catch(showAppError);
 }});
+async function setNetworkDensity(value){
+  settings.networkDensity=value==='compact'?'compact':'normal';
+  document.body.classList.toggle('nr-compact',settings.networkDensity==='compact');
+  const result=await saveSettings();if(result?.ok===0)throw Error(result.error);
+}
 async function setTheme(theme){if(!['light','dark','dvg'].includes(theme))return;settings.theme=theme;applyTheme();renderTB();const r=await saveSettings();if(r?.ok===0)showAppError('No se pudo guardar el tema: '+r.error)}
 
 async function addFav(){const p=ct().path;if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);memory.favourites=bm.favourites;await api.memorySave(memory);renderSB()}}
@@ -1319,9 +1359,10 @@ async function rmFav(i){bm.favourites.splice(i,1);await api.saveCfg('bookmarks',
 async function addBm(){const p=ct().path;if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}}
 async function rmBmk(i){bm.bookmarks.splice(i,1);await api.saveCfg('bookmarks',bm);memory.bookmarks=bm.bookmarks;await api.memorySave(memory);renderSB()}
 
+let serverDialog=null;
 let editingNetwork=-1,_netServers=[],_enumShares=[],networkShareContext=null,networkShareRevision=0;
 function netDefaultPort(type){return type==='sshfs'?22:445;}
-function showNetDlg(loc=null,index=-1){editingNetwork=index;_netServers=[];_enumShares=[];networkShareContext=null;networkShareRevision++;document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal network-modal" role="dialog" aria-modal="true" aria-labelledby="network-title"><h3 id="network-title">${DvgIcons.action('network')} Conectar a una carpeta de red</h3><p style="font-size:12px;color:var(--t2)">Introduce el servidor y tus credenciales. Después elige la carpeta que quieres abrir.</p>
+function showNetDlg(loc=null,index=-1){serverDialog=null;editingNetwork=index;_netServers=[];_enumShares=[];networkShareContext=null;networkShareRevision++;document.getElementById('modals').innerHTML=`<div class="modal-bg" onclick="if(event.target===this)clsMod()"><div class="modal network-modal" role="dialog" aria-modal="true" aria-labelledby="network-title"><h3 id="network-title">${DvgIcons.action('network')} Conectar a una carpeta de red</h3><p style="font-size:12px;color:var(--t2)">Introduce el servidor y tus credenciales. Después elige la carpeta que quieres abrir.</p>
 <label for="nType">Tipo</label><select id="nType" onchange="changeNetworkProtocol()"><option value="smb">SMB/CIFS (Windows/Samba)</option><option value="sshfs">SSHFS (SSH/SFTP)</option></select>
 <label for="nName">Nombre del acceso (opcional)</label><input type="text" id="nName" placeholder="Mi NAS">
 <div class="net-endpoint"><div><label for="nHost">Servidor (nombre o dirección IP)</label><input type="text" id="nHost" placeholder="192.168.1.100" oninput="invalidateNetworkShares()"></div><div><label for="nPort">Puerto</label><input type="number" id="nPort" value="445" min="1" max="65535" step="1" oninput="invalidateNetworkShares()"></div></div>
@@ -1349,13 +1390,14 @@ function updateNetworkProtocol(){
   document.getElementById('netDomain').hidden=ssh;document.getElementById('netDiscover').hidden=ssh;
   document.getElementById('netUserLabel').textContent=ssh?'Usuario SSH':'Usuario (vacío para entrar como invitado)';
   document.getElementById('netPasswordHint').textContent=ssh?'Sin contraseña se usarán tus llaves SSH o tu agente. La contraseña no se guarda.':'La contraseña se usa para esta conexión y no se guarda.';
+  if(serverDialog){document.getElementById('netPasswordHint').textContent=ssh?'Puedes elegir una llave o usar tu agente SSH.':'Las carpetas compartidas aparecerán juntas en la raíz del NAS.';const keys=document.getElementById('nr-key-field');if(keys)keys.hidden=!ssh;}
   document.getElementById('nPass').placeholder=ssh?'Opcional si usas una llave SSH':'';
 }
 function changeNetworkProtocol(){
   document.getElementById('nPort').value=String(netDefaultPort(document.getElementById('nType').value));
   document.getElementById('nPass').value='';_netServers=[];invalidateNetworkShares();updateNetworkProtocol();
 }
-function clsMod(){const password=document.getElementById('nPass');if(password)password.value='';document.getElementById('modals').innerHTML='';editingNetwork=-1;_netServers=[];_enumShares=[];networkShareContext=null;networkShareRevision++;}
+function clsMod(){serverDialog=null;const password=document.getElementById('nPass');if(password)password.value='';document.getElementById('modals').innerHTML='';editingNetwork=-1;_netServers=[];_enumShares=[];networkShareContext=null;networkShareRevision++;}
 function netMsg(msg){const el=document.getElementById('netStatus');if(el){el.textContent=msg;delete el.dataset.errorCode;el.setAttribute('role','status');}}
 function invalidateNetworkShares(){_enumShares=[];networkShareContext=null;networkShareRevision++;const folders=document.getElementById('netShares');if(folders)folders.innerHTML='';netMsg('');}
 function networkIdentity(loc){return JSON.stringify([loc.type||'smb',loc.host,loc.port||netDefaultPort(loc.type),loc.user,loc.domain||'']);}
@@ -1381,10 +1423,11 @@ async function runNetworkRequest(method,loc,active){
 async function networkTask(task){
   const status=document.getElementById('netStatus');if(!status||status.dataset.busy)return;
   const controls=[...document.querySelectorAll('.modal input,.modal select,.modal button:not([data-net-cancel])')];
+  const previous=controls.map(e=>e.disabled);
   status.dataset.busy='1';controls.forEach(e=>e.disabled=true);
   const active=()=>document.getElementById('netStatus')===status;
   try{await task(active);}catch(error){if(active())showNetFail({error:error.message||String(error)});}
-  finally{delete status.dataset.busy;controls.forEach(e=>e.disabled=false);if(active()&&status.dataset.focus){const field=document.getElementById(status.dataset.focus);field?.focus();if(field?.select)field.select();delete status.dataset.focus;}}
+  finally{delete status.dataset.busy;controls.forEach((e,i)=>e.disabled=previous[i]);if(active()&&status.dataset.focus){const field=document.getElementById(status.dataset.focus);field?.focus();if(field?.select)field.select();delete status.dataset.focus;}}
 }
 async function scanNet(){return networkTask(async active=>{
   if(document.getElementById('nType').value!=='smb')return;
@@ -1418,7 +1461,7 @@ function curNetLoc(){
   return{type,port,name:document.getElementById('nName').value,host:document.getElementById('nHost').value.trim(),domain:type==='sshfs'?'':document.getElementById('nDomain').value||'WORKGROUP',user:document.getElementById('nUser').value,pass:document.getElementById('nPass').value};
 }
 function showNetFail(r){netMsg((r.error||'No se pudo conectar.')+(r.detail?('\n\n'+r.detail):''));const id=['auth','account','pwexpired'].includes(r.code)?'nPass':r.code==='noshare'?'netBrowse':r.code==='offline'?'nHost':null;const status=document.getElementById('netStatus');if(status){status.dataset.errorCode=r.code||'unknown';status.setAttribute('role','alert');}if(id&&status?.dataset.busy)status.dataset.focus=id;else if(id){const field=document.getElementById(id);field?.focus();if(field?.select)field.select();}}
-async function pickShares(){return networkTask(async active=>{
+async function pickShares(){if(serverDialog)return connectServerDialog();return networkTask(async active=>{
   invalidateNetworkShares();
   const loc=curNetLoc(),revision=networkShareRevision,identity=networkIdentity(loc);
   if(!loc.host)return netMsg('Escribe un servidor primero.');
@@ -1449,17 +1492,20 @@ async function useShare(shareIndex){return networkTask(async active=>{
   await NetworkManagement.refresh();renderSB();clsMod();nav(r.mountPath);
 });}
 NetworkManagement.configure({
-  render(){if(ct())renderSB();},
+  render(){if(ct()){renderSB();NetworkView.refreshBadges();}},
   onDisconnected(path){
     for(let i=0;i<panes.length;i++){
       const tab=tabOfPane(panes[i]);
-      if(tab&&(tab.path===path||tab.path.startsWith(path+'/')))navPane(i,qp.home).catch(showAppError);
+      if(tab&&(tab.path===path||tab.path.startsWith(path+'/'))){
+        const origin=NetworkView.mountOrigin(tab);
+        navPane(i,origin?NetworkView.route(origin[1]):qp.home).catch(showAppError);
+      }
     }
   }
 });
 // A local mount-table refresh is cheap; no probes or credentials are sent in the background.
-setInterval(()=>{if(!document.hidden&&netLoc.locations.length)NetworkManagement.refresh();},15000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&netLoc.locations.length)NetworkManagement.refresh();});
+setInterval(()=>{if(!document.hidden&&(netLoc.locations.length||panes.some(p=>NetworkView.isPage(tabOfPane(p)?.path))))NetworkManagement.refresh();},15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(netLoc.locations.length||panes.some(p=>NetworkView.isPage(tabOfPane(p)?.path))))NetworkManagement.refresh();});
 async function rmNet(i){
   const loc=netLoc.locations[i];if(!loc)return;
   if(!await uiConfirm('Se quitará el acceso guardado a «'+(loc.name||loc.host)+'». La conexión actual seguirá disponible.',{title:'Quitar acceso de red',acceptLabel:'Quitar acceso'}))return;
@@ -1526,9 +1572,9 @@ function clearDropHi(){document.querySelectorAll('.gi.dov,.li.dov,.ti.dov,#tabba
 function wirePane(pane){
   const el=pane.el;
   el.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy'});
-  el.addEventListener('drop',async e=>{e.preventDefault();const t=tabOfPane(pane);if(t)await Transfers.start(Array.from(e.dataTransfer.files||[]).map(droppedPath).filter(Boolean),t.path);});
+  el.addEventListener('drop',async e=>{e.preventDefault();const t=tabOfPane(pane);if(t&&!NetworkView.isPage(t.path))await Transfers.start(Array.from(e.dataTransfer.files||[]).map(droppedPath).filter(Boolean),t.path);});
   el.addEventListener('mousedown',e=>{
-    if(e.button!==0)return;
+    if(e.button!==0||NetworkView.isPage(tabOfPane(pane)?.path))return;
     const tile=e.target.closest('.gi,.li,.ti');
     // WebKit would otherwise start a text selection that highlights the whole pane while dragging.
     if(!e.target.closest('input,textarea,[contenteditable]'))e.preventDefault();
@@ -1543,6 +1589,7 @@ function wirePane(pane){
     }
   });
   el.addEventListener('click',e=>{
+    if(NetworkView.isPage(tabOfPane(pane)?.path))return;
     if(dragJustHappened){e.stopPropagation();e.preventDefault();return;}
     if(!e.target.closest('.gi,.li,.ti')){const t=tabOfPane(pane);if(t){t.sel.clear();t.cursor=t.anchor=null;syncSelectionCSS(pane);}hideCtx();}
   },true);
@@ -1599,7 +1646,7 @@ document.addEventListener('mouseup',async e=>{
   if(st.dropTile){dest=st.dropTile.getAttribute('data-path');}
   else if(tabEl){dest=tabs.find(t=>t.id===Number(tabEl.dataset.tabId))?.path;}
   else{const idx=paneIndexOfEl(under);if(idx>=0){const dt=tabOfPane(panes[idx]);if(dt)dest=dt.path;}}
-  if(!dest)return;
+  if(!dest||NetworkView.isPage(dest))return;
   // The paths were fixed when the drag began: switching tabs mid-drag must not change what is moved.
   const paths=(st.paths||[st.srcPath]).filter(path=>path&&path!==dest&&(st.dropTile||parentFolder(path)!==dest));
   if(!paths.length)return;
@@ -1679,7 +1726,7 @@ document.addEventListener('keydown',e=>{
   if(QuickPreview.isLargeOpen())return;
   if(e.key==='F11'){ e.preventDefault(); if(window.api&&api.winToggleFullScreen)api.winToggleFullScreen(); return; }
   if(e.key==='Escape'&&fxIsFS){ if(window.api&&api.winSetFullScreen)api.winSetFullScreen(false); return; }
-  if(document.querySelector('.modal-bg')||e.target.closest?.('.transfer-panel'))return;
+  if(document.querySelector('.modal-bg,#ui-dialog')||e.target.closest?.('.transfer-panel'))return;
   const inEditable=/^(input|textarea|select)$/i.test(e.target.tagName)||e.target.isContentEditable;
   // Address-bar / search shortcuts work regardless of focus
   if(e.ctrlKey&&(e.key==='l'||e.key==='L')){e.preventDefault();editAddress();return;}
@@ -1688,6 +1735,14 @@ document.addEventListener('keydown',e=>{
   if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key.toLowerCase()==='p'){e.preventDefault();togglePreviewPane();return;}
   if(e.target.closest?.('#quick-preview'))return; // preserve text selection and native keys inside the side panel
   if(e.key==='F5'&&(!inEditable||e.target.id==='searchBox')){e.preventDefault();refreshPane().catch(showAppError);return;}
+  if(NetworkView.isPage(ct()?.path)&&!inEditable){
+    if(e.altKey&&e.key==='ArrowUp'){e.preventDefault();goUp();}
+    else if(e.key==='Backspace'||e.altKey&&e.key==='ArrowLeft'){e.preventDefault();goBack();}
+    else if(e.altKey&&e.key==='ArrowRight'){e.preventDefault();goFwd();}
+    else if(e.ctrlKey&&e.key.toLowerCase()==='t'){e.preventDefault();addTab(ct().path);}
+    else if(e.ctrlKey&&e.key.toLowerCase()==='w'){e.preventDefault();closeTab(focusedPane().tabId);}
+    return;
+  }
   if(inEditable||e.target.closest?.('button'))return; // preserve native control keys
   if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();if(!e.repeat){const entry=selectedEntries(ct())[0];if(entry&&!entry.isDirectory)QuickPreview.openLarge(entry);}return;}
   if(e.key==='Escape'&&QuickPreview.isOpen()){e.preventDefault();QuickPreview.close();return;}
@@ -1747,7 +1802,7 @@ api.onNativeDrop(async data=>{
   if(data.type!=='drop'||!data.paths?.length)return;
   const ratio=devicePixelRatio||1, target=document.elementFromPoint(data.position.x/ratio,data.position.y/ratio);
   const tile=target?.closest('[data-isdir="1"]'), pane=paneOfEl(target)||focusedPane();
-  if(!pane)return;const dest=tile?.dataset.path||tabOfPane(pane)?.path;if(!dest)return;
+  if(!pane)return;const dest=tile?.dataset.path||tabOfPane(pane)?.path;if(!dest||NetworkView.isPage(dest))return;
   await Transfers.start(data.paths,dest);
 }).catch(showAppError);
 init().catch(showAppError);

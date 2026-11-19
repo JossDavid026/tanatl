@@ -7,6 +7,8 @@ mod files;
 mod history;
 pub mod media;
 mod network;
+mod network_keys;
+mod network_servers;
 mod quick_preview;
 pub mod search;
 mod sshfs;
@@ -30,6 +32,7 @@ pub struct ExplorerCore {
     pub config_dir: PathBuf,
     pub cache_dir: PathBuf,
     clipboard: Mutex<Value>,
+    servers: network_servers::State,
     transfers: transfers::TransferManager,
     // Admission and unmount share this lock so an idle mount cannot become busy mid-unmount.
     network_lifecycle: Mutex<()>,
@@ -56,10 +59,15 @@ impl ExplorerCore {
             config_dir: config,
             cache_dir: cache,
             clipboard: Mutex::new(json!({"paths":[],"action":"","scope":"app"})),
+            servers: Default::default(),
             transfers: transfers::TransferManager::with_history(history.clone()),
             network_lifecycle: Mutex::new(()),
             history,
         })
+    }
+
+    pub fn mount_network_at_login(&self) -> Result<(), String> {
+        network_servers::login(self)
     }
 
     /// Arguments are the positional array used by the renderer's `window.api`.
@@ -68,6 +76,12 @@ impl ExplorerCore {
         let args = args
             .as_array()
             .ok_or("Los argumentos deben ser una lista")?;
+        if let Some(result) = network_servers::call(self, method, args) {
+            return result;
+        }
+        if let Some(result) = network_keys::call(self, method, args) {
+            return result;
+        }
         if method == "undoStatus" {
             return Ok(self.history.status());
         }

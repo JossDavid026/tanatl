@@ -271,6 +271,14 @@ fn main() {
         ExplorerCore::new()
     }
     .expect("No se pudieron preparar las carpetas de Tanatl");
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--mount-network-at-login"))
+    {
+        if let Err(e) = core.mount_network_at_login() {
+            eprintln!("Tanatl: {e}");
+        }
+        return;
+    }
     let runtime = Arc::new(Runtime {
         core: Arc::new(core),
         searches: Mutex::new(HashMap::new()),

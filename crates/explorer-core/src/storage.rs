@@ -13,6 +13,11 @@ pub(crate) fn call(
     method: &str,
     args: &[Value],
 ) -> Option<Result<Value, String>> {
+    if matches!(method, "loadCfg" | "saveCfg")
+        && args.first().and_then(Value::as_str) == Some("network-servers")
+    {
+        return Some(Err("Usa las preferencias de equipos de Red.".into()));
+    }
     Some(match method {
         "loadCfg" => (|| {
             load(
@@ -70,7 +75,7 @@ fn filename(name: &str) -> Result<String, String> {
     Ok(format!("{name}.json"))
 }
 
-fn load(dir: &Path, name: &str, default: Value) -> Result<Value, String> {
+pub(crate) fn load(dir: &Path, name: &str, default: Value) -> Result<Value, String> {
     let path = dir.join(filename(name)?);
     let file = match OpenOptions::new()
         .read(true)
@@ -127,7 +132,7 @@ fn network_preferences(data: &Value) -> Value {
     json!({"locations":locations})
 }
 
-fn save(dir: &Path, name: &str, data: &Value) -> Result<Value, String> {
+pub(crate) fn save(dir: &Path, name: &str, data: &Value) -> Result<Value, String> {
     let path = dir.join(filename(name)?);
     if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(

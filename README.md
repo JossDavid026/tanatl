@@ -6,6 +6,12 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
+## Red en la rama de desarrollo
+
+En **Red → Añadir equipo**, elige el NAS detectado o escribe su dirección y pulsa **Abrir equipo**. Tanatl guarda un acceso por servidor y cuenta. En SMB, la raíz muestra los recursos compartidos como carpetas. Un doble clic monta y abre la elegida, y **Subir** vuelve al NAS. En SSHFS, Tanatl abre la raíz remota y respeta los permisos de tu usuario.
+
+**Recordar contraseña** usa el llavero del escritorio mediante `secret-tool` (Arch: `libsecret`). La opción **Al iniciar mi sesión** vuelve a conectar las carpetas SMB visitadas o la raíz SSHFS. En **Red → Llaves SSH** puedes crear una llave Ed25519, copiar su parte pública para autorizarla en tu servidor y desbloquearla en el agente. La creación requiere un diálogo de OpenSSH como `ksshaskpass`.
+
 ## Versión 0.6.1: vistas previas SVG
 
 - Los SVG exportados con una declaración DOCTYPE estándar se muestran en miniaturas, Fotos, el panel lateral y la vista grande con Espacio. La declaración se descarta sin cargar recursos externos; entidades y DTD internas siguen desactivadas.
@@ -50,7 +56,7 @@ Corrige el error `plugin:window|destroy not allowed by ACL` al cerrar Explorer o
 - Preferencias, temas, favoritos y sesión persistentes; guardado ordenado al cerrar.
 - Miniaturas y fotos JPEG, PNG, WebP, BMP, ICO, TIFF y SVG seguro; GIF animados con límites explícitos.
 - AVIF/HEIC/HEIF mediante ImageMagick 7 con libheif; miniaturas de vídeo mediante FFmpeg.
-- Conexión SMB desde la app, listado de recursos, prueba de conexión y descubrimiento de servidores anunciados por mDNS. Las contraseñas no se guardan.
+- Conexión SMB desde la app, listado de recursos, prueba de conexión y descubrimiento de servidores anunciados por mDNS. El llavero del escritorio puede recordar la contraseña de los equipos guardados.
 - SSHFS real con contraseña, llaves predeterminadas o agente SSH; puerto configurable y confianza explícita por servidor.
 - Arrastre de uno o varios archivos hacia otras aplicaciones, como copia, además del movimiento/copia entre paneles.
 - Integración con aplicaciones/terminal del escritorio y carpetas de red ya montadas.
@@ -85,7 +91,7 @@ Dependencias opcionales en Arch/CachyOS: `gvfs`, `gvfs-smb` y `smbclient` para S
 
 La vista rápida de PDF requiere `pdfinfo` y `pdftoppm` (Arch: `poppler`; Debian: `poppler-utils`). No requiere navegador externo ni conexión a Internet.
 
-SSHFS requiere `sshfs`, OpenSSH y `fusermount3` (Arch: `openssh`/`fuse3`; Debian: `openssh-client`/`fuse3`), y que el servidor permita SFTP. Usa conexión directa al host/IP; no interpreta alias, `ProxyJump` ni opciones de `~/.ssh/config`. Las llaves con frase de acceso deben estar cargadas en el agente SSH. Las huellas se guardan en un archivo privado de Fluent, independiente de `~/.ssh/known_hosts`. Los montajes permanecen disponibles al cerrar Explorer y se reutilizan al abrirlo; no se guardan contraseñas.
+SSHFS requiere `sshfs`, OpenSSH y `fusermount3` (Arch: `openssh`/`fuse3`; Debian: `openssh-client`/`fuse3`), y que el servidor permita SFTP. Usa conexión directa al host/IP; no interpreta alias, `ProxyJump` ni opciones de `~/.ssh/config`. Las llaves con frase de acceso deben estar cargadas en el agente SSH. Las huellas se guardan en un archivo privado de Fluent, independiente de `~/.ssh/known_hosts`. Los montajes permanecen disponibles al cerrar Explorer y se reutilizan al abrirlo.
 
 ```sh
 npm test

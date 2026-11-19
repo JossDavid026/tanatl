@@ -100,7 +100,7 @@ fn location(args: &[Value], require_share: bool) -> Result<Location, String> {
     })
 }
 
-fn validate_host(value: &str) -> Result<String, String> {
+pub(crate) fn validate_host(value: &str) -> Result<String, String> {
     if value.chars().any(char::is_control) {
         return Err("El nombre del servidor no es válido".into());
     }
@@ -367,7 +367,10 @@ fn mount(loc: &Location) -> Value {
         Err(error) if !error.matches(gio::IOErrorEnum::AlreadyMounted) => mount_error(&error),
         _ => {
             // GVfs may complete before its FUSE directory is published. Bound that wait as well.
-            for _ in 0..20 {
+            // After an immediate disconnect/reconnect, the FUSE bridge may still
+            // have the previous negative directory entry cached.
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until {
                 if let Some(path) = find_mount(loc) {
                     return json!({"ok":1,"mountPath":path,"via":"gvfs"});
                 }
@@ -575,10 +578,7 @@ fn parse_discovery(output: &str) -> Vec<Value> {
 }
 
 fn gvfs_base() -> PathBuf {
-    PathBuf::from(format!(
-        "/run/user/{}/gvfs",
-        rustix::process::getuid().as_raw()
-    ))
+    glib::user_runtime_dir().join("gvfs")
 }
 
 fn gvfs_entry(name: &str, path: &Path) -> Option<Value> {

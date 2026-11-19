@@ -105,6 +105,7 @@ context.QuickPreview={
   open(entry){previewSelection=[entry];previewOpen=true;previewOptions.onVisibilityChange(true);}
 };
 vm.runInContext(read('frontend/network-management.js'),context);
+vm.runInContext(read('frontend/network-view.js'),context);
 api.netStatus=async()=>({ok:1,mounts:[]});
 vm.runInContext(scriptOf('explorer.html').replace('init().catch(showAppError);',''),context);
 // The preview follows Explorer selection, without intercepting its navigation.

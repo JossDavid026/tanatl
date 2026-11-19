@@ -228,6 +228,14 @@
     showNetDlg();await sleep(50);
     check('SMB dialog exposes active connection controls',!document.querySelector('.mbtns .p').disabled&&document.querySelector('#nPass').type==='password');
     check('Network connection does not ask for a share name',!document.getElementById('nShare')&&document.getElementById('netBrowse').textContent==='Ver carpetas');
+    clsMod();const folderBeforeRed=ct().path;
+    document.querySelector('button[onclick="nav(NetworkView.root)"]').click();
+    await waitFor(()=>focusedPane().el.querySelector('.nr-page h1')?.textContent==='Red','Red entry point');
+    focusedPane().el.querySelector('.nr-heading button').click();
+    await waitFor(()=>document.getElementById('nr-policy'),'server-root connection fields');
+    check('The main Red action opens a server root without choosing a share',document.getElementById('netBrowse').textContent==='Abrir equipo'&&!document.getElementById('nShare'));
+    clsMod();goBack();await waitFor(()=>ct().path===folderBeforeRed,'Back from Red');
+    showNetDlg();
     const netFixture=await api.loadCfg('smoke-network',{});
     if(netFixture.discoveryHost){
       document.getElementById('nHost').value='unchanged.example';
@@ -259,6 +267,7 @@
       check('Ver carpetas lists real authenticated SMB folders',shareIndex>=0&&!!document.querySelector(`[data-net-share="${shareIndex}"]`));
       document.querySelector(`[data-net-share="${shareIndex}"]`).click();
       for(let i=0;i<180&&document.getElementById('netStatus')?.dataset.busy;i++)await sleep(100);
+      if(document.getElementById('nPass'))throw Error('SMB fixture: '+document.getElementById('netStatus').textContent);
       check('Choosing a folder mounts it and closes the connection dialog',!document.getElementById('nPass'));
       const saved=(await api.loadCfg('networks',{})).locations.find(location=>location.host===loc.host&&location.port===loc.port&&location.share===loc.share);
       check('Selected network folder is saved without its password',!!saved?.mountPath&&!saved.pass);
@@ -274,10 +283,52 @@
       document.getElementById('nPass').value=loc.pass;document.getElementById('netBrowse').click();
       await waitFor(()=>!document.getElementById('netStatus')?.dataset.busy,'SMB reconnect folders');
       document.querySelector(`[data-net-share="${_enumShares.indexOf('FluentFixture')}"]`).click();
-      await waitFor(()=>!document.getElementById('nPass'),'SMB reconnect mount');
+      for(let i=0;i<200&&document.getElementById('netStatus')?.dataset.busy;i++)await sleep(100);
+      if(document.getElementById('nPass'))throw Error('Reconexión SMB de prueba: '+document.getElementById('netStatus').textContent);
       check('Sidebar reconnect opens the real SMB folder',(await api.readdir(ct().path)).entries.some(entry=>entry.name==='fixture.txt'));
       await disconnectNet(savedIndex);
-
+      if(netFixture.secondShare){
+        await nav(NetworkView.root);await showServerDialog();
+        document.getElementById('nHost').value=loc.host;document.getElementById('nPort').value=loc.port;
+        document.getElementById('nUser').value=loc.user;document.getElementById('nPass').value=loc.pass;
+        document.getElementById('nName').value='NAS de prueba';
+        document.getElementById('nr-wallet').checked=!!netFixture.wallet;
+        document.getElementById('netBrowse').click();
+        const shares=()=>[...focusedPane().el.querySelectorAll('.nr-card')];
+        await waitFor(()=>shares().some(b=>b.textContent.includes(netFixture.secondShare)),'NAS root lists both shares');
+        const rootTab=ct().path, profile=(await api.netServers()).servers.find(s=>NetworkView.route(s.id)===rootTab);
+        check('A single NAS bookmark lists both real shares',!!profile&&shares().some(b=>b.textContent.includes('FluentFixture'))&&!document.getElementById('nPass'));
+        const loginFiles=[];
+        for(const [share,expected] of [['FluentFixture','fixture.txt'],[netFixture.secondShare,'segunda.txt']]){
+          const b=shares().find(b=>b.querySelector('strong').textContent===share);
+          b.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+          await waitFor(()=>ct().entries.some(e=>e.name===expected),'read mounted share '+share);
+          check('SMB '+share+' opens without another password',!document.getElementById('nPass')&&ct().path.startsWith('/'));
+          loginFiles.push(ct().path+'/'+expected);
+          goUp();await waitFor(()=>ct().path===rootTab&&shares().length>0,'Up returns to NAS root');
+        }
+        const fresh=(await api.netServers()).servers.find(s=>s.id===profile.id);
+        check('The NAS is saved once with both visited shares and no password',fresh.recent.length===2&&!JSON.stringify(fresh).includes(loc.pass));
+        if(netFixture.wallet) {
+          check('Saved SMB password is usable through the desktop keyring',fresh.wallet&&(await api.netServerOpen(fresh.id)).ok===1);
+          check('Automatic login can be enabled for the saved NAS',(await api.netServerPolicy(fresh.id,'login')).ok===1);
+          check('Forgetting the credential requests authentication again',(await api.netServerForget(fresh.id)).ok===1&&(await api.netServerOpen(fresh.id)).code==='auth');
+        }
+        for(const share of fresh.recent){await NetworkManagement.refresh();await NetworkManagement.unmount({...fresh,share});}
+        if(netFixture.wallet){
+          const setup=await api.netServerSave({...loc,name:'NAS de prueba',wallet:true,policy:'login'});
+          check('A login profile can be recreated after forgetting its credential',setup.ok===1);
+          await api.saveCfg('smoke-login-files',loginFiles);
+        }else await api.netServerRemove(fresh.id);
+        await NetworkView.reload();await nav(root);
+      }
+    }
+    if(netFixture.testKeys){
+      const created=await api.netKeyCreate('tanatl_fixture');
+      const keys=await api.netKeys(),k=keys.keys.find(k=>k.name==='tanatl_fixture');
+      check('Desktop SSH key creation returns a public Ed25519 identity and fingerprint',!!created.ok&&k.public.startsWith('ssh-ed25519 ')&&k.fingerprint.startsWith('SHA256:'));
+      check('Creating a second key cannot overwrite the first',(await api.netKeyCreate('tanatl_fixture')).ok===0);
+      check('The desktop agent unlocks the selected key',(await api.netKeyUnlock('tanatl_fixture')).ok===1);
     }
     if(netFixture.sshPort){
       showNetDlg();
@@ -317,6 +368,33 @@
       document.getElementById('netBrowse').click();await waitIdle();
       document.querySelector(`[data-net-share="${_enumShares.indexOf('folder with spaces')}"]`).click();await waitIdle();
       check('Sidebar reconnect reuses the trusted SSH identity',NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='connected'&&(await api.readdir(ct().path)).entries.some(entry=>entry.name==='nested.txt'));
+
+      if(netFixture.freshSshAccount){
+        // Only the disposable SSH fixture opts into installing this synthetic public key.
+        const home=await api.netMount({...loc,share:'.'});
+        check('SSH fixture home is accessible',!!home.ok);
+        const sshDir=home.mountPath+'/.ssh';
+        if(!(await api.stat(sshDir)).ok)await api.mkdir(sshDir);
+        const authorized=sshDir+'/authorized_keys';
+        if((await api.stat(authorized)).ok)throw Error('The SSH fixture requires a fresh test account');
+        const copied=await api.smartCopy(root+'/.ssh/tanatl_fixture.pub',sshDir);
+        check('The SSH test server accepts the temporary public key file',copied.ok===1&&(await api.smartRename(sshDir+'/tanatl_fixture.pub','authorized_keys')).ok===1);
+        try{
+          await nav(NetworkView.root);await showServerDialog();
+          const type=document.getElementById('nType');type.value='sshfs';type.dispatchEvent(new Event('change',{bubbles:true}));
+          document.getElementById('nHost').value=loc.host;document.getElementById('nPort').value=loc.port;
+          document.getElementById('nUser').value=loc.user;document.getElementById('nr-identity').value='tanatl_fixture';
+          document.getElementById('netBrowse').click();await waitIdle();
+          if(document.getElementById('netStatus'))throw Error('SSH con llave de prueba: '+document.getElementById('netStatus').textContent);
+          const server=(await api.netServers()).servers.find(p=>p.type==='sshfs');
+          check('The selected SSH key opens the real server root without a password',server?.identity==='tanatl_fixture'&&ct().entries.some(e=>e.name==='etc'));
+          await NetworkManagement.refresh();await NetworkManagement.unmount({...server,share:'/'});
+        }finally{
+          const revoked=await api.smartRename(authorized,'tanatl-revoked-'+Date.now()+'.pub');
+          check('The disposable SSH account revokes the test key',revoked.ok===1);
+          await NetworkManagement.refresh();await NetworkManagement.unmount({...loc,share:'.'});
+        }
+      }
 
       await nav(root);
     }

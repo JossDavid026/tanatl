@@ -95,6 +95,7 @@ struct Location {
     user: String,
     password: String,
     remote: String,
+    identity: String,
 }
 impl Location {
     fn parse(value: &Value, require_user: bool) -> Result<Self, Value> {
@@ -164,6 +165,7 @@ impl Location {
             user,
             password: text("pass")?,
             remote,
+            identity: text("identity")?,
         })
     }
     fn id(&self) -> String {
@@ -375,6 +377,7 @@ fn enumerate(
         port: loc.port,
         password: loc.password.clone(),
         remote: ".".into(),
+        identity: loc.identity.clone(),
     };
     let mut running = start(
         core,
@@ -466,6 +469,9 @@ fn start(
         command.arg("-o").arg(option);
     }
     if loc.password.is_empty() {
+        if let Some(agent) = crate::network_keys::agent_socket() {
+            command.env("SSH_AUTH_SOCK", agent);
+        }
         if core
             .home_dir
             .to_string_lossy()
@@ -478,13 +484,23 @@ fn start(
         {
             return Err(failure("config"));
         }
-        for name in [
+        let defaults = [
             "id_ed25519",
             "id_ecdsa",
             "id_rsa",
             "id_ed25519_sk",
             "id_ecdsa_sk",
-        ] {
+        ];
+        let explicit = [loc.identity.as_str()];
+        let names = if loc.identity.is_empty() {
+            defaults.as_slice()
+        } else {
+            crate::network_keys::identity_file(core, &loc.identity)
+                .map_err(|_| failure("config"))?;
+            command.args(["-o", "IdentitiesOnly=yes"]);
+            explicit.as_slice()
+        };
+        for name in names {
             command.arg("-o").arg(format!(
                 "IdentityFile=\"{}\"",
                 core.home_dir.join(".ssh").join(name).display()

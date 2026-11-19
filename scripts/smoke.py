@@ -124,6 +124,13 @@ def main():
         if os.environ.get('FLUENT_SSH_FIXTURE_PORT'):
             network_fixture['sshPort'] = int(os.environ['FLUENT_SSH_FIXTURE_PORT'])
             network_fixture['sshFingerprint'] = os.environ['FLUENT_SSH_FIXTURE_FINGERPRINT']
+        if os.environ.get('FLUENT_SMB_SECOND_SHARE'):
+            network_fixture['secondShare'] = os.environ['FLUENT_SMB_SECOND_SHARE']
+        if os.environ.get('FLUENT_TEST_ISOLATED_WALLET') == '1':
+            network_fixture['wallet'] = True
+            network_fixture['testKeys'] = True
+        if network_fixture.get('testKeys') and os.environ.get('FLUENT_TEST_FRESH_SSH_ACCOUNT') == '1':
+            network_fixture['freshSshAccount'] = True
         if network_fixture:
             (root / 'config').mkdir(exist_ok=True)
             (root / 'config/smoke-network.json').write_text(json.dumps(network_fixture))
@@ -165,6 +172,14 @@ def main():
                 data.update(ok=False, error='SSHFS mount stopped working after Explorer closed')
             else:
                 data['results'].append('SSHFS remains readable after Explorer closes normally')
+        if data.get('ok') and network_fixture.get('wallet') and network_fixture.get('secondShare'):
+            paths = [Path(p) for p in json.loads((root / 'config/smoke-login-files.json').read_text())]
+            desktop = root / 'autostart/com.dvguzman.tanatl-network.desktop'
+            assert '--mount-network-at-login' in desktop.read_text()
+            assert len(paths) == 2 and all(not p.exists() for p in paths)
+            subprocess.run([str(binary), '--mount-network-at-login'], env=env, timeout=35, check=True)
+            assert all(p.is_file() for p in paths)
+            data['results'].append('A fresh Tanatl process restores both SMB mounts from the unlocked test keyring with Explorer closed')
         (artifacts / 'smoke.json').write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
         print(json.dumps(data, indent=2, ensure_ascii=False))
         raise SystemExit(0 if data.get('ok') and process.returncode == 0 else 1)
