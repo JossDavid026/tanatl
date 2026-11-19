@@ -66,6 +66,25 @@ fn lease(core: &ExplorerCore, id: &str) -> Result<Option<fs::File>, String> {
         Err(fs::TryLockError::Error(e)) => Err(e.to_string()),
     }
 }
+const DISABLED: &str = "Activa la sincronización en la nube en Ajustes de Tanatl.";
+fn enabled(core: &ExplorerCore) -> Result<bool, String> {
+    Ok(storage::load(&root(core), "preferences", Value::Null)?["enabled"] == true)
+}
+fn require_enabled(core: &ExplorerCore) -> Result<(), String> {
+    if enabled(core)? {
+        Ok(())
+    } else {
+        Err(DISABLED.into())
+    }
+}
+fn set_enabled(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
+    let enabled = args
+        .first()
+        .and_then(Value::as_bool)
+        .ok_or("Indica si la nube está activada.")?;
+    let _guard = registry(core)?;
+    storage::save(&root(core), "preferences", &json!({"enabled":enabled}))
+}
 fn pairs(core: &ExplorerCore) -> Result<Vec<Pair>, String> {
     serde_json::from_value(storage::load(&root(core), "folders", json!([]))?)
         .map_err(|_| "No se pudieron leer las carpetas de Nube.".into())
@@ -250,6 +269,7 @@ fn add(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     }
     let _guard = registry(core)?;
     let mut all = pairs(core)?;
+    require_enabled(core)?;
     if all.iter().any(|p| {
         overlaps(&p.local, &local)
             || (p.account == account && overlaps(Path::new(&p.remote), Path::new(remote)))
@@ -367,6 +387,13 @@ fn run(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     let now = Utc::now().timestamp();
     let (p, _lease) = {
         let _guard = registry(core)?;
+        if !enabled(core)? {
+            return if automatic {
+                Ok(json!({"ok":1,"skipped":true}))
+            } else {
+                Err(DISABLED.into())
+            };
+        }
         let mut all = pairs(core)?;
         let p = all
             .iter_mut()
@@ -399,6 +426,9 @@ fn run(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     result.map(|_| json!({"ok":1}))
 }
 fn edit(core: &ExplorerCore, method: &str, args: &[Value]) -> Result<Value, String> {
+    if method == "cloudPairs" && !root(core).try_exists().map_err(|e| e.to_string())? {
+        return Ok(json!({"ok":1,"enabled":false,"pairs":[]}));
+    }
     let _guard = registry(core)?;
     let mut all = pairs(core)?;
     if method == "cloudPairs" {
@@ -412,8 +442,9 @@ fn edit(core: &ExplorerCore, method: &str, args: &[Value]) -> Result<Value, Stri
                 Ok::<_, String>(v)
             })
             .collect::<Result<_, _>>()?;
-        return Ok(json!({"ok":1,"pairs":list}));
+        return Ok(json!({"ok":1,"enabled":enabled(core)?,"pairs":list}));
     }
+    require_enabled(core)?;
     let id = string_arg(args, 0)?;
     let index = all
         .iter()
@@ -442,7 +473,17 @@ pub(crate) fn call(
     method: &str,
     args: &[Value],
 ) -> Option<Result<Value, String>> {
+    // Browsing and the account wizard can invoke rclone before taking a registry lock.
+    if matches!(
+        method,
+        "cloudAccounts" | "cloudSetup" | "cloudFolders" | "cloudAdd"
+    ) {
+        if let Err(err) = require_enabled(core) {
+            return Some(Err(err));
+        }
+    }
     Some(match method {
+        "cloudSetEnabled" => set_enabled(core, args),
         "cloudAccounts" => account_list(core).map(|accounts| json!({"ok":1,"accounts":accounts})),
         "cloudSetup" => setup(),
         "cloudFolders" => folder_list(core, args),
@@ -473,6 +514,26 @@ mod tests {
         assert!(!overlaps(Path::new("fotos"), Path::new("fotos viejas")));
     }
     #[test]
+    fn cloud_is_opt_in_and_the_choice_survives_restarting() {
+        let dir = tempfile::tempdir().unwrap();
+        let reopen = || {
+            ExplorerCore::with_dirs(
+                dir.path().join("home"),
+                dir.path().join("config"),
+                dir.path().join("cache"),
+            )
+            .unwrap()
+        };
+        let core = reopen();
+        let status = || reopen().call("cloudPairs", json!([])).unwrap()["enabled"].clone();
+        assert_eq!(status(), false);
+        assert!(!root(&core).exists());
+        for enabled in [true, false] {
+            core.call("cloudSetEnabled", json!([enabled])).unwrap();
+            assert_eq!(status(), enabled);
+        }
+    }
+    #[test]
     fn due_and_concurrent_runs_do_not_contact_any_account() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -494,6 +555,26 @@ mod tests {
         };
         save(&core, &[p.clone()]).unwrap();
         assert_eq!(
+            core.call("cloudPairs", json!([])).unwrap()["enabled"],
+            false
+        );
+        for cmd in [
+            "cloudSetup",
+            "cloudFolders",
+            "cloudAccounts",
+            "cloudAdd",
+            "cloudRun",
+            "cloudAutomatic",
+            "cloudRemove",
+        ] {
+            assert_eq!(core.call(cmd, json!(["existing"])).unwrap_err(), DISABLED);
+        }
+        assert_eq!(
+            core.call("cloudRun", json!(["existing", true])).unwrap()["skipped"],
+            true
+        );
+        core.call("cloudSetEnabled", json!([true])).unwrap();
+        assert_eq!(
             core.call("cloudRun", json!(["existing", true])).unwrap()["skipped"],
             true
         );
@@ -504,7 +585,13 @@ mod tests {
             core.call("cloudPairs", json!([])).unwrap()["pairs"][0]["running"],
             true
         );
+        core.call("cloudSetEnabled", json!([false])).unwrap();
+        let state = core.call("cloudPairs", json!([])).unwrap();
+        assert_eq!(state["enabled"], false);
+        assert_eq!(state["pairs"][0]["running"], true);
+        assert_eq!(state["pairs"][0]["automatic"], true);
         drop(held);
+        core.call("cloudSetEnabled", json!([true])).unwrap();
         p.last_success = 0;
         p.last_attempt = 0;
         save(&core, &[p]).unwrap();
@@ -532,6 +619,7 @@ mod tests {
         .unwrap();
         core.cloud.config = Some(PathBuf::from(cfg));
         let ipc = |name: &str, args: Value| core.call(name, args).unwrap();
+        ipc("cloudSetEnabled", json!([true]));
         let cloud = ipc("cloudAccounts", json!([]));
         assert_eq!(cloud["accounts"].as_array().unwrap().len(), 2);
         assert!(cloud["accounts"]

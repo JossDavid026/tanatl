@@ -2,6 +2,7 @@
 const CloudSync=(()=>{
   let pairs=[], accounts=[], accountError='', loaded=false, revision=0, accountRevision=0, closing=false, timer;
   const active=new Set();
+  let enabled=false;
   function el(tag,cls,text){
     const n=document.createElement(tag);
     if(cls)n.className=cls;
@@ -15,15 +16,15 @@ const CloudSync=(()=>{
   function checked(result){if(!result?.ok)throw Error(result?.error||'No se pudo completar la operación.');return result;}
   const provider=t=>t==='drive'?'Google Drive':'Nextcloud / WebDAV';
   const destination=p=>p.account+' / '+(p.remote||'Raíz');
-  function repaint(){
+  function repaint(allNetworkRoots=false){
     for(const pane of panes){
       const t=tabOfPane(pane);
-      if(t?.path===NetworkView.root&&t.networkSection==='Nube')NetworkView.paint(pane);
+      if(t?.path===NetworkView.root&&(allNetworkRoots||t.networkSection==='Nube'))NetworkView.paint(pane);
     }
   }
   function schedule(){
     clearTimeout(timer);
-    if(closing)return;
+    if(closing||!enabled)return;
     if(pairs.some(p=>p.running&&!active.has(p.id))){
       timer=setTimeout(()=>refresh().catch(showAppError),3000);return;
     }
@@ -36,9 +37,16 @@ const CloudSync=(()=>{
     const ticket=++revision;
     const r=checked(await api.cloudPairs());
     if(ticket!==revision)return;
-    pairs=r.pairs;schedule();repaint();
+    const changed=enabled!==r.enabled;
+    enabled=r.enabled;pairs=r.pairs;
+    if(changed&&!enabled){
+      accountRevision++;loaded=false;accounts=[];accountError='';
+      document.querySelector('.cloud-dialog[open]')?.close();
+    }
+    schedule();repaint(changed);updateSettings();
   }
   async function load(){
+    if(!enabled)return;
     const request=++accountRevision;
     try{const r=checked(await api.cloudAccounts());if(request!==accountRevision)return;accounts=r.accounts;accountError='';}
     catch(e){if(request!==accountRevision)return;accounts=[];accountError=e.message||String(e);}
@@ -53,12 +61,12 @@ const CloudSync=(()=>{
     await refresh();
   }
   async function sync(p,automatic=false){
-    if(closing||active.has(p.id))return;
+    if(!enabled||closing||active.has(p.id))return;
     if(!automatic&&!p.lastSuccess){
       const yes=await uiConfirm('Se combinarán los archivos de '+p.local+' y '+destination(p)+'. Si una versión local debe reemplazarse en esta primera copia, podrás recuperarla en «Copias iniciales». Después, los cambios y las eliminaciones se aplicarán en ambos lados.',{title:'Primera sincronización',acceptLabel:'Sincronizar'});
       if(!yes)return;
     }
-    if(closing||active.has(p.id))return;
+    if(!enabled||closing||active.has(p.id))return;
     active.add(p.id);repaint();
     try{checked(await api.cloudRun(p.id,automatic));}
     catch(e){if(!automatic)showAppError(e);}
@@ -86,9 +94,6 @@ const CloudSync=(()=>{
       const run=action(busy?'Sincronizando…':'Sincronizar ahora',()=>sync(p),'nr-primary');run.disabled=busy;
       actions.append(run,action('Abrir carpeta',()=>navPane(panes.indexOf(pane),p.local)));card.append(actions);
       const more=el('details','nr-manage');more.append(el('summary','','Opciones de sincronización'));
-      const label=el('label','cloud-check'),auto=el('input');auto.type='checkbox';auto.checked=p.automatic;auto.disabled=busy||!p.lastSuccess;
-      auto.onchange=async()=>{try{checked(await api.cloudAutomatic(p.id,auto.checked));await refresh();}catch(e){auto.checked=p.automatic;showAppError(e);}};
-      label.append(auto,document.createTextNode('Cada 15 minutos mientras Tanatl esté abierto'));more.append(label);
       if(p.backups)more.append(action('Copias iniciales',()=>navPane(panes.indexOf(pane),p.backups)));
       const remove=action('Desvincular carpeta',async()=>{
         if(await uiConfirm('Se detendrá la sincronización de '+destination(p)+'. Conservarás los archivos locales y remotos.',{title:'Desvincular carpeta',acceptLabel:'Desvincular'})){
@@ -101,7 +106,9 @@ const CloudSync=(()=>{
     info.append(action('Conectar cuenta',setup),action('Actualizar cuentas',load));
   }
   async function add(){
+    if(!enabled)return;
     if(!loaded)await load();
+    if(!enabled)return;
     if(!accounts.length){if(accountError)throw Error(accountError);await setup();return;}
     const dialog=el('dialog','ui-dialog cloud-dialog'),form=el('form'),title=el('h2','','Vincular carpeta');
     dialog.setAttribute('aria-label','Vincular carpeta');dialog.append(form);
@@ -148,6 +155,49 @@ const CloudSync=(()=>{
     dialog.addEventListener('close',()=>{ticket++;dialog.remove();if(prior?.isConnected)prior.focus();},{once:true});
     document.body.append(dialog);dialog.showModal();account.focus();await browse('');
   }
+  function updateSettings(){
+    const dialog=document.getElementById('app-settings');
+    if(!dialog.open)return;
+    const master=document.getElementById('cloud-enabled');
+    if(!master.disabled)master.checked=enabled;
+    const group=document.getElementById('cloud-schedules');group.hidden=!enabled;
+    if(!enabled)return;
+    const list=document.getElementById('cloud-schedule-list');
+    document.getElementById('cloud-frequency').textContent=pairs.length
+      ?'Elige las carpetas que se actualizarán cada 15 minutos mientras Tanatl esté abierto.'
+      :'Vincula una carpeta en Red → Nube y sincronízala una vez para activar su actualización automática.';
+    const controls=new Map([...list.querySelectorAll('input')].map(box=>[box.value,box]));
+    for(const p of pairs){
+      let box=controls.get(p.id);controls.delete(p.id);
+      if(!box){
+        const label=el('label','settings-option'),caption=el('span');
+        box=el('input');box.type='checkbox';box.value=p.id;box.onchange=()=>changeSetting(box);
+        caption.append(el('strong','',p.local.split('/').pop()),el('small','',destination(p)));
+        label.append(box,caption);list.append(label);
+      }
+      if(!box.dataset.saving)box.checked=p.automatic;
+      box.disabled=Boolean(box.dataset.saving)||!p.lastSuccess||p.running||active.has(p.id);
+      box.parentElement.querySelector('small').textContent=destination(p)+(p.lastSuccess?'':' · Pendiente de la primera sincronización');
+    }
+    for(const box of controls.values())box.parentElement.remove();
+  }
+  async function openSettings(){
+    const dialog=document.getElementById('app-settings');
+    if(!dialog.open)dialog.showModal();
+    document.getElementById('settings-error').textContent='';
+    updateSettings();await refresh();
+  }
+  async function changeSetting(box){
+    const error=document.getElementById('settings-error');error.textContent='';
+    box.dataset.saving='true';box.disabled=true;
+    try{
+      checked(box.id==='cloud-enabled'?await api.cloudSetEnabled(box.checked):await api.cloudAutomatic(box.value,box.checked));
+    }catch(e){error.textContent=e.message||String(e);}
+    finally{
+      delete box.dataset.saving;box.disabled=false;
+      try{await refresh();}catch(e){error.textContent=e.message||String(e);updateSettings();}
+    }
+  }
   async function beforeClose(){
     closing=true;clearTimeout(timer);
     const busy=async()=>active.size>0||checked(await api.cloudPairs()).pairs.some(p=>p.running);
@@ -161,5 +211,5 @@ const CloudSync=(()=>{
     }catch(e){resume();throw e;}
   }
   function resume(){closing=false;schedule();}
-  return {render,add,load,refresh,beforeClose,resume};
+  return {render,add,load,refresh,openSettings,changeSetting,beforeClose,resume,get enabled(){return enabled;}};
 })();

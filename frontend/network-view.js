@@ -137,7 +137,13 @@ const NetworkView=(()=>{
     for(const s of servers){const b=button('',()=>enter(focusedPane(),s),'si nr-shortcut');b.classList.toggle('a',ct()?.path===route(s.id));b.append(icon('server'),node('span','',s.name));box.append(b);}
   }
   async function keysReload(){keys=checked(await api.netKeys()).keys;}
-  async function section(pane,page){const tab=tabOfPane(pane);tab.networkSection=page;tab.networkSelected='';saveSessionSoon();if(page==='Llaves SSH')await keysReload();if(page==='Nube')await CloudSync.load();if(tabOfPane(pane)===tab)paint(pane);}
+  async function section(pane,page){
+    if(page==='Nube'&&!CloudSync.enabled)return;
+    const tab=tabOfPane(pane);tab.networkSection=page;tab.networkSelected='';saveSessionSoon();
+    if(page==='Llaves SSH')await keysReload();
+    if(page==='Nube')await CloudSync.load();
+    if(tabOfPane(pane)===tab)paint(pane);
+  }
   function mounted(pane,id,path,name,destination=path){
     const t=tabOfPane(pane);t.networkMounts={...t.networkMounts,[path]:{id,name:name||'Raíz del servidor'}};
     return navPane(panes.indexOf(pane),destination);
@@ -263,10 +269,20 @@ const NetworkView=(()=>{
     const s=serverAt(t.path), home=t.path===root;
     const el=pane.el, wrap=node('div','nr-page');el.replaceChildren(wrap);
     const top=node('header','nr-heading');
+    if(home&&t.networkSection==='Nube'&&!CloudSync.enabled)t.networkSection='Carpetas';
     const cloud=home&&t.networkSection==='Nube',ssh=home&&t.networkSection==='Llaves SSH';
     const primary=cloud?button('Vincular carpeta',CloudSync.add,'nr-primary'):ssh?button('Crear llave SSH',()=>newKey(pane),'nr-primary'):button('＋ Añadir equipo',()=>showServerDialog(),'nr-primary');
     top.append(node('h1','',home?'Red':label(t.path)),primary);wrap.append(top);
-    if(home){const tabs=node('nav','nr-tabs');tabs.setAttribute('aria-label','Secciones de Red');for(const n of ['Carpetas','Equipos','Nube','Llaves SSH']){const b=button(n,()=>section(pane,n),'nr-tab');if((t.networkSection||'Carpetas')===n)b.setAttribute('aria-current','page');tabs.append(b);}wrap.append(tabs);}
+    if(home){
+      const tabs=node('nav','nr-tabs');tabs.setAttribute('aria-label','Secciones de Red');
+      for(const name of ['Carpetas','Equipos','Nube','Llaves SSH']){
+        if(name==='Nube'&&!CloudSync.enabled)continue;
+        const b=button(name,()=>section(pane,name),'nr-tab');
+        if((t.networkSection||'Carpetas')===name)b.setAttribute('aria-current','page');
+        tabs.append(b);
+      }
+      wrap.append(tabs);
+    }
     if(cloud){CloudSync.render(wrap,pane);return;}
     const cols=node('div','nr-columns'),main=node('section','nr-main'),detail=node('div','nr-inspector');wrap.append(cols);cols.append(main,detail);
     if(!home&&!s){main.append(node('p','nr-message','Este equipo ya no está guardado.'),button('Volver a Red',()=>navPane(panes.indexOf(pane),root)));return;}

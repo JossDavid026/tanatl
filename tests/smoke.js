@@ -110,7 +110,7 @@
     const dialogWork = newFolder();
     await sleep(100);
     document.querySelector('#ui-dialog-input').value='Desde la interfaz';
-    document.querySelector('.ui-dialog-accept').click();
+    document.querySelector('#ui-dialog .ui-dialog-accept').click();
     await dialogWork;
     check('Themed dialog creates a real folder', (await api.stat(root+'/Desde la interfaz')).stats?.isDirectory === true);
     for (const theme of ['light','dark','dvg']) {
@@ -230,7 +230,7 @@
     check('Omitir preserves the existing destination',(await api.quickPreview(root+'/transfers/hello.txt')).content==='Replacement fixture\n');
     job=await Transfers.start([root+'/hello.txt'],root+'/transfers');await waitJob(job.id,'conflict');
     document.querySelector('.titlebar .wb .cl').click();
-    await waitFor(()=>document.getElementById('ui-dialog'),'close transfer guard');document.querySelector('.ui-dialog-cancel').click();await sleep(100);
+    await waitFor(()=>document.getElementById('ui-dialog'),'close transfer guard');document.querySelector('#ui-dialog .ui-dialog-cancel').click();await sleep(100);
     check('Declining close keeps the app and pending transfer open',(await api.transferList()).jobs.find(j=>j.id===job.id).state==='conflict');
     document.querySelector(`[data-transfer-key="cancel-${job.id}"]`).click();await waitJob(job.id,'cancelled');
     check('Cancellation preserves source and destination',(await api.stat(root+'/hello.txt')).ok===1&&(await api.quickPreview(root+'/transfers/hello.txt')).content==='Replacement fixture\n');
@@ -260,8 +260,22 @@
     check('The main Red action opens a server root without choosing a share',document.getElementById('netBrowse').textContent==='Abrir equipo'&&!document.getElementById('nShare'));
     clsMod();
     const cloudFixture=await api.loadCfg('smoke-cloud',{});
+    const netButton=text=>[...focusedPane().el.querySelectorAll('.nr-page button')].find(b=>b.textContent===text);
+    const settingsDialog=document.getElementById('app-settings'),master=document.getElementById('cloud-enabled');
+    async function openSettings(){
+      document.getElementById('settings-open').click();
+      await waitFor(()=>settingsDialog.open,'open Settings');
+    }
+    async function setCloud(value){
+      if(master.checked!==value)master.click();
+      await waitFor(()=>!master.disabled&&CloudSync.enabled===value&&Boolean(netButton('Nube'))===value,'cloud preference and network navigation');
+    }
+    function closeSettings(){settingsDialog.querySelector('button').click();}
+    check('Cloud is off by default and hidden in Red',!netButton('Nube')&&!(await api.cloudPairs()).enabled);
+    await openSettings();
+    check('Settings exposes an accessible cloud switch',master.getAttribute('role')==='switch'&&!master.checked);
+    await setCloud(true);closeSettings();
     if(cloudFixture.available){
-      const netButton=text=>[...focusedPane().el.querySelectorAll('.nr-page button')].find(b=>b.textContent===text);
       netButton('Nube').click();
       await waitFor(()=>focusedPane().el.querySelectorAll('.cloud-account').length===2,'isolated Drive and Nextcloud accounts');
       check('Cloud tab exposes both providers',focusedPane().el.textContent.includes('Google Drive')&&focusedPane().el.textContent.includes('Nextcloud'));
@@ -289,18 +303,26 @@
         document.querySelector('#ui-dialog button[type=submit]').click();
         await waitFor(()=>focusedPane().el.textContent.includes('Última sincronización'),'cloud sync completion');
         check('WebKit sync downloads from the selected remote folder',(await api.stat(cloudFixture.local+'/desde-nube.txt')).ok===1);
-        focusedPane().el.querySelector('.cloud-pair summary').click();
-        const auto=focusedPane().el.querySelector('.cloud-check input');auto.click();
+        await openSettings();
+        const auto=document.querySelector('#cloud-schedule-list input');auto.click();
         for(let i=0;i<30&&!(await api.cloudPairs()).pairs[0].automatic;i++)await sleep(50);
         check('Automatic sync preference persists after initial success',(await api.cloudPairs()).pairs[0].automatic);
-        await NetworkView.section(focusedPane(),'Nube');
+        await setCloud(false);
+        const paused=await api.cloudPairs();
+        check('Turning cloud off preserves folder and schedule',!paused.enabled&&paused.pairs[0].automatic&&!netButton('Nube'));
+        check('Disabled cloud rejects manual sync and skips scheduled work',(await api.cloudRun(paused.pairs[0].id)).ok===0&&(await api.cloudRun(paused.pairs[0].id,true)).skipped);
+        await setCloud(true);
+        check('Settings restores the selected schedule',document.querySelector('#cloud-schedule-list input').checked);
+        closeSettings();await NetworkView.section(focusedPane(),'Nube');
+        focusedPane().el.querySelector('.cloud-pair summary').click();
         netButton('Desvincular carpeta').click();await waitFor(()=>document.querySelector('#ui-dialog'),'unlink confirmation');
         document.querySelector('#ui-dialog button[type=submit]').click();
         await waitFor(()=>!focusedPane().el.querySelector('.cloud-pair'),'cloud unlinked');
         check('Unlink keeps local content',(await api.stat(cloudFixture.local+'/desde-nube.txt')).ok===1);
       }
-      await NetworkView.section(focusedPane(),'Carpetas');
     }
+    await openSettings();await setCloud(false);closeSettings();
+    check('Turning cloud off returns Red to its folders',focusedPane().el.querySelector('.nr-tab[aria-current=page]')?.textContent==='Carpetas');
     goBack();await waitFor(()=>ct().path===folderBeforeRed,'Back from Red');
     showNetDlg();
     const netFixture=await api.loadCfg('smoke-network',{});
@@ -453,11 +475,11 @@
       const waitTrust=async()=>{for(let i=0;i<150&&!document.getElementById('ui-dialog');i++)await sleep(100);return document.getElementById('ui-dialog-message')?.textContent||'';};
       document.getElementById('netBrowse').click();
       check('First SSH connection displays the actual server fingerprint',(await waitTrust()).includes(netFixture.sshFingerprint));
-      document.querySelector('.ui-dialog-cancel').click();await waitIdle();
+      document.querySelector('#ui-dialog .ui-dialog-cancel').click();await waitIdle();
       check('Declining SSH trust offers no folders and keeps connection unsaved',!_enumShares.length&&!(await api.loadCfg('networks',{})).locations.some(location=>location.type==='sshfs'));
       document.getElementById('netBrowse').click();
       check('Declined SSH key remains untrusted on retry',(await waitTrust()).includes(netFixture.sshFingerprint));
-      document.querySelector('.ui-dialog-accept').click();await waitIdle();
+      document.querySelector('#ui-dialog .ui-dialog-accept').click();await waitIdle();
       check('SSHFS lists remote home, root and real folders',_enumShares.includes('.')&&_enumShares.includes('/')&&_enumShares.includes('folder with spaces'));
       check('SSHFS home and root labels are readable',document.getElementById('netShares').textContent.includes('Carpeta personal')&&document.getElementById('netShares').textContent.includes('Raíz del servidor'));
       document.getElementById('nPass').value='wrong-fixture-password';document.getElementById('nPass').dispatchEvent(new Event('input',{bubbles:true}));
@@ -526,12 +548,12 @@
     check('Tabs navigate', tabs.length === first + 1 && ct().path === root + '/created');
     ct().sel=new Set([root+'/created/renamed.txt']);
     const deletion=deleteSel(); await sleep(100);
-    document.querySelector('.ui-dialog-accept').click(); await deletion;
+    document.querySelector('#ui-dialog .ui-dialog-accept').click(); await deletion;
     check('Confirmed trash updates the real directory', !(await api.readdir(root+'/created')).entries.some(e=>e.name==='renamed.txt'));
     await api.smartCopy(root+'/hello.txt',root+'/created');await loadDir();ct().sel=new Set([root+'/created/hello.txt']);
-    const cancelled=permDeleteSel();await sleep(100);document.querySelector('.ui-dialog-cancel').click();await cancelled;
+    const cancelled=permDeleteSel();await sleep(100);document.querySelector('#ui-dialog .ui-dialog-cancel').click();await cancelled;
     check('Cancel permanent deletion preserves real fixture',(await api.stat(root+'/created/hello.txt')).ok===1);
-    const permanent=permDeleteSel();await sleep(100);document.querySelector('.ui-dialog-accept').click();await permanent;
+    const permanent=permDeleteSel();await sleep(100);document.querySelector('#ui-dialog .ui-dialog-accept').click();await permanent;
     check('Confirmed permanent deletion removes only selected fixture',(await api.stat(root+'/created/hello.txt')).ok===0&&(await api.stat(root+'/hello.txt')).ok===1);
     // New file tools use only this smoke fixture, including trash selection.
     await api.mkdir(root+'/tools');

@@ -129,10 +129,21 @@ body.dragging,body.dragging *{cursor:grabbing!important}
   <div class="toolbar" id="toolbar"></div>
   <div class="abar" id="abar"></div>
   <div class="body"><div class="sidebar" id="sidebar"></div><div class="panes" id="panes"></div></div>
-  <div class="statusbar"><span id="status"></span><button id="transfer-toggle" aria-controls="transfer-panel" aria-expanded="false" onclick="Transfers.show()">Transferencias</button><span style="margin-left:auto;display:flex;gap:12px" id="resmon"></span></div>
+  <div class="statusbar"><span id="status"></span><button id="transfer-toggle" aria-controls="transfer-panel" aria-expanded="false" onclick="Transfers.show()">Transferencias</button><button id="settings-open" aria-haspopup="dialog" aria-controls="app-settings" onclick="CloudSync.openSettings().catch(showAppError)">Ajustes</button><span style="margin-left:auto;display:flex;gap:12px" id="resmon"></span></div>
 </div>
 <div class="ctx" id="ctx" style="display:none"></div>
 <div id="modals"></div>
+<dialog id="app-settings" class="ui-dialog" aria-labelledby="settings-title" onkeydown="event.stopPropagation()">
+  <h2 id="settings-title">Ajustes</h2>
+  <h3>Sincronización en la nube</h3>
+  <label class="settings-option"><input id="cloud-enabled" type="checkbox" role="switch" aria-describedby="cloud-hint" onchange="CloudSync.changeSetting(this)">Activar Google Drive y Nextcloud</label>
+  <p id="cloud-hint">Muestra Nube en Red para vincular y sincronizar carpetas.</p>
+  <fieldset id="cloud-schedules" hidden><legend>Sincronización automática</legend>
+    <p id="cloud-frequency"></p><div id="cloud-schedule-list"></div>
+  </fieldset>
+  <p id="settings-error" role="alert"></p>
+  <form method="dialog" class="ui-dialog-actions"><button class="ui-dialog-accept">Cerrar</button></form>
+</dialog>
 <div id="rubberband"></div>
 <div id="dragGhost" aria-hidden="true"></div>
 
@@ -194,6 +205,7 @@ async function init(){
     if(memory.favourites?.length&&!bm.favourites.length){bm.favourites=[...memory.favourites];bm.bookmarks=[...(memory.bookmarks||[])];await api.saveCfg('bookmarks',bm)}
   }
   api.onCfgChanged?.(message=>reloadSharedConfig(message).catch(showAppError));
+  await CloudSync.refresh().catch(showAppError);
 
   // Try to restore last session. Extra windows («Abrir en nueva ventana») start at their folder only.
   const session=api.isSecondaryWindow()?null:await api.sessionLoad();
@@ -227,7 +239,6 @@ async function init(){
   await NetworkManagement.refresh();
   await Transfers.refresh();
   await FileTools.init();
-  await CloudSync.refresh();
   // Carpetas pedidas al abrir (xdg-open, «Abrir carpeta») y las que lleguen después
   // desde otra llamada, porque solo hay una instancia. Las pendientes al arrancar son
   // de la principal; una ventana extra sólo atiende las que se le envían a ella.
@@ -1748,7 +1759,7 @@ document.addEventListener('keydown',e=>{
   if(QuickPreview.isLargeOpen())return;
   if(e.key==='F11'){ e.preventDefault(); if(window.api&&api.winToggleFullScreen)api.winToggleFullScreen(); return; }
   if(e.key==='Escape'&&fxIsFS){ if(window.api&&api.winSetFullScreen)api.winSetFullScreen(false); return; }
-  if(document.querySelector('.modal-bg,#ui-dialog')||e.target.closest?.('.transfer-panel'))return;
+  if(document.querySelector('.modal-bg,dialog[open]')||e.target.closest?.('.transfer-panel'))return;
   const inEditable=/^(input|textarea|select)$/i.test(e.target.tagName)||e.target.isContentEditable;
   // Address-bar / search shortcuts work regardless of focus
   if(e.ctrlKey&&(e.key==='l'||e.key==='L')){e.preventDefault();editAddress();return;}

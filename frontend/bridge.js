@@ -77,9 +77,9 @@
   const launchMethods = new Set(['openFile','openTerminal','openWith']);
   // Other Explorer windows reload these after a successful write instead of overwriting it later.
   methods.push('netPinSet','netFolderOpen','netServers','netServerOpen','netServerSave','netServerPolicy','netServerForget','netServerRemove','netKeys','netKeyCreate','netKeyUnlock');
-  methods.push('cloudAccounts','cloudSetup','cloudFolders','cloudPairs','cloudAdd','cloudRun','cloudAutomatic','cloudRemove');
+  methods.push('cloudSetEnabled','cloudAccounts','cloudSetup','cloudFolders','cloudPairs','cloudAdd','cloudRun','cloudAutomatic','cloudRemove');
   const sharedConfig = {
-    cloudAdd: () => 'cloud', cloudRun: () => 'cloud', cloudAutomatic: () => 'cloud', cloudRemove: () => 'cloud',
+    cloudSetEnabled: () => 'cloud', cloudAdd: () => 'cloud', cloudRun: () => 'cloud', cloudAutomatic: () => 'cloud', cloudRemove: () => 'cloud',
     netPinSet: () => 'network-servers', netServerSave: () => 'network-servers', netServerRemove: () => 'network-servers',
     netServerPolicy: () => 'network-servers', netServerForget: () => 'network-servers',
     netServerOpen: args => args[1] && 'network-servers',
