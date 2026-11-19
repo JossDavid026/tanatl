@@ -445,7 +445,7 @@ function renderTB(){
   const ar=DvgIcons.action(t.sortAsc?'up':'down');
   document.getElementById('toolbar').innerHTML=`
     <button class="tb" onclick="newFolder()">${DvgIcons.action('folder')} Nueva carpeta</button><div class="sp"></div>
-    <button class="tb" title="Cortar" aria-label="Cortar" onclick="cutSel()">${DvgIcons.action('cut')}</button><button class="tb" title="Copiar" aria-label="Copiar" onclick="copySel()">${DvgIcons.action('copy')}</button><button class="tb" onclick="pasteHere()">${DvgIcons.action('paste')} Pegar</button>
+    <button class="tb" title="Cortar" aria-label="Cortar" onclick="copySelection('cut').catch(showAppError)">${DvgIcons.action('cut')}</button><button class="tb" title="Copiar" aria-label="Copiar" onclick="copySelection('copy').catch(showAppError)">${DvgIcons.action('copy')}</button><button class="tb" aria-label="Pegar" onclick="pasteHere().catch(showAppError)">${DvgIcons.action('paste')} Pegar</button>
     <button class="tb" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" onclick="FileTools.undo().catch(showAppError)">${DvgIcons.action('back')}</button><button class="tb" title="Renombrar" aria-label="Renombrar" onclick="renameSel()">${DvgIcons.action('rename')}</button><button class="tb" title="Mover a la papelera" aria-label="Mover a la papelera" onclick="deleteSel()">${DvgIcons.action('trash')}</button><div class="sp"></div>
     <button class="tb" title="Abrir terminal" aria-label="Abrir terminal" onclick="api.openTerminal(ct().path)">${DvgIcons.action('terminal')}</button>
     <button class="tb" onclick="openPhotosGallery()">${DvgIcons.action('image')} Fotos</button>

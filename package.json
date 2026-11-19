@@ -1,6 +1,6 @@
 {
   "name": "tanatl",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "private": true,
   "description": "Tanatl, explorador de archivos de DVG OS (Rust y Tauri)",
   "license": "MIT",

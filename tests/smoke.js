@@ -238,6 +238,36 @@
     document.querySelector(`[data-transfer-key="skip-${job.id}"]`).click();await waitJob(job.id,'completed');
     check('Retry returns pending item to collision decision',Transfers.jobs.find(j=>j.id===job.id).results.some(result=>result.action==='skipped'));
     Transfers.hide();
+    {
+      const pasteTarget=root+'/portapapeles';
+      await api.mkdir(pasteTarget);
+      const original=root+'/preview.txt',copy=root+'/transfers/preview.txt',moved=pasteTarget+'/preview.txt';
+      const originalText=(await api.quickPreview(original)).content;
+      const toolbarButton=label=>document.querySelector('#toolbar button[aria-label="'+label+'"]');
+      async function selectForClipboard(path,button,action){
+        await waitFor(()=>tileForPath(focusedPane(),path),'selectable clipboard fixture');
+        tileForPath(focusedPane(),path).click();toolbarButton(button).click();
+        await waitFor(async()=>{
+          const clip=await api.clipGet();
+          return clip.action===action&&clip.paths.length===1&&clip.paths[0]===path;
+        },'toolbar '+button);
+      }
+      await nav(root);
+      await selectForClipboard(original,'Copiar','copy');
+      await nav(root+'/transfers');toolbarButton('Pegar').click();
+      await waitFor(async()=>(await api.stat(copy)).ok===1,'paste copied file');
+      check('Toolbar Copy and Paste preserve the original and its contents',
+        (await api.quickPreview(copy)).content===originalText&&(await api.stat(original)).ok===1);
+      Transfers.hide();
+      await selectForClipboard(copy,'Cortar','cut');
+      check('Toolbar Cut leaves its source in place before Paste',(await api.stat(copy)).ok===1);
+      await nav(pasteTarget);toolbarButton('Pegar').click();
+      await waitFor(async()=>(await api.stat(moved)).ok===1&&(await api.stat(copy)).ok===0,'paste cut file');
+      check('Toolbar Cut and Paste move only the selected file',
+        (await api.quickPreview(moved)).content===originalText&&(await api.stat(original)).ok===1);
+      Transfers.hide();await nav(root);
+    }
+
     const mounts=await api.netStatus();check('Network status reads a native mount snapshot',mounts.ok===1&&Array.isArray(mounts.mounts));
     check('Network disconnect refuses local folders',(await api.netUnmount({path:root,type:'smb'})).ok===0&&(await api.stat(root+'/hello.txt')).ok===1);
     const thumb = await api.getThumb(root + '/sample.png');
