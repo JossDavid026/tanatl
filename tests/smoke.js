@@ -258,7 +258,50 @@
     focusedPane().el.querySelector('.nr-heading button').click();
     await waitFor(()=>document.getElementById('nr-policy'),'server-root connection fields');
     check('The main Red action opens a server root without choosing a share',document.getElementById('netBrowse').textContent==='Abrir equipo'&&!document.getElementById('nShare'));
-    clsMod();goBack();await waitFor(()=>ct().path===folderBeforeRed,'Back from Red');
+    clsMod();
+    const cloudFixture=await api.loadCfg('smoke-cloud',{});
+    if(cloudFixture.available){
+      const netButton=text=>[...focusedPane().el.querySelectorAll('.nr-page button')].find(b=>b.textContent===text);
+      netButton('Nube').click();
+      await waitFor(()=>focusedPane().el.querySelectorAll('.cloud-account').length===2,'isolated Drive and Nextcloud accounts');
+      check('Cloud tab exposes both providers',focusedPane().el.textContent.includes('Google Drive')&&focusedPane().el.textContent.includes('Nextcloud'));
+      if(cloudFixture.remote){
+        netButton('Vincular carpeta').click();
+        await waitFor(()=>document.querySelector('.cloud-dialog select'),'cloud link dialog');
+        const dialog=document.querySelector('.cloud-dialog'),select=dialog.querySelector('select');
+        select.value='NextcloudFixture';select.dispatchEvent(new Event('change'));
+        const remoteButton=()=>[...dialog.querySelectorAll('.cloud-folders button')].find(b=>b.textContent===cloudFixture.remote+' ›');
+        await waitFor(remoteButton,'remote subfolder');remoteButton().click();
+        await waitFor(()=>dialog.querySelector('.cloud-browser>strong').textContent.endsWith(cloudFixture.remote)&&dialog.textContent.includes('aunque no tenga subcarpetas'),'entered remote folder');
+        const picker=api.pickFolder;
+        try{
+          api.pickFolder=async()=>cloudFixture.local;
+          [...dialog.querySelectorAll('button')].find(b=>b.textContent==='Elegir carpeta local').click();
+          await waitFor(()=>!dialog.querySelector('[type=submit]').disabled,'valid cloud pair');dialog.querySelector('[type=submit]').click();
+        }finally{api.pickFolder=picker;}
+        await waitFor(()=>netButton('Sincronizar ahora'),'cloud pair');
+        NetworkView.refreshBadges();
+        check('Mount refresh leaves the cloud card status intact',focusedPane().el.querySelector('.cloud-pair .nr-state').textContent.includes('Pendiente'));
+        netButton('Sincronizar ahora').click();await waitFor(()=>document.querySelector('#ui-dialog'),'first sync prompt');
+        document.querySelector('#ui-dialog .ui-dialog-cancel').click();
+        check('First sync waits for confirmation',(await api.stat(cloudFixture.local+'/desde-nube.txt')).ok===0);
+        netButton('Sincronizar ahora').click();await waitFor(()=>document.querySelector('#ui-dialog'),'first sync confirmation');
+        document.querySelector('#ui-dialog button[type=submit]').click();
+        await waitFor(()=>focusedPane().el.textContent.includes('Última sincronización'),'cloud sync completion');
+        check('WebKit sync downloads from the selected remote folder',(await api.stat(cloudFixture.local+'/desde-nube.txt')).ok===1);
+        focusedPane().el.querySelector('.cloud-pair summary').click();
+        const auto=focusedPane().el.querySelector('.cloud-check input');auto.click();
+        for(let i=0;i<30&&!(await api.cloudPairs()).pairs[0].automatic;i++)await sleep(50);
+        check('Automatic sync preference persists after initial success',(await api.cloudPairs()).pairs[0].automatic);
+        await NetworkView.section(focusedPane(),'Nube');
+        netButton('Desvincular carpeta').click();await waitFor(()=>document.querySelector('#ui-dialog'),'unlink confirmation');
+        document.querySelector('#ui-dialog button[type=submit]').click();
+        await waitFor(()=>!focusedPane().el.querySelector('.cloud-pair'),'cloud unlinked');
+        check('Unlink keeps local content',(await api.stat(cloudFixture.local+'/desde-nube.txt')).ok===1);
+      }
+      await NetworkView.section(focusedPane(),'Carpetas');
+    }
+    goBack();await waitFor(()=>ct().path===folderBeforeRed,'Back from Red');
     showNetDlg();
     const netFixture=await api.loadCfg('smoke-network',{});
     if(netFixture.discoveryHost){

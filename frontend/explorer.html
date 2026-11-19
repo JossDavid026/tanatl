@@ -142,6 +142,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <script src="transfers.js"></script>
 <script src="quick-preview.js"></script>
 <script src="network-management.js"></script>
+<script src="cloud-sync.js"></script>
 <script src="network-view.js"></script>
 <script src="file-tools.js"></script>
 <script src="zip-photos.js"></script>
@@ -226,6 +227,7 @@ async function init(){
   await NetworkManagement.refresh();
   await Transfers.refresh();
   await FileTools.init();
+  await CloudSync.refresh();
   // Carpetas pedidas al abrir (xdg-open, «Abrir carpeta») y las que lleguen después
   // desde otra llamada, porque solo hay una instancia. Las pendientes al arrancar son
   // de la principal; una ventana extra sólo atiende las que se le envían a ella.
@@ -238,6 +240,7 @@ async function init(){
 async function reloadSharedConfig({key}={}){
   if(key==='settings'){await settingsSaves;settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();renderTB();}
   else if(key==='bookmarks'){bm=await api.loadCfg('bookmarks',{favourites:[],bookmarks:[]});if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];renderSB();}
+  else if(key==='cloud'){await CloudSync.refresh();}
   else if(key==='network-servers'){await NetworkView.reload();}
   else if(key==='networks'){netLoc=await api.loadCfg('networks',{locations:[]});if(!netLoc.locations)netLoc.locations=[];renderSB();}
   else if(key==='sortprefs'){sortPrefs=await api.loadCfg('sortprefs',{});}
@@ -286,7 +289,7 @@ function applyTheme(){document.body.classList.remove('dark','dvg');if(['dark','d
 
 // Save each tab's FULL state — path + back/forward history + view mode — so a restart
 // restores exactly where every tab was (not just its current folder).
-function sessionData(){return {tabs:tabs.map(t=>({path:t.path,hist:t.hist,hi:t.hi,vm:t.vm,networkMounts:t.networkMounts})),split:splitOn,panes:panes.map(p=>tabs.findIndex(t=>t.id===p.tabId))};}
+function sessionData(){return {tabs:tabs.map(t=>({path:t.path,hist:t.hist,hi:t.hi,vm:t.vm,networkSection:t.networkSection,networkMounts:t.networkMounts})),split:splitOn,panes:panes.map(p=>tabs.findIndex(t=>t.id===p.tabId))};}
 let sessionWrites=Promise.resolve(),sessionClosing=false,_sessTmr=null;
 function queueSessionSave(data){
   if(api.isSecondaryWindow())return Promise.resolve(); // the session belongs to the main window
@@ -298,10 +301,13 @@ function queueSessionSave(data){
 function saveSession(){return sessionClosing?sessionWrites:queueSessionSave(sessionData());}
 api.beforeClose(async()=>{
   // Transfers belong to the whole app: only closing the last Explorer window may cancel them.
-  if(await api.explorerWindowCount()<=1&&!await Transfers.beforeClose())return false;
+  if(await api.explorerWindowCount()<=1){
+    if(!await CloudSync.beforeClose())return false;
+    if(!await Transfers.beforeClose()){CloudSync.resume();return false;}
+  }
   await settingsSaves;
   clearTimeout(_sessTmr);sessionClosing=true;
-  try{return await queueSessionSave(sessionData());}catch(error){sessionClosing=false;throw error;}
+  try{return await queueSessionSave(sessionData());}catch(error){sessionClosing=false;CloudSync.resume();throw error;}
 });
 function saveSessionSoon(){clearTimeout(_sessTmr);_sessTmr=setTimeout(saveSession,250);}
 // Tauri awaits saveSession through api.beforeClose for titlebar and OS close.
@@ -325,6 +331,7 @@ async function doClose(){ await api.winClose(); }
 function newTab(p,st){const id=++tc;const t={id,path:p,hist:[p],hi:0,entries:[],filtered:[],sel:new Set(),search:'',scrollPos:{},vm:'grid',sortBy:'name',sortAsc:true,groupBy:'none',searchResults:new Map()};
   // Restore a tab's saved back/forward history + view (from the session), if given.
   if(st&&typeof st==='object'){if(Array.isArray(st.hist)&&st.hist.length){t.hist=st.hist.slice();t.hi=Math.min(Math.max(0,st.hi|0),t.hist.length-1);t.path=t.hist[t.hi]||p;}if(st.vm)t.vm=st.vm;
+    if(['Carpetas','Equipos','Nube','Llaves SSH'].includes(st.networkSection))t.networkSection=st.networkSection;
     if(st.networkMounts&&typeof st.networkMounts==='object')t.networkMounts=Object.fromEntries(Object.entries(st.networkMounts).filter(([path,origin])=>path.startsWith('/')&&origin&&/^[a-f0-9]{64}$/.test(origin.id)&&typeof origin.name==='string'));}
   tabs.push(t);loadFolderSort(t);return id}
 // addTab creates a tab AND shows it in the focused pane (used by "+", new-tab, etc.)

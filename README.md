@@ -14,6 +14,15 @@ Dentro del NAS puedes hacer clic derecho sobre una subcarpeta y elegir **Anclar 
 
 **Recordar contraseña** usa el llavero del escritorio mediante `secret-tool` (Arch: `libsecret`). La opción **Al iniciar mi sesión** vuelve a conectar las carpetas SMB visitadas o la raíz SSHFS. En **Red → Llaves SSH** puedes crear una llave Ed25519, copiar su parte pública para autorizarla en tu servidor y desbloquearla en el agente. La creación requiere un diálogo de OpenSSH como `ksshaskpass`.
 
+### Sincronizar Google Drive y Nextcloud
+
+En **Red → Nube**, usa **Conectar cuenta** para abrir el asistente de rclone, o **Actualizar cuentas** si ya la configuraste. Para Google Drive elige `drive`, indica tu cliente OAuth de escritorio y autoriza la cuenta en tu navegador. Para Nextcloud elige `webdav`, proveedor `nextcloud`, y usa la URL WebDAV que aparece en los ajustes de Archivos de Nextcloud y una contraseña de aplicación. Las credenciales las administra rclone. Tanatl guarda las rutas, el nombre de la cuenta y el historial de sincronización. Se probó con rclone 1.76. [Cómo crear un cliente OAuth para Google Drive](https://rclone.org/drive/#making-your-own-client-id).
+
+Pulsa **Vincular carpeta**, navega hasta la subcarpeta remota y elige la carpeta local. **Sincronizar ahora** combina ambas. En la primera pasada, si rclone reemplaza una versión local, la guarda en **Opciones de sincronización → Copias iniciales**. En las siguientes, las eliminaciones se propagan y las ediciones simultáneas se conservan con nombres de conflicto cuando rclone detecta cambios en ambos lados. Google Docs, Hojas de cálculo, Presentaciones y accesos directos de Drive se consultan en la web.
+
+Tras la primera sincronización puedes activar **Cada 15 minutos mientras Tanatl esté abierto**. **Desvincular carpeta** conserva tus archivos y las copias iniciales. Estas últimas se guardan dentro de `$XDG_CONFIG_HOME/tanatl/cloud/sync-*/copias-iniciales/` (por defecto bajo `~/.config`).
+
+
 ## Versión 0.6.1: vistas previas SVG
 
 - Los SVG exportados con una declaración DOCTYPE estándar se muestran en miniaturas, Fotos, el panel lateral y la vista grande con Espacio. La declaración se descarta sin cargar recursos externos; entidades y DTD internas siguen desactivadas.

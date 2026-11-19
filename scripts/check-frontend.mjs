@@ -12,7 +12,7 @@ const scriptOf = name => [...read(`frontend/${name}`).matchAll(/<script\b([^>]*)
 for (const name of ['explorer.html', 'photos.html']) new vm.Script(scriptOf(name), { filename:name });
 new vm.Script(read('frontend/bridge.js'), { filename:'bridge.js' });
 new vm.Script(read('frontend/dialogs.js'), { filename:'dialogs.js' });
-for(const file of ['transfers.js','network-management.js','quick-preview.js','file-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
+for(const file of ['cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
 for(const name of ['explorer.html','photos.html'])assert(!/\b(?:prompt|confirm|alert)\(/.test(scriptOf(name)),`${name} must use asynchronous app dialogs`);
 
 const events = new Map();
@@ -90,6 +90,7 @@ assert.equal(closed,1,'OS close should resume exactly once after save');
 context.uiConfirm=async()=>true;context.uiPrompt=async()=>null;context.uiAlert=async()=>{};context.showAppError=()=>{};
 let rendererCloseSave;
 api.beforeClose=callback=>{rendererCloseSave=callback;};
+context.CloudSync={beforeClose:async()=>true,resume(){}};
 context.Transfers={configure(){},beforeClose:async()=>true};
 let previewOpen=false,previewOptions,previewSelection=[],previewFolder='';
 let largePreviewOpen=false,largePreviewEntry;

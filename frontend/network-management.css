@@ -44,3 +44,16 @@ body.nr-context #quick-preview{display:none}.network-modal .nr-options{border-to
 .nr-pin:not(:hover):not(:focus-within) .nr-unpin{opacity:0}
 
 [data-network-drop][aria-busy=true]{cursor:progress}
+
+.cloud-pair{margin-bottom:12px}.cloud-pair h3,.cloud-account strong{overflow-wrap:anywhere}
+.cloud-pair .cloud-path,.cloud-dialog .cloud-path{display:block;margin:8px 0;color:var(--t2);font-size:12px;overflow-wrap:anywhere}
+.cloud-pair .nr-state[data-state=error]:before{background:#ce8456}
+.cloud-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.cloud-actions button{width:auto}
+.cloud-account{display:grid;gap:2px;padding:8px 0;border-bottom:1px solid var(--bd)}
+.nr-detail .cloud-check{display:flex;align-items:center;gap:7px;margin:8px 0}
+.cloud-dialog form{display:grid;gap:10px}.cloud-dialog label{display:grid;gap:5px}
+.cloud-dialog select{padding:6px;border-radius:5px;background:var(--sb);color:var(--tx);border:1px solid var(--bd)}
+.cloud-browser{min-width:0;border:1px solid var(--bd);border-radius:8px;padding:12px}
+.cloud-browser legend{font-size:12px;color:var(--t2)}.cloud-browser>strong{display:block;overflow-wrap:anywhere;margin-bottom:6px}
+.cloud-folders{max-height:22vh;overflow:auto}.cloud-folders button{overflow-wrap:anywhere}
+.cloud-dialog .nr-message{margin:0;padding:0}.cloud-dialog{max-height:88vh;overflow:auto}.cloud-dialog button:disabled,.nr-page button:disabled{opacity:.55}

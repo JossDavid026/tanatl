@@ -77,7 +77,9 @@
   const launchMethods = new Set(['openFile','openTerminal','openWith']);
   // Other Explorer windows reload these after a successful write instead of overwriting it later.
   methods.push('netPinSet','netFolderOpen','netServers','netServerOpen','netServerSave','netServerPolicy','netServerForget','netServerRemove','netKeys','netKeyCreate','netKeyUnlock');
+  methods.push('cloudAccounts','cloudSetup','cloudFolders','cloudPairs','cloudAdd','cloudRun','cloudAutomatic','cloudRemove');
   const sharedConfig = {
+    cloudAdd: () => 'cloud', cloudRun: () => 'cloud', cloudAutomatic: () => 'cloud', cloudRemove: () => 'cloud',
     netPinSet: () => 'network-servers', netServerSave: () => 'network-servers', netServerRemove: () => 'network-servers',
     netServerPolicy: () => 'network-servers', netServerForget: () => 'network-servers',
     netServerOpen: args => args[1] && 'network-servers',
@@ -86,7 +88,7 @@
   for (const method of methods) api[method] = async (...args) => {
     const result = await call(method, ...args);
     const key = Object.hasOwn(sharedConfig,method) && sharedConfig[method](args);
-    if (key && result?.ok !== 0) tauri.event.emit('fx:cfg-changed', { key, from: current.label }).catch(showError);
+    if (key && (result?.ok !== 0 || method==='cloudRun') && !result?.skipped) tauri.event.emit('fx:cfg-changed', { key, from: current.label }).catch(showError);
     if(result?.ok===1&&result.metadataWarnings?.length)showError('Copia completada. Algunos atributos no se pudieron conservar:\n'+result.metadataWarnings.slice(0,8).join('\n'),true);
     if (result?.ok === 0) {
       if (thumbnailMethods.has(method)) { console.warn(`${method}: ${result.error}`); return null; }

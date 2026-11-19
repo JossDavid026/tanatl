@@ -137,6 +137,24 @@ def main():
         env = os.environ.copy()
         env.update(FLUENT_SMOKE_ROOT=str(root), FLUENT_SMOKE_REPORT=str(report))
         env.update(XDG_CONFIG_HOME=str(root/'xdg-config'), XDG_CACHE_HOME=str(root/'xdg-cache'), XDG_DATA_HOME=str(root/'xdg-data'))
+        # The cloud tab must never inherit an operator's real Drive/WebDAV profiles.
+        configured_fixture = os.environ.get('FLUENT_CLOUD_FIXTURE_CONFIG')
+        cloud_config = root / 'rclone.conf'
+        cloud_config.write_text('[DriveFixture]\ntype = drive\n[NextcloudFixture]\ntype = webdav\nvendor = nextcloud\nurl = http://127.0.0.1:1/\n')
+        env['RCLONE_CONFIG'] = configured_fixture or str(cloud_config)
+        if shutil.which('rclone'):
+            (root / 'config').mkdir(exist_ok=True)
+            cloud_fixture = {'available': True}
+            if configured_fixture:
+                remote = root.name
+                local = root / 'cloud-local'
+                local.mkdir()
+                (local / 'desde-pc.txt').write_text('contenido local')
+                seed = root / 'desde-nube.txt'
+                seed.write_text('contenido remoto')
+                subprocess.run(['rclone', 'copyto', str(seed), 'NextcloudFixture:' + remote + '/desde-nube.txt'], env=env, timeout=30, check=True)
+                cloud_fixture.update(local=str(local), remote=remote)
+            (root / 'config/smoke-cloud.json').write_text(json.dumps(cloud_fixture))
         # WebKit's display connection is real; all files/configuration remain temporary.
         with (artifacts / 'smoke-runtime.log').open('w') as log:
             writer.start()
