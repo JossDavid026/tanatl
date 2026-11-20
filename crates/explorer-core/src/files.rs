@@ -1,5 +1,6 @@
 use crate::{string_arg, ExplorerCore};
 use chrono::{DateTime, Utc};
+use gio::prelude::*;
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 #[path = "file_operations.rs"]
@@ -131,10 +132,7 @@ pub(crate) fn call(
             Path::new(string_arg(args, 1)?),
         ),
         "rename" | "smartRename" => rename(Path::new(string_arg(args, 0)?), string_arg(args, 1)?),
-        "trash" => {
-            trash::delete(string_arg(args, 0)?).map_err(|e| e.to_string())?;
-            Ok(json!({"ok":1}))
-        }
+        "trash" => move_to_trash(Path::new(string_arg(args, 0)?)),
         "permanentDelete" => operations::permanent_delete(core, args),
         "openFile" => {
             let p = absolute_existing(string_arg(args, 0)?)?;
@@ -152,6 +150,34 @@ pub(crate) fn call(
         }
         _ => unreachable!(),
     })())
+}
+
+fn move_to_trash(path: &Path) -> Result<Value, String> {
+    // GVfs maps the FUSE path back to its SMB resource. The freedesktop trash
+    // library only sees the shared FUSE mount and looks for its trash at the wrong root.
+    let file = gio::File::for_path(path);
+    if file.has_uri_scheme("smb") {
+        if file.parent().is_none() {
+            return Err(
+                "No se puede enviar a la papelera la raíz de una carpeta compartida.".into(),
+            );
+        }
+        fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        match file.trash(gio::Cancellable::NONE) {
+            Ok(()) => {}
+            Err(error) if error.matches(gio::IOErrorEnum::NotSupported) => {
+                return Ok(json!({
+                    "ok":0,
+                    "code":"trash-unavailable",
+                    "error":"Este recurso SMB no admite la papelera de Tanatl."
+                }));
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    } else {
+        trash::delete(path).map_err(|e| e.to_string())?;
+    }
+    Ok(json!({"ok":1}))
 }
 
 fn iso(time: Option<SystemTime>) -> String {

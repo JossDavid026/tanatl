@@ -1310,14 +1310,22 @@ async function startRename(path){
 }
 async function trashEntries(entries){
   const removed=[];
-  for(const {path,name} of entries){
+  const withoutTrash=[];
+  let notice='';
+  for(const entry of entries){
+    const {path,name}=entry;
     try{
       const result=await api.trash(path);
       if(result?.ok)removed.push(path);
+      else if(result?.code==='trash-unavailable'){
+        withoutTrash.push(entry);
+        notice=result.error;
+      }
       else showAppError('No se pudo enviar a la papelera: '+name+'\n'+(result?.error||'Error desconocido'));
     }catch(error){showAppError('No se pudo enviar a la papelera: '+name+'\n'+error.message);}
   }
   dropEntries(removed);
+  await permanentlyDeleteEntries(withoutTrash, notice);
 }
 async function deleteSel(){
   const entries=selectedEntries(ct());
@@ -1325,10 +1333,9 @@ async function deleteSel(){
   if(await uiConfirm(`¿Mover ${entries.length} elementos a la papelera?`,{title:'Mover a la papelera',acceptLabel:'Mover a la papelera'}))
     await trashEntries(entries);
 }
-async function permanentlyDeleteEntries(entries){
+async function permanentlyDeleteEntries(entries, notice){
   if(!entries.length)return;
-  const preview=entries.slice(0,8).map(entry=>entry.path).join('\n')+(entries.length>8?'\n…':'');
-  if(!await uiConfirm(`¿Eliminar permanentemente ${entries.length} elementos?\n\n${preview}\n\nSe incluye todo el contenido de las carpetas. No pasarán por la papelera y no se puede deshacer.`,{title:'Eliminar permanentemente',acceptLabel:'Eliminar permanentemente'}))return;
+  if(!await uiConfirmPermanentDelete(entries.map(entry=>entry.path), notice))return;
   const removed=[];
   for(const {path,name} of entries){
     try{

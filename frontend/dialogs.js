@@ -64,4 +64,12 @@
   window.uiPrompt = (message, value = '', options = {}) => show('prompt', message, { ...options, value });
   window.uiConfirm = (message, options = {}) => show('confirm', message, options);
   window.uiAlert = (message, options = {}) => show('alert', message, options);
+  window.uiConfirmPermanentDelete = (paths, notice = '') => {
+    const preview = paths.slice(0, 8).join('\n') + (paths.length > 8 ? '\n…' : '');
+    const question = paths.length === 1 ? '¿Eliminar este elemento permanentemente?' : `¿Eliminar permanentemente ${paths.length} elementos?`;
+    const warning = 'Se incluye todo el contenido de las carpetas. La operación no se puede deshacer desde Tanatl.';
+    return window.uiConfirm([notice, question, preview, warning].filter(Boolean).join('\n\n'), {
+      title: 'Eliminar permanentemente', acceptLabel: 'Eliminar permanentemente'
+    });
+  };
 })();

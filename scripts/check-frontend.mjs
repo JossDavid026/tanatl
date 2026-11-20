@@ -87,6 +87,7 @@ assert.equal(saves,1,'OS close must await session save');
 assert.equal(closed,1,'OS close should resume exactly once after save');
 
 // Execute renderers without starting the app, so real action functions can be exercised.
+vm.runInContext(read('frontend/dialogs.js'),context);
 context.uiConfirm=async()=>true;context.uiPrompt=async()=>null;context.uiAlert=async()=>{};context.showAppError=()=>{};
 let rendererCloseSave;
 api.beforeClose=callback=>{rendererCloseSave=callback;};
@@ -709,6 +710,21 @@ finishBackgroundRead({ok:1,buf:new Uint8Array([1]),mime:'image/jpeg'});
 await pendingPhoto;
 assert.equal(vm.runInContext('liveBM',photoContext),null,'A late decoder must not restore hidden pixels');
 assert.equal(discardedBackgroundBitmap,1,'A bitmap decoded after leaving Photos must be released');
+
+// Photos can offer permanent deletion only after SMB reports an unavailable trash.
+vm.runInContext(read('frontend/dialogs.js'),photoContext);
+vm.runInContext("mode='viewer';vi=0;display=()=>{};",photoContext);
+const photoDeleteRequests=[];
+api.trash=async()=>({ok:0,code:'trash-unavailable',error:'Este recurso SMB no admite la papelera de Tanatl.'});
+api.permanentDelete=async(path,options)=>{photoDeleteRequests.push({path,confirm:options.confirm});return {ok:1};};
+photoContext.uiConfirm=async message=>{assert.match(message,/no admite la papelera/);return false;};
+await photoContext.deleteCurrent();
+assert.deepEqual(photoDeleteRequests,[],'Cancelling deletion in Photos must preserve the file');
+assert.equal(vm.runInContext('images[0].path',photoContext),'/old.jpg');
+photoContext.uiConfirm=async()=>true;
+await photoContext.deleteCurrent();
+assert.deepEqual(photoDeleteRequests,[{path:'/old.jpg',confirm:true}]);
+assert.equal(vm.runInContext('images[0].path',photoContext),'/unsupported.svg');
 
 // Exercise actual dialog lifecycle and queuing without a browser dependency.
 const modalDocument={activeElement:null};

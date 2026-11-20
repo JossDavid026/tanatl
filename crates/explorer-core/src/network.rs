@@ -1152,7 +1152,6 @@ mod tests {
             fs::read_to_string(&roundtrip).unwrap(),
             "isolated SMB roundtrip"
         );
-        fs::remove_file(roundtrip).unwrap();
         let local = tempfile::tempdir().unwrap();
         let core = crate::ExplorerCore::with_dirs(
             local.path().join("home"),
@@ -1160,6 +1159,18 @@ mod tests {
             local.path().join("cache"),
         )
         .unwrap();
+        let trash = core.call("trash", json!([roundtrip])).unwrap();
+        assert_eq!(trash["code"], "trash-unavailable", "{trash}");
+        assert!(roundtrip.is_file());
+        assert!(core.call("trash", json!([path])).is_err());
+        assert!(core.call("permanentDelete", json!([roundtrip])).is_err());
+        assert!(roundtrip.is_file());
+        assert_eq!(
+            core.call("permanentDelete", json!([roundtrip, {"confirm":true}]))
+                .unwrap()["ok"],
+            1
+        );
+        assert!(!roundtrip.exists());
         let source = local.path().join("fluent-core-copy-fixture");
         fs::create_dir_all(source.join("nested")).unwrap();
         fs::write(source.join("nested/data.txt"), "SMB core copy fixture").unwrap();

@@ -244,17 +244,25 @@ if(window.api&&window.api.onFullScreen) window.api.onFullScreen(on=>{
   }
 });
 
-// Delete the current image (to Trash — recoverable) and advance, like Windows Photos.
 async function deleteCurrent(){
   const img=images[vi]; if(!img) return;
-  const r=await api.trash(img.path);
-  if(!r?.ok){showAppError('No se pudo enviar a la papelera: '+(r?.error||'Error desconocido'));return;}
-  if(r&&r.ok){
-    images.splice(vi,1); delete preloaded[img.path];
-    if(!images.length){ toGallery(); return; }
-    if(vi>=images.length) vi=images.length-1;
-    display(vi);
+  let result=await api.trash(img.path);
+  if(result?.code==='trash-unavailable'){
+    if(!await uiConfirmPermanentDelete([img.path], result.error))return;
+    result=await api.permanentDelete(img.path,{confirm:true});
+    if(!result?.ok){showAppError('No se pudo eliminar: '+(result?.error||'Error desconocido'));return;}
+  }else if(!result?.ok){
+    showAppError('No se pudo enviar a la papelera: '+(result?.error||'Error desconocido'));
+    return;
   }
+  const index=images.indexOf(img);
+  if(index<0)return;
+  images.splice(index,1);delete preloaded[img.path];
+  if(!images.length){toGallery();return;}
+  if(index<vi)vi--;
+  vi=Math.min(vi,images.length-1);
+  if(mode==='viewer')display(vi);
+  else renderGallery();
 }
 
 function buildDOM(){

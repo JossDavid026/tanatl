@@ -403,6 +403,32 @@
       const saved=(await api.loadCfg('networks',{})).locations.find(location=>location.host===loc.host&&location.port===loc.port&&location.share===loc.share);
       check('Selected network folder is saved without its password',!!saved?.mountPath&&!saved.pass);
       check('Selected SMB folder opens in Explorer',ct().path===saved.mountPath&&(await api.readdir(saved.mountPath)).entries.some(entry=>entry.name==='fixture.txt'));
+      const copiedForDeletion=await api.smartCopy(root+'/hello.txt',saved.mountPath);
+      check('Creates a disposable SMB deletion fixture',copiedForDeletion.ok===1);
+      const remoteFile=saved.mountPath+'/'+(copiedForDeletion.newName||'hello.txt');
+      await loadDir();
+      ct().sel=new Set([remoteFile]);
+      const permanentChoice=async()=>{
+        await waitFor(()=>document.querySelector('#ui-dialog-title')?.textContent==='Eliminar permanentemente','SMB permanent deletion choice');
+        check('SMB explains the missing trash and shows the affected path',
+          document.querySelector('#ui-dialog-message').textContent.includes('no admite la papelera')&&
+          document.querySelector('#ui-dialog-message').textContent.includes(remoteFile));
+        check('The file still exists while awaiting explicit confirmation',(await api.stat(remoteFile)).ok===1);
+      };
+      document.querySelector('button[aria-label="Mover a la papelera"]').click();
+      await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'SMB trash confirmation');
+      document.querySelector('#ui-dialog .ui-dialog-accept').click();
+      await permanentChoice();
+      document.querySelector('#ui-dialog .ui-dialog-cancel').click();
+      check('Cancelling SMB deletion preserves the file and selection',(await api.stat(remoteFile)).ok===1&&ct().sel.has(remoteFile));
+      const confirmedRemoteDeletion=delCtx(remoteFile);
+      await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'SMB context menu trash confirmation');
+      document.querySelector('#ui-dialog .ui-dialog-accept').click();
+      await permanentChoice();
+      document.querySelector('#ui-dialog .ui-dialog-accept').click();
+      await confirmedRemoteDeletion;
+      check('Confirmed SMB deletion removes only the selected file',
+        (await api.stat(remoteFile)).ok===0&&!ct().sel.has(remoteFile)&&(await api.stat(saved.mountPath+'/fixture.txt')).ok===1);
       await NetworkManagement.refresh();
       const savedIndex=netLoc.locations.findIndex(location=>location.mountPath===saved.mountPath);
       check('Sidebar displays a connected SMB folder',NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='connected'&&!!document.querySelector(`[onclick="disconnectNet(${savedIndex})"]`));
