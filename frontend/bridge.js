@@ -132,7 +132,10 @@
     },
     onFolderChanged: cb => subscribe('fx:folder-changed',cb),
     onRefresh: cb => subscribe('fx:refresh', cb),
-    takeOpenRequests: () => invoke('take_open_requests'),
+    takeOpenRequests: async () => {
+      await listeners.get('fx:open-paths');
+      return invoke('take_open_requests');
+    },
     onDevicesChanged: cb => subscribe('fx:devices-changed',cb),
     takeFileRequests: () => invoke('take_file_requests'),
     onFileRequests: cb => subscribe('fx:file-requests',cb),

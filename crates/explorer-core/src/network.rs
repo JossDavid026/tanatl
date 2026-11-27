@@ -238,7 +238,7 @@ fn classified_error(text: &str) -> Value {
 }
 
 /// Each invocation owns a thread-default context; nothing runs on GTK's GUI loop.
-fn gio_wait<T: 'static>(
+pub(crate) fn gio_wait<T: 'static>(
     timeout: Duration,
     start: impl FnOnce(&gio::Cancellable, Box<dyn FnOnce(Result<T, glib::Error>)>),
 ) -> Result<T, glib::Error> {

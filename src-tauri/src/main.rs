@@ -58,6 +58,41 @@ fn folders_from_args<I: IntoIterator<Item = String>>(args: I, cwd: &Path) -> Vec
         .collect()
 }
 
+/// Separa las direcciones de teléfonos y cámaras (`mtp:udi=…` del notificador de
+/// dispositivos de Plasma, `mtp://`, `gphoto2://`, `afc://`) de las carpetas locales.
+fn split_args<I: IntoIterator<Item = String>>(args: I, cwd: &Path) -> (Vec<String>, Vec<String>) {
+    let (devices, paths): (Vec<_>, Vec<_>) = args
+        .into_iter()
+        .partition(|arg| explorer_core::portable::is_device_uri(arg));
+    (folders_from_args(paths, cwd), devices)
+}
+
+/// Monta cada dispositivo en segundo plano (puede esperar a que el teléfono se
+/// desbloquee) y abre su carpeta en una pestaña; si falla, la ventana muestra el motivo.
+fn open_devices(app: &tauri::AppHandle, uris: Vec<String>) {
+    for uri in uris.into_iter().take(4) {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let result = explorer_core::portable::open(&uri);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let payload = match result.map(|path| path.to_str().map(str::to_owned)) {
+                    Ok(Some(folder)) => {
+                        handle.state::<OpenRequests>().0.lock().unwrap().push(folder);
+                        Value::Null
+                    }
+                    Ok(None) => json!({"error":"La carpeta del dispositivo no es representable"}),
+                    Err(error) => json!({ "error": error }),
+                };
+                if let Some(window) = windows::ensure_request_target(&handle) {
+                    windows::focus(&window);
+                    let _ = window.emit_to(window.label(), "fx:open-paths", payload);
+                }
+            });
+        });
+    }
+}
+
 #[tauri::command]
 fn take_open_requests(requests: State<'_, OpenRequests>) -> Vec<String> {
     std::mem::take(&mut *requests.0.lock().unwrap())
@@ -289,7 +324,7 @@ fn main() {
         cache_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
     });
     let cwd = std::env::current_dir().unwrap_or_default();
-    let requested = folders_from_args(std::env::args().skip(1), &cwd);
+    let (requested, devices) = split_args(std::env::args().skip(1), &cwd);
     // Las pruebas aisladas abren su propia instancia aunque haya otra abierta.
     #[cfg(any(debug_assertions, feature = "qa"))]
     let isolated = std::env::var_os("FLUENT_SMOKE_REPORT").is_some();
@@ -302,20 +337,23 @@ fn main() {
         builder
     } else {
         builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            let mut folders = folders_from_args(argv.into_iter().skip(1), Path::new(&cwd));
-            if folders.is_empty() {
+            let (mut folders, devices) = split_args(argv.into_iter().skip(1), Path::new(&cwd));
+            if folders.is_empty() && devices.is_empty() {
                 folders.extend(std::env::var("HOME").ok());
             }
-            app.state::<OpenRequests>()
-                .0
-                .lock()
-                .unwrap()
-                .extend(folders);
-            // Si la principal ya se cerró, las atiende otra ventana del explorador o una principal nueva.
-            if let Some(window) = windows::ensure_request_target(app) {
-                windows::focus(&window);
-                let _ = window.emit_to(window.label(), "fx:open-paths", ());
+            if !folders.is_empty() {
+                app.state::<OpenRequests>()
+                    .0
+                    .lock()
+                    .unwrap()
+                    .extend(folders);
+                // Si la principal ya se cerró, las atiende otra ventana del explorador o una principal nueva.
+                if let Some(window) = windows::ensure_request_target(app) {
+                    windows::focus(&window);
+                    let _ = window.emit_to(window.label(), "fx:open-paths", ());
+                }
             }
+            open_devices(app, devices);
         }))
     };
     let builder = builder
@@ -328,6 +366,8 @@ fn main() {
             if let Err(error) = desktop::install(app.handle(), isolated) {
                 eprintln!("Integración de escritorio: {error}");
             }
+            // Después de install: el monitor de volúmenes de GIO nace en el hilo principal.
+            open_devices(app.handle(), devices);
             if let Some(window) = app.get_webview_window("main") {
                 native_drag::install(&window)?;
             }

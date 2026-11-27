@@ -1,4 +1,5 @@
-//! Local removable disks only. UDisks owns authorization and performs safe unmounts.
+//! Removable disks through UDisks, which owns authorization and performs safe unmounts.
+//! Phones and cameras (GVfs volumes) are delegated to `portable` with `gvfs:` ids.
 use serde_json::{json, Value};
 use std::{
     process::{Command, Stdio},
@@ -63,11 +64,17 @@ fn list() -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 pub(crate) fn call(method: &str, args: &[Value]) -> Result<Value, String> {
-    let rows = list()?;
     if method == "deviceList" {
+        // Teléfonos y cámaras (GVfs) no son discos: aparecen aunque lsblk falle.
+        let mut rows = list()?;
+        rows.extend(crate::portable::list());
         return Ok(json!({"ok":1,"devices":rows}));
     }
     let id = crate::string_arg(args, 0)?;
+    if let Some(uri) = id.strip_prefix("gvfs:") {
+        return crate::portable::call(method, uri);
+    }
+    let rows = list()?;
     let device = rows
         .iter()
         .find(|r| r["id"] == id)

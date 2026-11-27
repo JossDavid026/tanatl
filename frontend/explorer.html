@@ -243,9 +243,12 @@ async function init(){
   // desde otra llamada, porque solo hay una instancia. Las pendientes al arrancar son
   // de la principal; una ventana extra sólo atiende las que se le envían a ella.
   api.onFileRequests?.(()=>openFileRequests().catch(showAppError));
+  // Un teléfono o cámara se monta en segundo plano: su carpeta, o el motivo del fallo,
+  // puede llegar mientras arranca. Se escucha antes de tomar las pendientes
+  // (takeOpenRequests espera a que la escucha esté activa) para no perderla.
+  api.onOpenPaths?.(request=>{if(request?.error)showAppError(request.error);openRequestedFolders().catch(showAppError);});
   if(!api.isSecondaryWindow())await openFileRequests();
   if(!api.isSecondaryWindow())await openRequestedFolders();
-  api.onOpenPaths?.(()=>openRequestedFolders().catch(showAppError));
 }
 // Another Explorer window saved shared preferences: reload them so this window never writes back a stale copy.
 async function reloadSharedConfig({key}={}){
@@ -258,14 +261,18 @@ async function reloadSharedConfig({key}={}){
   else if(key==='sortprefs'){sortPrefs=await api.loadCfg('sortprefs',{});}
   else if(key==='memory'){memory=await api.memoryLoad();if(!memory.cachedFolders)memory.cachedFolders=[];if(!memory.recentPaths)memory.recentPaths=[];renderTB();}
 }
-async function openRequestedFolders(){
-  const folders=await api.takeOpenRequests?.()||[];
-  for(const folder of folders){
-    const current=tabs.find(t=>t.id===panes[focusedPaneIdx]?.tabId);
-    if(current?.path===folder)continue;
-    await assignTabToPane(focusedPaneIdx,newTab(folder));
-  }
-  if(folders.length)saveSessionSoon();
+let folderRequestWork=Promise.resolve();
+function openRequestedFolders(){
+  const work=folderRequestWork.then(async()=>{
+    const folders=await api.takeOpenRequests?.()||[];
+    for(const folder of folders){
+      const current=tabs.find(t=>t.id===panes[focusedPaneIdx]?.tabId);
+      if(current?.path===folder)continue;
+      await assignTabToPane(focusedPaneIdx,newTab(folder));
+    }
+    if(folders.length)saveSessionSoon();
+  });
+  folderRequestWork=work.catch(()=>{});return work;
 }
 let fileRequestWork=Promise.resolve();
 function openFileRequests(){

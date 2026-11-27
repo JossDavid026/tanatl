@@ -10,6 +10,7 @@ pub mod media;
 mod network;
 mod network_keys;
 mod network_servers;
+pub mod portable;
 mod quick_preview;
 pub mod search;
 mod sshfs;
