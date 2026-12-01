@@ -166,6 +166,33 @@
     await waitFor(()=>document.getElementById('quick-preview-large-image'),'SVG with DOCTYPE large preview');
     check('SVG with standard DOCTYPE renders in the large preview',document.getElementById('quick-preview-large-image').width===48);
     document.getElementById('quick-preview-large-close').click();
+    const demoVideo=ct().entries.find(entry=>entry.name==='video.mp4');
+    if(demoVideo){
+      await QuickPreview.openLarge(demoVideo);
+      await waitFor(()=>document.querySelector('#quick-preview-large video')?.readyState>=1,'video metadata');
+      const video=document.querySelector('#quick-preview-large video');
+      check('The Tanatl viewer decodes real video',video.videoWidth===96&&video.duration>=2.9);
+      video.muted=true;
+      video.currentTime=1.5;
+      await video.play();
+      await waitFor(()=>video.currentTime>1.6,'playback after seeking');
+      QuickPreview.closeLarge();
+      check('Closing the video viewer stops playback and releases its source',video.paused&&!video.hasAttribute('src'));
+    }
+    const mimePath=root+'/mime-elegido.json';
+    await showOpenWith(mimePath);
+    const chooser=document.getElementById('open-with-dialog');
+    const appPicker=chooser.querySelector('select');
+    check('Open With also lists file-capable applications without MIME associations',
+      !!appPicker.querySelector('optgroup[label="Otras aplicaciones instaladas"] option[value="tanatl-test-open.desktop"]'));
+    appPicker.value='tanatl-test-open.desktop';
+    chooser.querySelector('[data-action="default"]').click();
+    await waitFor(()=>chooser.querySelector('#open-with-status').textContent.startsWith('Se guardó'),'save MIME association');
+    chooser.querySelector('[data-action="close"]').click();
+    await openItem(mimePath,false);
+    await waitFor(async ()=>(await api.stat(root+'/.mime-opened')).ok===1,'launch the new MIME default');
+    const launched=await api.quickPreview(root+'/.mime-opened');
+    check('The normal file-open path uses the persisted desktop association',launched.content===mimePath);
     selectPreview('sample.png');
     await waitFor(()=>previewName()==='sample.png'&&document.getElementById('quick-preview-image'),'restore PNG preview');
     const imageIndex=ct().filtered.findIndex(entry=>entry.name==='sample.png'),previousEntry=ct().filtered[Math.max(0,imageIndex-1)];
@@ -437,12 +464,18 @@
       check('Disconnect keeps the saved network access',netLoc.locations[savedIndex].mountPath===saved.mountPath);
       await mountNet(savedIndex);
       check('Reconnect asks for credentials without retaining the password',document.getElementById('nPass').value==='');
+      const legacyWallet=document.getElementById('nr-wallet');
+      check('The legacy SMB shortcut now offers KWallet',!!legacyWallet);
+      legacyWallet.checked=!!netFixture.wallet;
       document.getElementById('nPass').value=loc.pass;document.getElementById('netBrowse').click();
-      await waitFor(()=>!document.getElementById('netStatus')?.dataset.busy,'SMB reconnect folders');
-      document.querySelector(`[data-net-share="${_enumShares.indexOf('FluentFixture')}"]`).click();
       for(let i=0;i<200&&document.getElementById('netStatus')?.dataset.busy;i++)await sleep(100);
       if(document.getElementById('nPass'))throw Error('Reconexión SMB de prueba: '+document.getElementById('netStatus').textContent);
-      check('Sidebar reconnect opens the real SMB folder',(await api.readdir(ct().path)).entries.some(entry=>entry.name==='fixture.txt'));
+      await waitFor(()=>ct().path===saved.mountPath&&ct().entries.some(entry=>entry.name==='fixture.txt'),'SMB sidebar returns to the mounted folder');
+      check('Sidebar reconnect opens the real SMB folder',true);
+      if(netFixture.wallet){
+        const remembered=(await api.netServers()).servers.find(s=>s.host===loc.host&&s.port===loc.port);
+        check('Remembering a credential from the legacy bookmark enables the wallet profile',remembered?.wallet);
+      }
       await disconnectNet(savedIndex);
       if(netFixture.secondShare){
         await nav(NetworkView.root);await showServerDialog();
@@ -781,7 +814,8 @@
     check('Replacing the open directory reattaches live updates to the new one',true);
     await nav(root);setVM('grid');
     const zip=root+'/álbum.zip';
-    tileForPath(focusedPane(),zip).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+    tileForPath(focusedPane(),zip).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));
+    [...document.querySelectorAll('#ctx button')].find(button=>button.textContent.includes('Ver fotos del ZIP')).click();
     const album=()=>document.getElementById('zip-photos');
     await waitFor(()=>album()?.querySelector('img').naturalWidth===48,'ZIP preview');
     const select=album().querySelector('select');

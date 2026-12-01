@@ -64,11 +64,23 @@
     item('Comprimir… (ZIP, 7z)',()=>archive('create',paths));if(/\.(zip|7z|rar|tar|gz|bz2|xz|zst|tgz)$/i.test(path))item('Extraer… (ZIP, 7z, RAR)',()=>archive('extract',[path]));if(paths.length>1)item('Renombrar selección…',()=>bulkRename(paths));item('Deshacer · Ctrl+Z',undo);
     menu.style.maxHeight='calc(100vh - 24px)';menu.style.overflowY='auto';
   }
-  async function refreshDevices(){if(refreshing)return;refreshing=true;try{devices=checked(await api.deviceList()).devices;renderSB();}finally{refreshing=false;}}
+  let devicesDirty=false;
+  async function refreshDevices(){
+    devicesDirty=true;
+    if(refreshing)return;
+    refreshing=true;
+    try{
+      do{
+        devicesDirty=false;
+        devices=checked(await api.deviceList()).devices;
+        renderSB();
+      }while(devicesDirty);
+    }finally{refreshing=false;}
+  }
   function appendDevices(sidebar){
     const title=el('div','Unidades externas','st');title.append(button('↻',refreshDevices));sidebar.append(title);if(!devices.length){sidebar.append(el('div','Sin unidades externas','file-tools-device-empty'));return;}
     for(const device of devices){const row=el('div',undefined,'file-tools-device');row.append(button(`${device.name}${device.mounted?'':' · Montar'}`,async()=>{const r=device.mounted?device:checked(await api.deviceMount(device.id));await refreshDevices();if(r.path)await nav(r.path);}));if(device.mounted&&device.path)row.oncontextmenu=event=>window.showSbCtx?.(event,device.path);if(device.mounted)row.append(button('Desmontar',async()=>{if(!await uiConfirm(`¿Desmontar ${device.name}? Cierra primero sus archivos abiertos.`,{title:'Desmontar unidad',acceptLabel:'Desmontar'}))return;checked(await api.deviceUnmount(device.id));await refreshDevices();}));sidebar.append(row);}
   }
-  async function init(){await refreshDevices();addEventListener('focus',()=>refreshDevices().catch(showAppError));api.onDevicesChanged?.(()=>refreshDevices().catch(showAppError));}
+  async function init(){api.onDevicesChanged?.(()=>refreshDevices().catch(showAppError));addEventListener('focus',()=>refreshDevices().catch(showAppError));await refreshDevices();}
   window.FileTools={undo,trash,bulkRename,archive,context,appendDevices,refreshDevices,init};
 })();

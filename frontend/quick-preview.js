@@ -83,6 +83,14 @@
   }
 
   function clearContent(view) {
+    const video = view.content.querySelector('video');
+    if (video) {
+      video.pause(); video.removeAttribute('src'); video.load();
+    }
+    if (view.videoId) {
+      window.api.videoRelease(view.videoId).catch(console.warn);
+      view.videoId = null;
+    }
     const canvas = view.content.querySelector('canvas');
     if (canvas) { canvas.width = 1; canvas.height = 1; }
     view.content.replaceChildren();
@@ -185,6 +193,31 @@
       text.tabIndex = 0; text.textContent = result.content;
       text.setAttribute('aria-label', 'Contenido del archivo'); view.content.append(text);
       showStatus(view, result.truncated ? 'Se muestran los primeros 256 KiB. Abre el archivo completo con su aplicación.' : view.modal ? 'Vista previa de texto · UTF-8' : '');
+    } else if (result.kind === 'video') {
+      if (!view.modal) {
+        const play = node('button', 'quick-preview-open', 'Ver video en Tanatl');
+        play.type = 'button';
+        play.onclick = () => openLarge(request.path);
+        view.content.append(play); showStatus(view, '');
+        return;
+      }
+      const source = await window.api.videoPrepare(request.path);
+      if (!source?.ok) throw Error(source?.error || 'No se pudo abrir el video.');
+      if (!currentRequest(request)) {
+        await window.api.videoRelease(source.id);
+        return;
+      }
+      view.videoId = source.id;
+      const video = node('video', 'quick-preview-video');
+      video.controls = true; video.preload = 'metadata'; video.playsInline = true; video.tabIndex = 0;
+      video.setAttribute('aria-label', result.name);
+      video.addEventListener('error', () => {
+        if (!currentRequest(request) || view.videoId !== source.id) return;
+        clearContent(view);
+        showStatus(view, 'El visor no pudo decodificar este video. Puedes abrirlo con la aplicación predeterminada.', true);
+      });
+      video.src = source.url; view.content.append(video); showStatus(view, '');
+      view.title.textContent = 'Video · ' + result.name;
     } else if (result.kind === 'image' || result.kind === 'pdf') {
       if (result.kind === 'pdf') {view.page = result.page; view.pages = result.pages; setDetail(view, 'pages', String(view.pages));}
       await paintImage(result, request);
@@ -327,6 +360,8 @@
   }
 
   function handleLargeKey(event) {
+    const videoFocused = event.target?.closest?.('video');
+    if (videoFocused && !['Escape', 'Tab'].includes(event.key)) return true;
     event.stopPropagation();
     if (event.repeat && [' ', 'Spacebar'].includes(event.key)) {event.preventDefault(); return true;}
     if (['Escape', ' ', 'Spacebar'].includes(event.key)) {event.preventDefault(); closeLarge();}

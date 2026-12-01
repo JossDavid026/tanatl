@@ -2,6 +2,7 @@
 """Exercise the real Tauri/WebKit window using temporary files and an opt-in debug harness."""
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 import struct
@@ -88,7 +89,7 @@ def main():
         if shutil.which('magick'):
             subprocess.run(['magick','-size','48x32','-delay','10','xc:#a61b24','-size','48x32','-delay','10','xc:#d9ae54','-loop','0',str(files/'animation.gif')],check=True,timeout=10)
         if shutil.which('ffmpeg'):
-            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=red:s=64x48:r=1','-t','1','-threads','1','-c:v','mpeg4',str(files/'video.mp4')],check=True,timeout=10)
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=12','-t','3','-threads','1','-c:v','libx264','-movflags','+faststart',str(files/'video.mp4')],check=True,timeout=15)
         (files / 'evil&\"\'><img data-evil src=x onerror=\"window.__injected=1\">.txt').write_text('literal name')
         album = files / 'álbum.zip'
         with zipfile.ZipFile(album, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -137,6 +138,15 @@ def main():
         env = os.environ.copy()
         env.update(FLUENT_SMOKE_ROOT=str(root), FLUENT_SMOKE_REPORT=str(report))
         env.update(XDG_CONFIG_HOME=str(root/'xdg-config'), XDG_CACHE_HOME=str(root/'xdg-cache'), XDG_DATA_HOME=str(root/'xdg-data'))
+        applications = root / 'xdg-data/applications'
+        applications.mkdir(parents=True)
+        writer_script = root / 'open-fixture'
+        writer_script.write_text('#!/bin/sh\nprintf "%s" "$1" > ' + shlex.quote(str(files / '.mime-opened')) + '\n')
+        writer_script.chmod(0o700)
+        (applications / 'tanatl-test-open.desktop').write_text(
+            '[Desktop Entry]\nType=Application\nName=Tanatl MIME test\n'
+            f'Exec="{writer_script}" %f\n')
+        (files / 'mime-elegido.json').write_text('{"default": true}\n')
         # The cloud tab must never inherit an operator's real Drive/WebDAV profiles.
         configured_fixture = os.environ.get('FLUENT_CLOUD_FIXTURE_CONFIG')
         cloud_config = root / 'rclone.conf'

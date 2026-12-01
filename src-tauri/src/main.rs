@@ -3,6 +3,7 @@
 mod desktop;
 mod folder_watch;
 mod native_drag;
+mod video;
 mod windows;
 use desktop::take_file_requests;
 use folder_watch::watch_folders;
@@ -22,6 +23,7 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBui
 
 struct Runtime {
     core: Arc<ExplorerCore>,
+    videos: video::Videos,
     searches: Mutex<HashMap<String, Arc<AtomicBool>>>,
     photos: Mutex<HashMap<String, Value>>,
     next_photo: AtomicU64,
@@ -112,6 +114,22 @@ async fn backend_call(
             .unwrap()
             .remove(window.label())
             .unwrap_or(Value::Null));
+    }
+    if method == "videoPrepare" {
+        let path = args[0].as_str().unwrap_or_default().to_owned();
+        let label = window.label().to_owned();
+        let runtime = runtime.inner().clone();
+        let result =
+            tauri::async_runtime::spawn_blocking(move || runtime.videos.prepare(label, &path))
+                .await
+                .map_err(|e| e.to_string())?;
+        return Ok(result.unwrap_or_else(|error| json!({"ok":0,"error":error})));
+    }
+    if method == "videoRelease" {
+        if let Some(id) = args[0].as_str() {
+            runtime.videos.release(window.label(), Some(id));
+        }
+        return Ok(json!({"ok":1}));
     }
     let core = runtime.core.clone();
     let media = matches!(
@@ -316,6 +334,7 @@ fn main() {
     }
     let runtime = Arc::new(Runtime {
         core: Arc::new(core),
+        videos: video::Videos::default(),
         searches: Mutex::new(HashMap::new()),
         photos: Mutex::new(HashMap::new()),
         next_photo: AtomicU64::new(1),
@@ -392,6 +411,7 @@ fn main() {
                     .forget(window.label());
                 let runtime = window.state::<Arc<Runtime>>();
                 runtime.photos.lock().unwrap().remove(window.label());
+                runtime.videos.release(window.label(), None);
                 let prefix = format!("{}:", window.label());
                 runtime.searches.lock().unwrap().retain(|key, cancel| {
                     if key.starts_with(&prefix) {

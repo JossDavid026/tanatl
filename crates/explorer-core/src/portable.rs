@@ -305,7 +305,18 @@ pub(crate) fn call(method: &str, uri: &str) -> Result<Value, String> {
     }
     match method {
         "deviceMount" => {
-            let path = mount_uri(uri)?;
+            let selected = gio::VolumeMonitor::get()
+                .volumes()
+                .into_iter()
+                .find(|volume| {
+                    volume
+                        .activation_root()
+                        .is_some_and(|root| root.uri() == uri)
+                });
+            let path = match selected {
+                Some(volume) => mount_volume(&volume),
+                None => mount_uri(uri),
+            }?;
             Ok(json!({"ok":1,"path":path}))
         }
         "deviceUnmount" | "deviceEject" => unmount(uri),

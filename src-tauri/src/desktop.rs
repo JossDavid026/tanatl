@@ -65,6 +65,7 @@ pub(crate) fn install(app: &tauri::AppHandle, isolated: bool) -> Result<(), Stri
     watch!(connect_volume_removed);
     watch!(connect_volume_changed);
     watch!(connect_mount_added);
+    watch!(connect_mount_changed);
     watch!(connect_mount_removed);
     // GIO keeps its monitor singleton alive for the process. QA never takes the user's bus name.
     if isolated {

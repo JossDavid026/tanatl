@@ -114,8 +114,8 @@ const NetworkView=(()=>{
     if(state.state==='connected')return transfer({mountPath:state.path});
     if(state.state==='disconnecting')throw Error('La carpeta se está desconectando.');
     if(!loc.host||!['smb','sshfs'].includes(loc.type||'smb'))throw Error('Conecta este recurso en el sistema y vuelve a soltar los archivos.');
-    const needsPassword=loc.type!=='sshfs'&&loc.user;
-    const result=needsPassword?{code:'auth'}:await api.netMount(loc);
+    if(loc.type!=='sshfs')return openLegacyFolder(loc,transfer,true);
+    const result=await api.netMount(loc);
     if(result?.ok)return transfer(result);
     if(!['auth','denied','hostkey'].includes(result?.code))return checked(result);
     if(document.querySelector('.network-modal'))throw Error('Termina la conexión pendiente antes de iniciar otra.');
@@ -133,6 +133,26 @@ const NetworkView=(()=>{
     });
     document.getElementById('nPass').focus();
   }
+  function savedEndpoint(loc){
+    return servers.find(server=>server.type==='smb'&&server.host.toLowerCase()===loc.host.toLowerCase()
+      &&server.port===(loc.port||445)&&server.user===(loc.user||'')
+      &&(server.domain||'WORKGROUP')===(loc.domain||'WORKGROUP'));
+  }
+  async function openLegacyFolder(loc,action,copy=false){
+    const saved=savedEndpoint(loc);
+    const share=loc.share;
+    const result=saved
+      ?await api.netServerOpen(saved.id,share)
+      :(share&&loc.user?{code:'auth'}:await api.netMount(loc));
+    if(result?.ok)return action(result);
+    if(!['auth','account','pwexpired','denied','hostkey','wallet'].includes(result?.code))
+      return checked(result);
+    if(document.querySelector('.network-modal'))throw Error('Termina la conexión pendiente antes de iniciar otra.');
+    await showServerDialog(saved,action,{...loc,copy});
+    showNetFail(result);
+    document.getElementById('nPass')?.focus();
+  }
+
   function appendSidebar(box){
     for(const s of servers){const b=button('',()=>enter(focusedPane(),s),'si nr-shortcut');b.classList.toggle('a',ct()?.path===route(s.id));b.append(icon('server'),node('span','',s.name));box.append(b);}
   }
@@ -305,27 +325,29 @@ const NetworkView=(()=>{
   function refreshBadges(){
     for(const badge of document.querySelectorAll('.nr-card .nr-state'))badge.refreshState();
   }
-  return {root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult};
+  return {root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult,openLegacyFolder};
 })();
 
-async function showServerDialog(saved=null,onConnected=null){
+async function showServerDialog(saved=null,onConnected=null,legacy=null){
   const pane=focusedPane(),tab=tabOfPane(pane);
-  showNetDlg(saved);
-  const context=serverDialog={saved,pane,tab,origin:tab.path,onConnected};
+  showNetDlg(saved||legacy);
+  const context=serverDialog={saved,pane,tab,origin:tab.path,onConnected,legacy};
   document.getElementById('network-title').lastChild.textContent=saved?' Editar acceso al equipo':' Conectar un equipo';
-  document.querySelector('.network-modal > p').textContent='Abre el servidor como una carpeta. Dentro encontrarás los recursos disponibles para tu cuenta.';
-  const browse=document.getElementById('netBrowse');browse.textContent=onConnected?'Conectar y continuar':'Abrir equipo';
+  document.querySelector('.network-modal > p').textContent=legacy
+    ?'Conecta la carpeta «'+(legacy.share||legacy.name)+'». Puedes guardar su contraseña en el llavero.'
+    :'Abre el servidor como una carpeta. Dentro encontrarás los recursos disponibles para tu cuenta.';
+  const browse=document.getElementById('netBrowse');browse.textContent=legacy?.copy?'Conectar y copiar':onConnected?'Conectar y continuar':'Abrir equipo';
   const fields=document.createElement('div');fields.className='nr-options';
   fields.innerHTML='<div id="nr-key-field" hidden><label for="nr-identity">Llave SSH</label><select id="nr-identity"><option value="">Agente o llaves predeterminadas</option></select></div><label><input id="nr-wallet" type="checkbox"> Recordar contraseña en el llavero de este equipo</label><label for="nr-policy">Montaje</label><select id="nr-policy"><option value="open">Al abrir el equipo</option><option value="manual">Manual</option><option value="login">Al iniciar mi sesión</option></select>';
   document.getElementById('netPasswordHint').after(fields);
   document.getElementById('nr-wallet').checked=saved?.wallet===true;
   document.getElementById('nr-policy').value=saved?.policy||'open';
-  if(saved){
-    for(const id of ['nHost','nPort','nUser','nDomain'])document.getElementById(id).readOnly=true;
+  if(saved||legacy){
+    for(const id of ['nHost','nPort',...(saved?['nUser','nDomain']:[])])document.getElementById(id).readOnly=true;
     document.getElementById('nType').disabled=true;document.getElementById('netDiscover').hidden=true;
   }
   updateNetworkProtocol();
-  if(saved)document.getElementById('netDiscover').hidden=true;
+  if(saved||legacy)document.getElementById('netDiscover').hidden=true;
   try{
     const r=await api.netKeys();if(serverDialog!==context||!r.ok)return;
     const select=document.getElementById('nr-identity');
@@ -345,18 +367,20 @@ function connectServerDialog(){
     if(ssh&&loc.identity&&loc.pass)return netMsg('Deja la contraseña vacía para usar la llave SSH elegida.');
     if(loc.wallet&&!loc.pass&&!saved?.wallet)return netMsg('Escribe la contraseña que quieres guardar en el llavero.');
     if(loc.policy==='login'&&!ssh&&loc.user&&!loc.wallet)return netMsg('Para conectar esta cuenta al iniciar sesión, marca Recordar contraseña en el llavero.');
-    if(ssh)loc.share='/';
+    const share=ssh?'/':context.legacy?.share;
+    if(share)loc.share=share;
     const revision=networkShareRevision,valid=()=>active()&&serverDialog===context&&revision===networkShareRevision;
-    netMsg('Abriendo la raíz del equipo…');
+    netMsg(context.legacy?'Conectando la carpeta…':'Abriendo la raíz del equipo…');
     try{
       const reuse=saved&&!loc.pass&&networkIdentity(saved)===networkIdentity(loc)&&saved.identity===loc.identity;
-      const result=reuse?await api.netServerOpen(saved.id):await runNetworkRequest(ssh?'netMount':'netEnumShares',loc,valid);
+      const result=reuse?await api.netServerOpen(saved.id,ssh?null:share):await runNetworkRequest(share?'netMount':'netEnumShares',loc,valid);
       if(!valid())return;
       if(!result?.ok)return showNetFail(result);
+      if(loc.wallet&&loc.pass)netMsg('Guardando la contraseña en el llavero del escritorio…');
       const r=await api.netServerSave(loc);if(!valid())return;if(!r?.ok)return showNetFail(r);
-      NetworkView.rememberResult(r.server,result);
+      if(!context.legacy)NetworkView.rememberResult(r.server,result);
       await NetworkView.reload();if(!valid())return;clsMod();
-      if(context.onConnected){await context.onConnected().catch(showAppError);return;}
+      if(context.onConnected){await context.onConnected(result).catch(showAppError);return;}
       const {pane,tab,origin}=context;
       if(!panes.includes(pane)||tabOfPane(pane)!==tab||tab.path!==origin)return;
       if(ssh)await NetworkView.mounted(pane,r.server.id,result.mountPath);

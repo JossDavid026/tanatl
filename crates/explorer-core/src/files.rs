@@ -17,8 +17,9 @@ use std::{
 const IMAGES: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tif", "tiff", "avif", "heic", "heif",
 ];
-const VIDEOS: &[&str] = &[
-    "mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v", "mpg", "mpeg", "3gp",
+pub(crate) const VIDEOS: &[&str] = &[
+    "mp4", "avi", "mkv", "mov", "webm", "flv", "wmv", "m4v", "mpg", "mpeg", "3gp", "m2ts", "mts",
+    "ogv", "vob",
 ];
 
 pub(crate) fn call(
@@ -46,6 +47,7 @@ pub(crate) fn call(
         "openTerminal",
         "getAppsForFile",
         "openWith",
+        "setDefaultApp",
     ]
     .contains(&method)
     {
@@ -136,16 +138,37 @@ pub(crate) fn call(
         "permanentDelete" => operations::permanent_delete(core, args),
         "openFile" => {
             let p = absolute_existing(string_arg(args, 0)?)?;
-            run(Command::new("xdg-open").arg(p))?;
+            let mime = file_content_type(&p)?;
+            if let Some(app) = gio::AppInfo::default_for_type(&mime, false) {
+                launch_file(&app, &p)?;
+            } else {
+                run(Command::new("xdg-open").arg(p))?;
+            }
             Ok(json!({"ok":1}))
         }
         "openTerminal" => open_terminal(string_arg(args, 0)?),
-        "getAppsForFile" => apps_for_file(core, string_arg(args, 0)?),
-        "openWith" => {
+        "getAppsForFile" => apps_for_file(string_arg(args, 0)?),
+        "openWith" | "setDefaultApp" => {
             let path = absolute_existing(string_arg(args, 0)?)?;
             let desktop = string_arg(args, 1)?;
             valid_desktop(desktop)?;
-            run(Command::new("gtk-launch").args([desktop]).arg(path))?;
+            let app = gio::DesktopAppInfo::new(desktop)
+                .filter(|app| app.supports_files() || app.supports_uris())
+                .ok_or("Esta aplicación ya no está disponible para abrir archivos.")?;
+            if method == "setDefaultApp" {
+                let mime = file_content_type(&path)?;
+                app.set_as_default_for_type(&mime)
+                    .map_err(|e| format!("No se pudo guardar la aplicación predeterminada: {e}"))?;
+                if gio::AppInfo::default_for_type(&mime, false)
+                    .and_then(|app| app.id())
+                    .as_deref()
+                    != Some(desktop)
+                {
+                    return Err("La configuración de este escritorio tiene prioridad para este tipo de archivo.".into());
+                }
+            } else {
+                launch_file(app.upcast_ref(), &path)?;
+            }
             Ok(json!({"ok":1}))
         }
         _ => unreachable!(),
@@ -484,59 +507,60 @@ fn valid_desktop(id: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn apps_for_file(core: &ExplorerCore, path: &str) -> Result<Value, String> {
+fn file_content_type(path: &Path) -> Result<gio::glib::GString, String> {
+    gio::File::for_path(path)
+        .query_info(
+            "standard::content-type",
+            gio::FileQueryInfoFlags::NONE,
+            gio::Cancellable::NONE,
+        )
+        .map_err(|e| format!("No se pudo identificar el tipo de archivo: {e}"))?
+        .content_type()
+        .ok_or_else(|| "No se pudo identificar el tipo de archivo.".into())
+}
+
+fn launch_file(app: &gio::AppInfo, path: &Path) -> Result<(), String> {
+    app.launch(&[gio::File::for_path(path)], gio::AppLaunchContext::NONE)
+        .map_err(|e| format!("No se pudo abrir con {}: {e}", app.display_name()))
+}
+
+fn apps_for_file(path: &str) -> Result<Value, String> {
     let path = absolute_existing(path)?;
-    let mime = run(Command::new("xdg-mime")
-        .args(["query", "filetype"])
-        .arg(path))?;
-    if mime.is_empty() {
-        return Ok(json!([]));
-    }
-    let default = run(Command::new("xdg-mime").args(["query", "default", &mime]))?;
-    let associations = run(Command::new("gio").args(["mime", &mime]))?;
-    let mut ids = vec![default.clone()];
-    ids.extend(
-        associations
-            .lines()
-            .filter(|l| l.starts_with(char::is_whitespace))
-            .map(str::trim)
-            .filter(|l| l.ends_with(".desktop"))
-            .map(str::to_owned),
-    );
+    let mime = file_content_type(&path)?;
+    let default = gio::AppInfo::default_for_type(&mime, false);
+    let default_id = default.as_ref().and_then(|app| app.id());
     let mut seen = HashSet::new();
     let mut apps = Vec::new();
-    let mut dirs = vec![core.home_dir.join(".local/share/applications")];
-    dirs.extend(
-        [
-            "/usr/local/share/applications",
-            "/usr/share/applications",
-            "/var/lib/flatpak/exports/share/applications",
-            "/var/lib/snapd/desktop/applications",
-        ]
-        .map(PathBuf::from),
-    );
-    for desktop in ids {
-        if valid_desktop(&desktop).is_err() || !seen.insert(desktop.clone()) {
-            continue;
+    let mut add = |app: gio::AppInfo, associated: bool| {
+        let Some(id) = app.id() else { return };
+        if valid_desktop(&id).is_err()
+            || (!app.supports_files() && !app.supports_uris())
+            || (!associated && !app.should_show())
+            || !seen.insert(id.clone())
+        {
+            return;
         }
-        let content = dirs
-            .iter()
-            .find_map(|dir| fs::read_to_string(dir.join(&desktop)).ok())
-            .unwrap_or_default();
-        let property = |key: &str| {
-            content
-                .lines()
-                .find_map(|line| line.strip_prefix(key))
-                .unwrap_or("")
-                .to_owned()
-        };
-        let mut name = property("Name=");
-        if name.is_empty() {
-            name = desktop.trim_end_matches(".desktop").to_owned();
-        }
-        apps.push(json!({"name":name,"desktop":desktop,"exec":property("Exec="),"isDefault":desktop==default}));
+        apps.push(json!({
+            "name": app.display_name().as_str(),
+            "desktop": id.as_str(),
+            "isDefault": Some(&id) == default_id.as_ref(),
+            "associated": associated,
+        }));
+    };
+    for app in default.into_iter().chain(gio::AppInfo::all_for_type(&mime)) {
+        add(app, true);
     }
-    Ok(json!(apps))
+    let mut installed = gio::AppInfo::all();
+    installed.sort_by_cached_key(|app| app.display_name().to_lowercase());
+    for app in installed {
+        add(app, false);
+    }
+    Ok(json!({
+        "ok": 1,
+        "mime": mime.as_str(),
+        "description": gio::content_type_get_description(&mime).as_str(),
+        "apps": apps,
+    }))
 }
 
 #[cfg(test)]

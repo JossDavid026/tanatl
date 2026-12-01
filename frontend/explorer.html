@@ -975,7 +975,7 @@ function buildContent(pane){
       const data=`data-name="${escAttr(e.name)}" data-path="${escAttr(e.path)}" data-isdir="${e.isDirectory?1:0}"${isResult?` title="${escAttr(e.searchLoc+' › '+e.name)}"`:''}`;
       // External drops (from Nemo/desktop) onto a folder tile still use HTML5 DnD.
       const dropAttr=e.isDirectory?`ondragover="dov(event)" ondragleave="dlv(event)" ondrop="drp(event,'${p}')"`:''
-      const click=`onclick="event.stopPropagation();sel(event,'${p}')" ondblclick="openItem('${p}',${!!e.isDirectory},${!!e.isImage})" oncontextmenu="showCtx(event,'${p}',${!!e.isDirectory},${!!e.isImage},${!!e.isVideo})"${e.isDirectory?` onauxclick="if(event.button===1){event.preventDefault();addTab('${p}')}"`:''}`;
+      const click=`onclick="event.stopPropagation();sel(event,'${p}')" ondblclick="openItem('${p}',${!!e.isDirectory})" oncontextmenu="showCtx(event,'${p}',${!!e.isDirectory},${!!e.isImage},${!!e.isVideo})"${e.isDirectory?` onauxclick="if(event.button===1){event.preventDefault();addTab('${p}')}"`:''}`;
       const hasThumb=e.isImage||e.isVideo;
       const cachedUrl=hasThumb?thumbCache[e.path]:null;
       // NOTE: no loading="lazy" — we lazy-load via IntersectionObserver already, and lazy + the
@@ -1148,7 +1148,7 @@ function moveCursor(dir,extend){
 function openCursor(){
   const t=ct();
   const entry=t?.filtered.find(item=>item.path===t.cursor)||selectedEntries(t)[0]||t?.filtered[0];
-  if(entry)openItem(entry.path,entry.isDirectory,entry.isImage);
+  if(entry)openItem(entry.path,entry.isDirectory);
 }
 function syncSelectionCSS(pane){
   pane=pane||focusedPane();const t=tabOfPane(pane);if(!t)return;
@@ -1207,16 +1207,14 @@ setInterval(async()=>{
 },10000);
 
 // ═══ ACTIONS ═══
-function openItem(path,isDir,isImage){
-  if(isDir)nav(path);
-  else if(isImage){
-    // Pass sorted image list from this exact filtered view
-    const t=ct();
-    const sortedPaths=t.filtered.filter(e=>e.isImage).map(e=>e.path);
-    api.openPhotos(t.path,path,sortedPaths);
-  }
-  else if(/\.zip$/i.test(path))ZipPhotos.open(path).catch(showAppError);
-  else api.openFile(path);
+function openItem(path,isDir){
+  if(isDir)return nav(path);
+  return api.openFile(path);
+}
+function openInPhotos(path){
+  const tab=ct();
+  const paths=tab.filtered.filter(entry=>entry.isImage).map(entry=>entry.path);
+  return api.openPhotos(tab.path,path,paths);
 }
 function openPhotosGallery(){api.openPhotos(ct().path,'',[])}
 function goBack(){const t=ct();if(t&&t.hi>0){t.hi--;nav(t.hist[t.hi],false)}}
@@ -1425,7 +1423,7 @@ function updateNetworkProtocol(){
   document.getElementById('netDomain').hidden=ssh;document.getElementById('netDiscover').hidden=ssh;
   document.getElementById('netUserLabel').textContent=ssh?'Usuario SSH':'Usuario (vacío para entrar como invitado)';
   document.getElementById('netPasswordHint').textContent=ssh?'Sin contraseña se usarán tus llaves SSH o tu agente. La contraseña no se guarda.':'La contraseña se usa para esta conexión y no se guarda.';
-  if(serverDialog){document.getElementById('netPasswordHint').textContent=ssh?'Puedes elegir una llave o usar tu agente SSH.':'Las carpetas compartidas aparecerán juntas en la raíz del NAS.';const keys=document.getElementById('nr-key-field');if(keys)keys.hidden=!ssh;}
+  if(serverDialog){document.getElementById('netPasswordHint').textContent=serverDialog.legacy?'Marca la opción de abajo para guardar la contraseña.':ssh?'Puedes elegir una llave o usar tu agente SSH.':'Las carpetas compartidas aparecerán juntas en la raíz del NAS.';const keys=document.getElementById('nr-key-field');if(keys)keys.hidden=!ssh;}
   document.getElementById('nPass').placeholder=ssh?'Opcional si usas una llave SSH':'';
 }
 function changeNetworkProtocol(){
@@ -1559,13 +1557,22 @@ async function mountNet(i){
   const state=NetworkManagement.statusFor(loc);
   if(state.state==='connected'){await nav(state.path);return;}
   if(state.state==='disconnecting')return;
-  if(loc.user||loc.type==='sshfs'){
-    showNetDlg(loc,i);netMsg(loc.type==='sshfs'?'Pulsa Ver carpetas para conectar con tus llaves SSH, o introduce una contraseña.':'Introduce tu contraseña y pulsa Ver carpetas para volver a conectar.');document.getElementById('nPass').focus();return;
+  if(loc.type==='sshfs'){
+    showNetDlg(loc,i);
+    netMsg('Pulsa Ver carpetas para conectar con tus llaves SSH, o introduce una contraseña.');
+    document.getElementById('nPass').focus();
+    return;
   }
-  const result=await api.netMount(loc);
-  if(result?.ok){loc.mountPath=result.mountPath;await api.saveCfg('networks',netLoc);await NetworkManagement.refresh();await nav(result.mountPath);}
-  else if(result?.code==='auth'||result?.code==='account'){showNetDlg(loc,i);showNetFail(result);}
-  else showAppError('No se pudo conectar a '+(loc.name||loc.host)+': '+(result?.error||''));
+  if(!loc.host||!['smb','sshfs'].includes(loc.type||'smb'))
+    return showAppError('Conecta este recurso de red desde el sistema para abrirlo.');
+  try{
+    await NetworkView.openLegacyFolder(loc,async result=>{
+      loc.mountPath=result.mountPath;
+      await api.saveCfg('networks',netLoc);
+      await NetworkManagement.refresh();
+      await nav(result.mountPath);
+    });
+  }catch(error){showAppError(error);}
 }
 
 // ═══ DRAG & DROP (pane-aware) ═══
@@ -1707,14 +1714,16 @@ api.onNativeDrag(event=>{
 
 // ═══ CONTEXT MENU ═══
 function showCtx(ev,path,isDir,isImage,isVideo){ev.preventDefault();ev.stopPropagation();const m=document.getElementById('ctx');let h='';
-h+=`<button class="ci" onclick="openItem('${esc(path)}',${isDir},${isImage});hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
+h+=`<button class="ci" onclick="openItem('${esc(path)}',${isDir});hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
 if(isDir)h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${DvgIcons.action('add')} Abrir en nueva pestaña</button>`;
 if(isDir)h+=`<button class="ci" onclick="openInNewWindow('${esc(path)}')">${DvgIcons.action('window')} Abrir en nueva ventana</button>`;
 if(!isDir)h+=`<button class="ci" onclick="previewItem('${esc(path)}',true);hideCtx()">${DvgIcons.action('eye')} Vista previa grande <span style="margin-left:auto">Espacio</span></button>`;
 h+=`<button class="ci" onclick="previewItem('${esc(path)}');hideCtx()">${DvgIcons.action('details')} Panel de vista previa y detalles <span style="margin-left:auto">Alt+P</span></button>`;
 if(ct().search.trim()&&ct().filtered.some(entry=>entry.path===path))
   h+=`<button class="ci" onclick="openResultLocation('${esc(path)}').catch(showAppError)">${DvgIcons.action('folder')} Mostrar en su carpeta</button>`;
-if(isImage)h+=`<button class="ci" onclick="openItem('${esc(path)}',false,true);hideCtx()">${DvgIcons.action('image')} Ver en Fotos</button>`;
+if(isImage)h+=`<button class="ci" onclick="openInPhotos('${esc(path)}');hideCtx()">${DvgIcons.action('image')} Ver en Fotos</button>`;
+if(!isDir&&isVideo)h+=`<button class="ci" onclick="previewItem('${esc(path)}',true);hideCtx()">${DvgIcons.action('eye')} Ver video en Tanatl</button>`;
+if(!isDir&&/\.zip$/i.test(path))h+=`<button class="ci" onclick="hideCtx();ZipPhotos.open('${esc(path)}').catch(showAppError)">${DvgIcons.action('image')} Ver fotos del ZIP</button>`;
 h+=`<button class="ci" onclick="api.openTerminal('${esc(isDir?path:parentFolder(path))}');hideCtx()">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
 h+='<div class="csp"></div>';
 h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'cut'});hideCtx()">${DvgIcons.action('cut')} Cortar</button>`;
@@ -1759,13 +1768,59 @@ async function openResultLocation(path){
 async function showProps(p){hideCtx();const r=await api.stat(p);if(r.ok){const s=r.stats;await uiAlert(`Ruta: ${p}\nTamaño: ${fmt(s.size)}\nCreado: ${s.created?.split('T')[0]||'N/A'}\nModificado: ${s.modified?.split('T')[0]||'N/A'}\nPermisos: ${s.permissions}`)}}
 async function addFavP(p){hideCtx();if(await NetworkView.pinPath(p))return;if(!bm.favourites.includes(p)){bm.favourites.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
 async function addBmP(p){if(!bm.bookmarks.includes(p)){bm.bookmarks.push(p);await api.saveCfg('bookmarks',bm);renderSB()}hideCtx()}
-async function showOpenWith(p){
-  hideCtx();const apps=await api.getAppsForFile(p);
-  if(!apps.length){showAppError('No se encontraron aplicaciones para este tipo de archivo');return}
-  const m=document.getElementById('ctx');let h='<div style="padding:6px 16px;font-size:11px;color:var(--t3);font-weight:600">ABRIR CON</div>';
-  for(const app of apps){h+=`<button class="ci" onclick="api.openWith('${esc(p)}','${esc(app.desktop)}');hideCtx()">${app.isDefault?DvgIcons.action('star'):''} ${escAttr(app.name)}</button>`}
-  h+=`<div class="csp"></div><button class="ci" onclick="api.openFile('${esc(p)}');hideCtx()">${DvgIcons.action('open')} Aplicación predeterminada</button>`;
-  m.innerHTML=h;m.style.display='block'}
+async function showOpenWith(path){
+  hideCtx();
+  const previousFocus=document.activeElement;
+  try{
+    const {mime,description,apps}=await api.getAppsForFile(path);
+    if(!apps.length)return showAppError('No hay aplicaciones instaladas que puedan recibir archivos.');
+    if(document.getElementById('open-with-dialog'))return;
+    const dialog=document.createElement('dialog');
+    dialog.id='open-with-dialog';dialog.className='modal file-tools-dialog';
+    dialog.setAttribute('aria-labelledby','open-with-title');
+    dialog.innerHTML=`<h2 id="open-with-title">Abrir con</h2>
+      <p id="open-with-file"></p>
+      <label for="open-with-app">Aplicación para este tipo de archivo</label>
+      <select id="open-with-app"></select>
+      <p id="open-with-status" class="file-tools-status" role="status"></p>
+      <div class="mbtns">
+        <button type="button" class="mbtn s" data-action="close">Cerrar</button>
+        <button type="button" class="mbtn s" data-action="default">Establecer como predeterminada</button>
+        <button type="button" class="mbtn p" data-action="open">Abrir una vez</button>
+      </div>`;
+    dialog.querySelector('#open-with-file').textContent=`${path.split('/').pop() || path} · ${description} (${mime})`;
+    const select=dialog.querySelector('select'),status=dialog.querySelector('#open-with-status');
+    for(const [associated,label] of [[true,'Aplicaciones asociadas'],[false,'Otras aplicaciones instaladas']]){
+      const group=document.createElement('optgroup');group.label=label;
+      for(const app of apps.filter(app=>app.associated===associated)){
+        const option=new Option(app.name+(app.isDefault?' (predeterminada)':''),app.desktop);
+        group.append(option);
+      }
+      if(group.children.length)select.append(group);
+    }
+    dialog.addEventListener('close',()=>{dialog.remove();if(previousFocus?.isConnected)previousFocus.focus();});
+    dialog.querySelector('[data-action="close"]').onclick=()=>dialog.close();
+    const update=async method=>{
+      const buttons=[...dialog.querySelectorAll('button[data-action="default"],button[data-action="open"]')];
+      const selected=select.value;
+      select.disabled=true;buttons.forEach(button=>button.disabled=true);status.textContent='';
+      try{
+        const result=await api[method](path,selected);
+        if(!result?.ok)throw Error(result?.error||'No se pudo completar la operación.');
+        if(method==='openWith')return dialog.close();
+        for(const option of select.options){
+          const app=apps.find(app=>app.desktop===option.value);
+          option.textContent=app.name+(option.value===selected?' (predeterminada)':'');
+        }
+        status.textContent='Se guardó la aplicación predeterminada para '+mime+'.';
+      }catch(error){status.textContent=error.message||String(error);}
+      finally{select.disabled=false;buttons.forEach(button=>button.disabled=false);}
+    };
+    dialog.querySelector('[data-action="default"]').onclick=()=>update('setDefaultApp');
+    dialog.querySelector('[data-action="open"]').onclick=()=>update('openWith');
+    document.body.append(dialog);dialog.showModal();select.focus();
+  }catch(error){showAppError(error);}
+}
 
 // ═══ KEYBOARD ═══
 let fxIsFS=false;
