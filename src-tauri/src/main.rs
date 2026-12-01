@@ -3,6 +3,7 @@
 mod desktop;
 mod folder_watch;
 mod native_drag;
+mod terminal;
 mod video;
 mod windows;
 use desktop::take_file_requests;
@@ -114,6 +115,13 @@ async fn backend_call(
             .unwrap()
             .remove(window.label())
             .unwrap_or(Value::Null));
+    }
+    if method == "openTerminal" {
+        let path = args[0].as_str().unwrap_or_default().to_owned();
+        let toggle = args[1].as_bool().unwrap_or(false);
+        return Ok(terminal::open(&window, path, toggle)
+            .await
+            .unwrap_or_else(|error| json!({"ok":0,"error":error})));
     }
     if method == "videoPrepare" {
         let path = args[0].as_str().unwrap_or_default().to_owned();

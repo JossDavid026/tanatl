@@ -173,6 +173,7 @@ let thumbCache=createUrlCache();
 // and points at one tab. The focused pane is what the toolbar/keyboard/clipboard act on.
 let panes=[];          // [{tabId, el, hdrEl, io, imgMap, pending:Set, flushTmr}]
 let focusedPaneIdx=0;
+let terminalVisible=false;
 let splitOn=false;
 function focusedPane(){return panes[focusedPaneIdx]||panes[0]}
 function tabOfPane(pane){return pane?tabs.find(t=>t.id===pane.tabId):undefined}
@@ -187,6 +188,11 @@ function fileCategory(e){if(e.isDirectory)return'Carpetas';if(e.isImage)return'I
 
 async function init(){
   api.onFolderChanged(folderChanged);
+  api.onTerminalState(state=>{
+    terminalVisible=state.visible;
+    document.getElementById('terminal-here')?.setAttribute('aria-pressed',String(terminalVisible));
+    if(state.error)showAppError(state.error);
+  });
   wireSearch(); // install the streaming-search IPC listeners once
   qp=await api.quickPaths();
   settings=await api.loadCfg('settings',{theme:'dvg'});
@@ -454,7 +460,7 @@ function renderTB(){
     <button class="tb" onclick="newFolder()">${DvgIcons.action('folder')} Nueva carpeta</button><div class="sp"></div>
     <button class="tb" title="Cortar" aria-label="Cortar" onclick="copySelection('cut').catch(showAppError)">${DvgIcons.action('cut')}</button><button class="tb" title="Copiar" aria-label="Copiar" onclick="copySelection('copy').catch(showAppError)">${DvgIcons.action('copy')}</button><button class="tb" aria-label="Pegar" onclick="pasteHere().catch(showAppError)">${DvgIcons.action('paste')} Pegar</button>
     <button class="tb" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" onclick="FileTools.undo().catch(showAppError)">${DvgIcons.action('back')}</button><button class="tb" title="Renombrar" aria-label="Renombrar" onclick="renameSel()">${DvgIcons.action('rename')}</button><button class="tb" title="Mover a la papelera" aria-label="Mover a la papelera" onclick="deleteSel()">${DvgIcons.action('trash')}</button><div class="sp"></div>
-    <button class="tb" id="terminal-here" title="Abrir terminal aquí (Mayús+F4)" aria-label="Abrir terminal aquí" aria-keyshortcuts="Shift+F4" onclick="openTerminalHere()">${DvgIcons.action('terminal')} Terminal</button>
+    <button class="tb" id="terminal-here" title="Terminal integrada (F4)" aria-label="Terminal integrada" aria-keyshortcuts="F4 Shift+F4" aria-pressed="${terminalVisible}" onclick="openTerminalHere(undefined,true)">${DvgIcons.action('terminal')} Terminal</button>
     <button class="tb" onclick="openPhotosGallery()">${DvgIcons.action('image')} Fotos</button>
     <button class="tb${splitOn?' a':''}" onclick="toggleSplit()" title="Dos paneles lado a lado">${DvgIcons.action('split')} Dividir</button><div style="flex:1"></div>
     <button class="tb" id="preview-toggle" onclick="togglePreviewPane()" title="Panel de vista previa (Alt+P)" aria-controls="quick-preview" aria-expanded="${QuickPreview.isOpen()}">${DvgIcons.action('details')} Vista previa</button><div class="sp"></div>
@@ -1211,9 +1217,10 @@ function openItem(path,isDir){
   if(isDir)return nav(path);
   return api.openFile(path);
 }
-function openTerminalHere(path=ct()?.path){
+function openTerminalHere(path=ct()?.path,toggle=false){
   hideCtx();
-  if(path?.startsWith('/')&&!NetworkView.isPage(path))return api.openTerminal(path).catch(showAppError);
+  if(toggle&&terminalVisible||path?.startsWith('/')&&!NetworkView.isPage(path))
+    return api.openTerminal(path||'',toggle).catch(showAppError);
 }
 function openInPhotos(path){
   const tab=ct();
@@ -1623,7 +1630,7 @@ function wirePane(pane){
       event.target.closest('button,input,textarea,select,[contenteditable]'))return;
     event.preventDefault();
     const menu=document.getElementById('ctx');
-    menu.innerHTML=`<button class="ci" onclick="openTerminalHere('${esc(path)}')">${DvgIcons.action('terminal')} Abrir terminal aquí ${ctxHint('Mayús+F4')}</button>`;
+    menu.innerHTML=`<button class="ci" onclick="openTerminalHere('${esc(path)}')">${DvgIcons.action('terminal')} Abrir terminal aquí </button>`;
     placeCtx(menu,event);
   });
   el.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy';clearDropHi();NetworkView.dropTarget(e.target)?.classList.add('dov');});
@@ -1850,9 +1857,9 @@ document.addEventListener('keydown',e=>{
   if(e.key==='F3'||(e.ctrlKey&&(e.key==='f'||e.key==='F'))){e.preventDefault();const s=document.getElementById('searchBox');if(s){s.focus();s.select();}return;}
   if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key.toLowerCase()==='p'){e.preventDefault();togglePreviewPane();return;}
   if(e.target.closest?.('#quick-preview'))return; // preserve text selection and native keys inside the side panel
-  if(e.key==='F4'&&e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!inEditable){
+  if(e.key==='F4'&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!inEditable){
     e.preventDefault();
-    if(!e.repeat)openTerminalHere();
+    if(!e.repeat)openTerminalHere(undefined,true);
     return;
   }
   if(e.key==='F5'&&(!inEditable||e.target.id==='searchBox')){e.preventDefault();refreshPane().catch(showAppError);return;}

@@ -137,6 +137,7 @@
       return invoke('take_open_requests');
     },
     onDevicesChanged: cb => subscribe('fx:devices-changed',cb),
+    onTerminalState: cb => subscribe('fx:terminal-state',cb),
     takeFileRequests: () => invoke('take_file_requests'),
     onFileRequests: cb => subscribe('fx:file-requests',cb),
     onOpenPaths: cb => subscribe('fx:open-paths', cb),

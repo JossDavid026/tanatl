@@ -8,9 +8,8 @@ pub(crate) mod operations;
 use std::{
     collections::HashSet,
     fs::{self, Metadata},
-    io,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::SystemTime,
 };
 
@@ -44,7 +43,6 @@ pub(crate) fn call(
         "trash",
         "permanentDelete",
         "openFile",
-        "openTerminal",
         "getAppsForFile",
         "openWith",
         "setDefaultApp",
@@ -146,7 +144,6 @@ pub(crate) fn call(
             }
             Ok(json!({"ok":1}))
         }
-        "openTerminal" => open_terminal(string_arg(args, 0)?),
         "getAppsForFile" => apps_for_file(string_arg(args, 0)?),
         "openWith" | "setDefaultApp" => {
             let path = absolute_existing(string_arg(args, 0)?)?;
@@ -461,39 +458,6 @@ pub(crate) fn run(command: &mut Command) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
-fn open_terminal(path: &str) -> Result<Value, String> {
-    let path = absolute_existing(path)?;
-    if !path.is_dir() {
-        return Err("La ubicación de la terminal debe ser una carpeta".into());
-    }
-    for (program, flag) in [
-        ("kitty", "--directory"),
-        ("konsole", "--workdir"),
-        ("gnome-terminal", "--working-directory"),
-        ("xfce4-terminal", "--working-directory"),
-        ("mate-terminal", "--working-directory"),
-    ] {
-        match Command::new(program)
-            .arg(flag)
-            .arg(&path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(json!({"ok":1}));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("No se pudo abrir la terminal: {e}")),
-        }
-    }
-    Err("No hay una terminal compatible instalada".into())
 }
 
 fn valid_desktop(id: &str) -> Result<(), String> {

@@ -3702,7 +3702,7 @@ dependencies = [
 
 [[package]]
 name = "tanatl"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "explorer-core",
  "getrandom 0.4.3",

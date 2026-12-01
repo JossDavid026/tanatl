@@ -83,7 +83,7 @@ Requiere Linux, Rust/Cargo y Node.js 22+ para las herramientas de compilación.
 Arch/CachyOS:
 
 ```sh
-sudo pacman -S --needed base-devel webkit2gtk-4.1
+sudo pacman -S --needed base-devel webkit2gtk-4.1 vte3
 npm ci
 npm start
 ```
@@ -91,7 +91,7 @@ npm start
 Debian 13/Ubuntu compatibles:
 
 ```sh
-sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libvte-2.91-dev libssl-dev
 npm ci
 npm start
 ```
