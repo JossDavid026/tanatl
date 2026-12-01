@@ -147,6 +147,14 @@ def main():
             '[Desktop Entry]\nType=Application\nName=Tanatl MIME test\n'
             f'Exec="{writer_script}" %f\n')
         (files / 'mime-elegido.json').write_text('{"default": true}\n')
+        (files / 'nested/Terminal con espacios').mkdir()
+        commands = root / 'bin'
+        commands.mkdir()
+        terminal = commands / 'kitty'
+        terminal.write_text('#!/bin/sh\n[ "$1" = "--directory" ] && cd -- "$2" || exit 1\n'
+                            'pwd >> ' + shlex.quote(str(files / '.terminal-opened')) + '\n')
+        terminal.chmod(0o700)
+        env['PATH'] = str(commands) + os.pathsep + env.get('PATH', '')
         # The cloud tab must never inherit an operator's real Drive/WebDAV profiles.
         configured_fixture = os.environ.get('FLUENT_CLOUD_FIXTURE_CONFIG')
         cloud_config = root / 'rclone.conf'
