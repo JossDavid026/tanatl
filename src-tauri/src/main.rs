@@ -22,6 +22,8 @@ use std::{
 };
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+const NEW_WINDOW_ARG: &str = "--new-window";
+
 struct Runtime {
     core: Arc<ExplorerCore>,
     videos: video::Videos,
@@ -32,6 +34,16 @@ struct Runtime {
     // Decode at most one media batch at a time, even across Photos windows.
     media_gate: Arc<tauri::async_runtime::Mutex<()>>,
     cache_gate: Arc<tauri::async_runtime::Mutex<()>>,
+}
+
+impl Runtime {
+    fn open_window(&self, app: &tauri::AppHandle, folder: &str) -> Result<String, String> {
+        windows::open_secondary(
+            app,
+            self.next_window.fetch_add(1, Ordering::Relaxed),
+            folder,
+        )
+    }
 }
 
 /// Carpetas pedidas desde fuera (xdg-open, «Abrir carpeta», el lanzador) que la
@@ -292,11 +304,7 @@ fn open_window(
     runtime: State<'_, Arc<Runtime>>,
     folder: String,
 ) -> Result<String, String> {
-    windows::open_secondary(
-        &app,
-        runtime.next_window.fetch_add(1, Ordering::Relaxed),
-        &folder,
-    )
+    runtime.open_window(&app, &folder)
 }
 
 // Integration harness exists only in debug or explicitly opted-in qa builds, with files isolated by scripts/smoke.py.
@@ -358,17 +366,29 @@ fn main() {
     #[cfg(not(any(debug_assertions, feature = "qa")))]
     let isolated = false;
     let builder = tauri::Builder::default();
-    // Una sola instancia: otra llamada (p. ej. xdg-open de una carpeta) pasa sus
-    // rutas a la ventana abierta y termina. Sin rutas, abre la carpeta personal.
+    // El lanzador (sin argumentos) y --new-window abren otra ventana. Las
+    // peticiones de carpetas de otras aplicaciones conservan su apertura en pestañas.
     let builder = if isolated {
         builder
     } else {
         builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            let (mut folders, devices) = split_args(argv.into_iter().skip(1), Path::new(&cwd));
+            let mut args = argv.into_iter().skip(1).peekable();
+            let new_window = args.peek().is_none_or(|arg| arg == NEW_WINDOW_ARG);
+            let (mut folders, devices) = split_args(args, Path::new(&cwd));
             if folders.is_empty() && devices.is_empty() {
                 folders.extend(std::env::var("HOME").ok());
             }
-            if !folders.is_empty() {
+            if new_window {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let runtime = handle.state::<Arc<Runtime>>();
+                    for folder in folders {
+                        if let Err(error) = runtime.open_window(&handle, &folder) {
+                            eprintln!("No se pudo abrir una ventana de Tanatl: {error}");
+                        }
+                    }
+                });
+            } else if !folders.is_empty() {
                 app.state::<OpenRequests>()
                     .0
                     .lock()
