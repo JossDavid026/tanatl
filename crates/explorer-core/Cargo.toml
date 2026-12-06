@@ -14,7 +14,7 @@ dirs = "7"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
 trash = "5"
-rustix = { version = "1", features = ["fs", "process", "param"] }
+rustix = { version = "1", features = ["fs", "process", "param", "thread"] }
 url = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "ico", "tiff"] }
 base64 = "0.22"

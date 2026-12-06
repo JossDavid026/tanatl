@@ -165,30 +165,61 @@ async fn backend_call(
         return Ok(json!({"ok":1}));
     }
     if method == "conversionCapabilities" {
-        return Ok(explorer_core::conversion::capabilities());
+        let core = runtime.core.clone();
+        let video = args[0].as_str() == Some("video");
+        return tauri::async_runtime::spawn_blocking(move || {
+            if video {
+                explorer_core::conversion::video_engines(&core.resources)
+            } else {
+                explorer_core::conversion::capabilities()
+            }
+        })
+        .await
+        .map_err(|e| e.to_string());
     }
-    if method == "convertFiles" {
+    if matches!(method.as_str(), "convertFiles" | "checkConversion") {
+        let check = method == "checkConversion";
         let id = args[0].as_u64().ok_or("Falta el identificador")?;
         let request: explorer_core::conversion::Request =
             serde_json::from_value(args[1].clone())
                 .map_err(|e| format!("Conversión inválida: {e}"))?;
         request.validate()?;
         let core = runtime.core.clone();
-        let run = runtime
-            .tasks
-            .start(window.label(), id, "convert", request.destination())?;
+        let run = runtime.tasks.start(
+            window.label(),
+            id,
+            if check { "conversionCheck" } else { "convert" },
+            request.destination(),
+        )?;
         let _ = window.app_handle().emit("fx:tasks-changed", ());
         let result = tauri::async_runtime::spawn_blocking(move || {
-            let paths = request.paths();
-            let result = core
-                .resources
-                .acquire_conversion(&paths, &run.cancel)
-                .and_then(|_permit| {
+            if check {
+                let result = explorer_core::conversion::check_selection(
+                    &request,
+                    &core.resources,
+                    &run.cancel,
+                    |done, total| {
+                        run.running();
+                        run.conversion_progress(done, total, None);
+                    },
+                );
+                run.finish(
+                    result.as_ref().map(|_| ()).map_err(String::as_str),
+                    run.cancel.load(Ordering::Relaxed),
+                    None,
+                    true,
+                );
+                return result;
+            }
+            let result = explorer_core::conversion::run_managed(
+                &request,
+                &core.resources,
+                &run.cancel,
+                |done, total, percent| {
                     run.running();
-                    explorer_core::conversion::run(&request, &run.cancel, |done, total, percent| {
-                        run.conversion_progress(done, total, percent);
-                    })
-                });
+                    run.conversion_progress(done, total, percent);
+                },
+            );
             let cancelled = result.as_ref().map_or_else(
                 |_| run.cancel.load(Ordering::Relaxed),
                 |report| report.cancelled,

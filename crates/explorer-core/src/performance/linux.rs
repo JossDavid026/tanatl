@@ -16,6 +16,7 @@ pub struct Hardware {
     pub available_mib: Option<u64>,
     pub memory_limit_mib: Option<u64>,
     pub load: Option<f64>,
+    pub cpu_pressure: Option<f64>,
     pub memory_pressure: Option<f64>,
     pub io_pressure: Option<f64>,
     pub on_battery: Option<bool>,
@@ -72,6 +73,7 @@ fn apply_cgroups(hw: &mut Hardware, leaf: &Path, root: &Path) {
         }
     }
     for (name, field) in [
+        ("cpu.pressure", &mut hw.cpu_pressure),
         ("memory.pressure", &mut hw.memory_pressure),
         ("io.pressure", &mut hw.io_pressure),
     ] {
@@ -117,6 +119,7 @@ pub fn sample() -> Hardware {
         total_mib: meminfo(&mem, "MemTotal:"),
         available_mib: meminfo(&mem, "MemAvailable:"),
         load: read("/proc/loadavg").and_then(|s| s.split_whitespace().next()?.parse().ok()),
+        cpu_pressure: read("/proc/pressure/cpu").as_deref().and_then(psi),
         memory_pressure: read("/proc/pressure/memory").as_deref().and_then(psi),
         io_pressure: read("/proc/pressure/io").as_deref().and_then(psi),
         ..Default::default()

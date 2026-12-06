@@ -925,6 +925,50 @@
         (await api.taskList()).tasks.some(task=>task.kind==='convert'&&task.state==='completed'&&task.itemsDone===2&&task.itemsTotal===2));
       await visualClose();
     }
+    if((await api.conversionCapabilities()).documents){
+      const path=productDir+'/informe.odt';
+      await pickPowerContext(path,[path],'Convertir archivos…');
+      await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Motor previsto · LibreOffice aislado'),'document converter');
+      clickTool('Iniciar conversión');
+      await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes('informe.pdf'),'document export',300);
+      check('Isolated document conversion from the explorer creates a PDF and keeps the original',
+        (await api.stat(productDir+'/informe.pdf')).stats.size>100 && (await api.stat(path)).ok===1);
+      await visualClose();
+    }
+    if((await api.conversionCapabilities()).audioVideo && (await api.stat(root+'/video.mp4')).ok===1){
+      await nav(root);
+      const path=root+'/video.mp4';
+      await pickPowerContext(path,[path],'Convertir archivos…');
+      const control=label=>[...document.querySelectorAll('.file-tools-fields label')].find(n=>n.firstChild.textContent===label)?.querySelector('select,input');
+      await waitFor(()=>control('Aceleración') && document.querySelector('.file-tools-body').textContent.includes('Motor previsto'),'video encoder probe');
+      const pick=(name,value)=>{const input=control(name);input.value=value;input.dispatchEvent(new Event('change'));};
+      pick('Perfil multimedia','Video 720p');pick('Aceleración','cpu');
+      check('Video preset previews the real CPU encoder and resolution',
+        control('Altura máxima en píxeles').value==='720'&&document.querySelector('.file-tools-body').textContent.includes('CPU · libx264'));
+      const profileName=document.querySelector('input[aria-label="Nombre del perfil"]');
+      profileName.closest('details').open=true;profileName.value='Prueba 720p';clickTool('Guardar perfil');
+      await waitFor(async()=>!!(await api.loadCfg('conversion-profiles',{}))['Prueba 720p'],'saved conversion profile');
+      clickTool('Iniciar conversión');
+      await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes('video (2).mp4'),'video CPU conversion');
+      check('Conversion through the video preset publishes a playable-sized file',(await api.stat(root+'/video (2).mp4')).stats.size>100);
+      await visualClose();
+      const native=await api.conversionCapabilities('video');
+      const encoder=native.engines?.find(e=>e.codec==='h264');
+      if(encoder){
+        const gpuPath=root+'/video gpu.mp4';
+        await pickPowerContext(gpuPath,[gpuPath],'Convertir archivos…');
+        await waitFor(()=>control('Aceleración') && !control('Aceleración').options[3].disabled,'verified GPU choices');
+        pick('Aceleración','manual'); pick('Codificador y dispositivo',encoder.id);
+        await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Motor previsto · '+encoder.encoder+' · '+encoder.device),'GPU selection probe');
+        check('Manual acceleration names the tested device before conversion',control('Codificador y dispositivo').value===encoder.id);
+        clickTool('Iniciar conversión');
+        await waitFor(()=>document.querySelector('.tools-conversion-results'),'GPU video conversion');
+        const gpuResult=document.querySelector('.tools-conversion-results').textContent;
+        if(!gpuResult.includes('video gpu (2).mp4')) throw Error('Resultado de FFmpeg · '+gpuResult);
+        check('Manual hardware encoder publishes a separate video',(await api.stat(root+'/video gpu (2).mp4')).stats.size>100);
+        await visualClose();
+      }
+    }
     await nav(root);
     const listSize=await api.loadCfg('smoke-list-size',12000);
     timings.listingEntries=listSize;
@@ -957,12 +1001,16 @@
     clickTool('Personalizado');
     await waitFor(()=>hasToolText('Trabajadores de CPU'),'custom resource fields');
     const customFields=[...document.querySelectorAll('.file-tools-dialog input')];
-    customFields[0].value='1';customFields[3].value='4';customFields[7].checked=false;
+    customFields[0].value='1';customFields[3].value='4';
+    const fieldNamed=name=>customFields.find(input=>input.closest('label')?.textContent.trim()===name);
+    fieldNamed('Miniaturas en carpetas').checked=false;
+    fieldNamed('Hilos por codificador').value='3';
+    fieldNamed('Conversiones simultáneas').value='2';
     clickTool('Guardar límites');
     await waitFor(()=>perf.thumbnails===false&&perf.cpu===1,'native shared budget applied');
     const policy=await api.resourcePolicy(root);
     check('Settings apply a persisted custom memory and worker budget to the native process',
-      policy.profile==='custom'&&policy.budget.cache===4&&policy.budget.cpu===1&&
+      policy.profile==='custom'&&policy.budget.encoderThreads===1&&policy.budget.conversionJobs===1&&policy.budget.cache===4&&policy.budget.cpu===1&&
       (await api.loadCfg('settings',{})).performanceCustom.thumbnails===false);
     check('Disabling automatic thumbnails retains manual image preview',
       !!(await api.displayImage(root+'/vector.svg'))&&!focusedPane().el.querySelector('img[data-fpath]'));

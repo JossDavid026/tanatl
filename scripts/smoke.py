@@ -147,6 +147,10 @@ def main():
         (productivity / 'imagen origen.png').write_bytes(png(160, 80))
         (productivity / 'imagen destino.png').write_bytes(png(100, 50))
         (productivity / 'documento.pdf').write_bytes(pdf())
+        with zipfile.ZipFile(productivity / 'informe.odt','w') as doc:
+            doc.writestr('mimetype','application/vnd.oasis.opendocument.text')
+            doc.writestr('META-INF/manifest.xml','<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>')
+            doc.writestr('content.xml','<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>Tanatl</text:p></office:text></office:body></office:document-content>')
         (productivity / 'imagen origen.jpg').write_text('nombre ocupado')
         (productivity / 'texto origen.txt').write_text('inicio\nquitar\nancla\n<img data-unsafe-visual src=x>\nfinal\n')
         (productivity / 'texto destino.txt').write_text('inicio\nancla\n<img data-unsafe-visual src=y>\nfinal\nañadir\n')
@@ -157,6 +161,7 @@ def main():
             subprocess.run(['magick','-size','48x32','-delay','10','xc:#a61b24','-size','48x32','-delay','10','xc:#d9ae54','-loop','0',str(files/'animation.gif')],check=True,timeout=10)
         if shutil.which('ffmpeg'):
             subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=12','-t','3','-threads','1','-c:v','libx264','-movflags','+faststart',str(files/'video.mp4')],check=True,timeout=15)
+            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=320x240:r=10:d=1','-threads','1','-c:v','libx264',str(files/'video gpu.mp4')],check=True,timeout=15)
         (files / 'evil&\"\'><img data-evil src=x onerror=\"window.__injected=1\">.txt').write_text('literal name')
         album = files / 'álbum.zip'
         with zipfile.ZipFile(album, 'w', zipfile.ZIP_DEFLATED) as archive:

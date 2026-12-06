@@ -1,6 +1,13 @@
 //! Explicit conversions publish each finished file without overwriting. A
 //! batch keeps the outputs it already published if a later item fails.
 mod codecs;
+mod documents;
+mod hardware;
+#[cfg(test)]
+mod verification;
+
+use crate::performance::Resources;
+use codecs::Limits;
 
 use rustix::{
     fs::{renameat_with, RenameFlags},
@@ -33,6 +40,9 @@ enum Format {
     Mp4,
     Mkv,
     Webm,
+    Pdf,
+    Docx,
+    Odt,
 }
 
 impl Format {
@@ -52,6 +62,9 @@ impl Format {
             Self::Mp4 => "mp4",
             Self::Mkv => "mkv",
             Self::Webm => "webm",
+            Self::Pdf => "pdf",
+            Self::Docx => "docx",
+            Self::Odt => "odt",
         }
     }
 
@@ -60,6 +73,10 @@ impl Format {
             self,
             Self::Png | Self::Jpeg | Self::Webp | Self::Avif | Self::Tiff
         )
+    }
+
+    fn document(self) -> bool {
+        matches!(self, Self::Pdf | Self::Docx | Self::Odt)
     }
 
     fn video(self) -> bool {
@@ -83,9 +100,21 @@ pub struct Request {
     conflict: Conflict,
     max_dimension: Option<u32>,
     quality: u8,
+    bitrate_kbps: Option<u32>,
+    engine: Option<String>,
+    video_codec: Option<String>,
 }
 
 impl Request {
+    fn codec(&self) -> &str {
+        self.video_codec
+            .as_deref()
+            .unwrap_or(if self.format == Format::Webm {
+                "vp9"
+            } else {
+                "h264"
+            })
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.sources.is_empty() || self.sources.len() > 100 {
             return Err("Selecciona de 1 a 100 archivos para convertir".into());
@@ -105,6 +134,34 @@ impl Request {
         {
             return Err("Selecciona calidad de 1 a 100 y un límite de 64 a 8192 píxeles".into());
         }
+        if self.video_codec.is_some()
+            && !matches!(
+                (self.format, self.codec()),
+                (Format::Mp4 | Format::Mkv, "h264") | (Format::Webm | Format::Mkv, "vp9")
+            )
+        {
+            return Err("Códec incompatible con el contenedor".into());
+        }
+        if let Some(rate) = self.bitrate_kbps {
+            let valid = if self.format.video() {
+                (64..=80000).contains(&rate)
+            } else {
+                matches!(
+                    self.format,
+                    Format::Mp3 | Format::Ogg | Format::Opus | Format::Aac
+                ) && (32..=320).contains(&rate)
+            };
+            if !valid {
+                return Err("Bitrate incompatible con el formato seleccionado".into());
+            }
+        }
+        if self
+            .engine
+            .as_ref()
+            .is_some_and(|id| id != "cpu" && (!self.format.video() || id.len() > 100))
+        {
+            return Err("Motor incompatible con la salida".into());
+        }
         Ok(())
     }
 
@@ -122,7 +179,13 @@ impl Request {
 }
 
 pub fn capabilities() -> Value {
-    json!({"ok":1,"images":program("magick").is_some(),"audioVideo":program("ffmpeg").is_some()})
+    json!({"ok":1,"images":program("magick").is_some(),"audioVideo":program("ffmpeg").is_some(),"documents":documents::available()})
+}
+
+pub fn video_engines(resources: &Resources) -> Value {
+    let budget = resources.budget();
+    let caps = hardware::capabilities(budget);
+    json!({"allowed":budget.hardware_encoding,"preferHardware":budget.encoder_threads > 1,"engines":caps.engines,"cpu":caps.cpu})
 }
 
 fn program(name: &str) -> Option<PathBuf> {
@@ -146,10 +209,71 @@ pub struct ItemError {
 pub fn run(
     request: &Request,
     cancel: &AtomicBool,
+    progress: impl FnMut(usize, usize, Option<u8>),
+) -> Result<Report, String> {
+    static RESOURCES: std::sync::OnceLock<Resources> = std::sync::OnceLock::new();
+    run_managed(
+        request,
+        RESOURCES.get_or_init(Resources::default),
+        cancel,
+        progress,
+    )
+}
+
+/// Discard the encoded frame. A probe does not create an output or open the destination.
+pub fn check_selection(
+    request: &Request,
+    resources: &Resources,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<Value, String> {
+    request.validate()?;
+    let budget = resources.budget();
+    let id = request.engine.as_deref().ok_or("Falta el codificador")?;
+    let gpu = hardware::resolve(id, request.codec(), budget)?;
+    let total = request.sources.len();
+    for (index, source) in request.sources.iter().enumerate() {
+        let permit = resources.acquire_converter(&[source], cancel, Some(gpu.device.clone()))?;
+        progress(index, total);
+        if !permit.budget.hardware_encoding {
+            return Err("El perfil ya no permite usar la GPU".into());
+        }
+        if let Err(reason) =
+            codecs::check_engine(request, source, cancel, Limits::from(permit.budget), &gpu)
+        {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Comprobación cancelada".into());
+            }
+            return Ok(json!({"ok":1,"compatible":false,"path":source,"reason":reason}));
+        }
+        progress(index + 1, total);
+    }
+    Ok(json!({"ok":1,"compatible":true}))
+}
+pub fn run_managed(
+    request: &Request,
+    resources: &Resources,
+    cancel: &AtomicBool,
     mut progress: impl FnMut(usize, usize, Option<u8>),
 ) -> Result<Report, String> {
     request.validate()?;
-    let codec = if request.format.image() {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(Report {
+            cancelled: true,
+            ..Default::default()
+        });
+    }
+    let budget = resources.budget();
+    let gpu = match request.engine.as_deref() {
+        Some(id) if id != "cpu" && budget.hardware_encoding => {
+            Some(hardware::resolve(id, request.codec(), budget)?)
+        }
+        Some(id) if id != "cpu" => return Err("El perfil de rendimiento deshabilita la GPU".into()),
+        _ => None,
+    };
+    let codec = if request.format.document() {
+        "bwrap"
+    } else if request.format.image() {
         "magick"
     } else {
         "ffmpeg"
@@ -175,10 +299,31 @@ pub fn run(
             report.cancelled = true;
             break;
         }
+        let exclusive = gpu
+            .as_ref()
+            .map(|engine| engine.device.clone())
+            .or_else(|| request.format.document().then(|| "libreoffice".to_owned()));
+        let permit = match resources.acquire_converter(&[source, &destination], cancel, exclusive) {
+            Ok(permit) => permit,
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                report.cancelled = true;
+                break;
+            }
+            Err(message) => {
+                report.errors.push(ItemError {
+                    path: source.clone(),
+                    message,
+                });
+                break;
+            }
+        };
         progress(done, total, None);
+        let limits = Limits::from(permit.budget);
         let result = convert_one(
             request,
             &executable,
+            limits,
+            gpu.as_ref(),
             source,
             &destination,
             &folder,
@@ -202,9 +347,12 @@ pub fn run(
     Ok(report)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn convert_one(
     request: &Request,
     executable: &Path,
+    limits: Limits,
+    gpu: Option<&hardware::Engine>,
     source: &Path,
     destination: &Path,
     folder: &File,
@@ -223,7 +371,9 @@ fn convert_one(
     let input = crate::analysis::regular_file(source)
         .map_err(|error| format!("No se pudo abrir el archivo de origen: {error}"))?;
     let before = input.metadata().map_err(|e| e.to_string())?;
-    let limit = if request.format.image() {
+    let limit = if request.format.document() {
+        64_u64 << 20
+    } else if request.format.image() {
         256_u64 << 20
     } else {
         64_u64 << 30
@@ -236,8 +386,15 @@ fn convert_one(
         .tempdir_in(&base)
         .map_err(|error| format!("No se pudo crear un temporal en el destino: {error}"))?;
     let temporary = stage.path().join(codecs::OUTPUT);
-    if request.format.image() {
-        codecs::image(request, executable, source, &input, &temporary, cancel)?;
+    if gpu.is_some() && !limits.hardware {
+        return Err("El perfil de rendimiento deshabilita la GPU".into());
+    }
+    if request.format.document() {
+        documents::convert(request.format, source, &input, stage.path(), cancel, limits)?;
+    } else if request.format.image() {
+        codecs::image(
+            request, executable, source, &input, &temporary, cancel, limits,
+        )?;
     } else {
         // Use the parent PID in cwd. FFmpeg gets a fixed output name, even
         // when the selected destination contains metacharacters.
@@ -252,7 +409,9 @@ fn convert_one(
                 .file_name()
                 .ok_or("Nombre de temporal inválido")?,
         );
-        codecs::media(request, executable, source, &input, &cwd, cancel, progress)?;
+        codecs::media(
+            request, executable, source, &input, &cwd, cancel, limits, gpu, progress,
+        )?;
     }
     let after = input.metadata().map_err(|e| e.to_string())?;
     if (

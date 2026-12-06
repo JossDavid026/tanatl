@@ -214,3 +214,9 @@ drag code paths only execute on Linux. Run through this on your home PC after
 The changes are grouped by area (history, SMB, clipboard, drag, render). The drag rework in
 `explorer.html` is the riskiest piece and is self-contained in the "INTERNAL DRAG" section — if it
 misbehaves it can be reverted on its own. Nothing here is committed yet; commit when you're happy.
+
+## Multimedia adaptativa
+
+Ejecuta `npm test` y `npm run build:debug && npm run test:smoke` desde la raíz. Para la prueba de dos CPU usa `taskset -c 0,1 npm run test:smoke` con afinidad disponible en esas CPU. Las pruebas de conversión crean sus propios archivos. Las de LibreOffice necesitan bubblewrap y una instalación que incluya Writer, Calc e Impress. Si utilizas una instalación portátil, añade su directorio `program` al PATH del proceso de prueba. La prueba de ausencia de conversores utiliza un proceso hijo con un PATH vacío.
+
+Para repetir la medición de FFmpeg ejecuta `python3 scripts/benchmark-conversion.py`. Los tiempos incluyen el arranque del proceso y la codificación de un clip sintético. Se verifica cada salida con ffprobe.

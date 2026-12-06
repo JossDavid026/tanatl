@@ -107,7 +107,7 @@ const TOOLS: &[Tool] = &[
         "convert",
         "Convertir archivos",
         "Selección",
-        "Crea archivos nuevos. Requiere ImageMagick para imágenes o FFmpeg para audio y video.",
+        "Convierte imágenes con ImageMagick, audio y video con FFmpeg y documentos con LibreOffice aislado. Conserva los originales.",
         None,
     ),
     tool(

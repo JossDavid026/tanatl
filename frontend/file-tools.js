@@ -74,7 +74,7 @@
         ? selection.filter(entry=>!entry.isDirectory).map(entry=>entry.path) : [path];
       api.toolCatalog().then(result=>{
         if(!tools.isConnected||!result?.ok)return;
-        if(result.tools.some(tool=>tool.id==='convert'&&tool.enabled)&&selectedFiles.some(file=>/\.(png|jpe?g|webp|avif|heic|heif|tiff?|gif|bmp|ico|mp4|mov|m4v|mkv|webm|3gp|avi|wmv|flv|mpe?g|ts|m2ts|mp3|flac|wav|ogg|opus|aac|m4a|mka|wma|oga)$/i.test(file))){
+        if(result.tools.some(tool=>tool.id==='convert'&&tool.enabled)&&selectedFiles.some(file=>/\.(png|jpe?g|webp|avif|heic|heif|tiff?|gif|bmp|ico|mp4|mov|m4v|mkv|webm|3gp|avi|wmv|flv|mpe?g|ts|m2ts|mp3|flac|wav|ogg|opus|aac|m4a|mka|wma|oga|docx|odt|xlsx|ods|pptx|odp)$/i.test(file))){
           item('Convertir archivos…',()=>PowerTools.open(path,'convert',selectedFiles),tools);
         }
         if(result.tools.some(tool=>tool.id==='visualCompare'&&tool.enabled)&&selectedFiles.length<=2){

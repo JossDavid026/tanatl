@@ -244,7 +244,17 @@
         if (scanId === id) scanId = 0;
       }
     }
-    const context = {body, screen, status, action, current, startTask, async openFolder(folder) {
+    async function checkConversion(request) {
+      const id=++searchSeq;
+      scanId=id;
+      try { return await api.checkConversion(id,request); }
+      finally { if(scanId===id) scanId=0; }
+    }
+    function cancelCheck() {
+      if(scanId) api.searchCancel(scanId).catch(showAppError);
+      scanId=0;
+    }
+    const context = {body, screen, status, action, current, startTask, checkConversion, cancelCheck, async openFolder(folder) {
       d.close();
       await nav(folder);
     }};
@@ -687,7 +697,7 @@
           ['Núcleos físicos', h.physical], ['RAM total (MiB)', h.totalMib],
           ['RAM disponible (MiB)', h.availableMib], ['Límite de RAM del cgroup (MiB)', h.memoryLimitMib],
           ['Cuota de CPU del cgroup', h.cpuQuota], ['Carga media (1 min)', h.load],
-          ['Presión de memoria (%, 10 s)', h.memoryPressure], ['Presión de E/S (%, 10 s)', h.ioPressure],
+          ['Presión de CPU (%, 10 s)', h.cpuPressure], ['Presión de memoria (%, 10 s)', h.memoryPressure], ['Presión de E/S (%, 10 s)', h.ioPressure],
           ['Almacenamiento', kinds[resourceInfo.storageType]], ['Batería (%)', h.batteryPercent],
           ['Corriente externa', h.acOnline===null?null:h.acOnline?'Sí':'No'],
         ];
@@ -706,16 +716,20 @@
         ['cpu','Trabajadores de CPU',1,16,3], ['storage','Lecturas de almacenamiento simultáneas',1,16,2],
         ['network','Lecturas remotas simultáneas',1,8,2], ['cache','Caché de miniaturas compartida (MiB)',4,512,24],
         ['queue','Lecturas en espera',1,96,24], ['margin','Precarga alrededor de la vista (px)',0,1500,240],
+        ['encoderThreads','Hilos por codificador',1,16,2], ['conversionJobs','Conversiones simultáneas',1,4,1],
+        ['conversionMemoryMib','Memoria virtual por conversor (MiB, multimedia hasta 1536)',512,3072,3072],
+        ['conversionNice','Prioridad del conversor (0 normal, 19 mínima)',0,19,5],
         ['previewSide','Lado máximo de la vista previa (px)',800,3200,2400]
       ]){
         const input=field(label,'number',values[key]??initial);
         input.min=min;input.max=max;input.step=1;input.required=true;inputs[key]=input;
       }
+      const hardware=field('Permitir aceleración multimedia por hardware','checkbox');hardware.checked=values.hardwareEncoding!==false;
       const thumbs=field('Miniaturas en carpetas','checkbox');thumbs.checked=values.thumbnails!==false;
       const indexes=field('Actualizar índices locales existentes al detectar cambios o al abrir la carpeta (cada 24 h)','checkbox');
       indexes.checked=values.refreshIndexes===true;
       action('Guardar límites',async()=>{
-        const options={thumbnails:thumbs.checked,refreshIndexes:indexes.checked};
+        const options={hardwareEncoding:hardware.checked,thumbnails:thumbs.checked,refreshIndexes:indexes.checked};
         for(const [key,input] of Object.entries(inputs)){
           if(!input.reportValidity())return;
           options[key]=input.valueAsNumber;

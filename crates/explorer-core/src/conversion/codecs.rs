@@ -1,4 +1,4 @@
-use super::{program, Format, Request};
+use super::{hardware::Engine, program, Format, Request};
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -12,7 +12,34 @@ use std::{
 pub(super) const OUTPUT: &str = "converted";
 const MIB: u64 = 1024 * 1024;
 
-fn extension(path: &Path) -> String {
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    pub threads: usize,
+    pub memory_mib: usize,
+    pub nice: i32,
+    pub hardware: bool,
+}
+
+impl Limits {
+    pub const PROBE: Self = Self {
+        threads: 1,
+        memory_mib: 1536,
+        nice: 5,
+        hardware: true,
+    };
+}
+impl From<crate::performance::Budget> for Limits {
+    fn from(b: crate::performance::Budget) -> Self {
+        Self {
+            threads: b.encoder_threads,
+            memory_mib: b.conversion_memory_mib,
+            nice: b.conversion_nice,
+            hardware: b.hardware_encoding,
+        }
+    }
+}
+
+pub(super) fn extension(path: &Path) -> String {
     path.extension()
         .unwrap_or_default()
         .to_string_lossy()
@@ -26,6 +53,7 @@ pub(super) fn image(
     input: &File,
     output: &Path,
     cancel: &AtomicBool,
+    limits: Limits,
 ) -> Result<(), String> {
     let coder = match extension(source).as_str() {
         "png" => "PNG",
@@ -45,7 +73,7 @@ pub(super) fn image(
     command.args([
         "-limit",
         "thread",
-        "1",
+        &limits.threads.to_string(),
         "-limit",
         "memory",
         "256MiB",
@@ -102,6 +130,7 @@ pub(super) fn image(
         cancel,
         Duration::from_secs(120),
         256 * MIB,
+        limits,
         || {},
     )
 }
@@ -146,6 +175,7 @@ fn media_input(command: &mut Command, input: &File, demuxer: &str) -> Result<(),
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn media(
     request: &Request,
     executable: &Path,
@@ -153,47 +183,26 @@ pub(super) fn media(
     input: &File,
     cwd: &Path,
     cancel: &AtomicBool,
+    limits: Limits,
+    gpu: Option<&Engine>,
     mut progress: impl FnMut(u8),
 ) -> Result<(), String> {
-    let demuxer = media_demuxer(source)?;
-    let duration = duration(input, demuxer, cancel);
+    let (mut command, duration, muxer) =
+        media_command(request, executable, source, input, cancel, limits, gpu)?;
     let progress_file = tempfile::tempfile().map_err(io)?;
-    let mut command = Command::new(executable);
     command
         .current_dir(cwd)
         .stdout(progress_file.try_clone().map_err(io)?);
-    command.args([
-        "-nostdin",
-        "-n",
-        "-xerror",
-        "-stats_period",
-        "0.3",
-        "-progress",
-        "pipe:1",
-    ]);
-    media_input(&mut command, input, demuxer)?;
+    command.args(["-stats_period", "0.3", "-progress", "pipe:1"]);
     command.args([
         "-threads",
+        &limits.threads.to_string(),
+        "-threads:a",
         "1",
-        "-max_pixels",
-        "33554432",
-        "-i",
-        "/proc/self/fd/0",
-        "-filter_threads",
-        "1",
-        "-sn",
-        "-dn",
-        "-map_metadata",
-        "-1",
-        "-map_chapters",
-        "-1",
+        "-f",
+        muxer,
+        OUTPUT,
     ]);
-    let muxer = if request.format.video() {
-        select_video(request, &mut command)
-    } else {
-        select_audio(request, &mut command)?
-    };
-    command.args(["-threads", "1", "-f", muxer, OUTPUT]);
     let mut offset = 0;
     let mut pending = Vec::new();
     let mut last = None;
@@ -202,6 +211,7 @@ pub(super) fn media(
         cancel,
         Duration::from_secs(3600),
         16_u64 << 30,
+        limits,
         || {
             if let Some(duration) = duration {
                 if let Some(value) =
@@ -220,15 +230,109 @@ pub(super) fn media(
     Ok(())
 }
 
-fn select_video(request: &Request, command: &mut Command) -> &'static str {
+pub(super) fn check_engine(
+    request: &Request,
+    source: &Path,
+    cancel: &AtomicBool,
+    limits: Limits,
+    gpu: &Engine,
+) -> Result<(), String> {
+    let input = crate::analysis::regular_file(source).map_err(io)?;
+    let size = input.metadata().map_err(io)?.len();
+    if size == 0 || size > 64_u64 << 30 {
+        return Err("Origen vacío o demasiado grande".into());
+    }
+    let exe = program("ffmpeg").ok_or("Falta FFmpeg")?;
+    let (mut cmd, _, _) = media_command(request, &exe, source, &input, cancel, limits, Some(gpu))?;
+    cmd.stdout(Stdio::null()).args([
+        "-an",
+        "-frames:v",
+        "1",
+        "-threads",
+        &limits.threads.to_string(),
+        "-f",
+        "null",
+        "-",
+    ]);
+    run(&mut cmd, cancel, Duration::from_secs(6), MIB, limits, || {})
+}
+
+fn media_command(
+    request: &Request,
+    executable: &Path,
+    source: &Path,
+    input: &File,
+    cancel: &AtomicBool,
+    limits: Limits,
+    gpu: Option<&Engine>,
+) -> Result<(Command, Option<u64>, &'static str), String> {
+    let demuxer = media_demuxer(source)?;
+    let (duration, input_codec) = stream_info(input, demuxer, cancel, limits);
+    let mut command = Command::new(executable);
+    command.args(["-nostdin", "-n", "-xerror", "-abort_on", "empty_output"]);
+    let decode = gpu.filter(|g| input_codec.as_deref().is_some_and(|c| g.can_decode(c)));
+    if let Some(engine) = gpu {
+        engine.configure_device(&mut command, decode.is_some());
+    }
+    media_input(&mut command, input, demuxer)?;
+    command.args([
+        "-threads",
+        "1",
+        "-max_pixels",
+        "33554432",
+        "-i",
+        "/proc/self/fd/0",
+        "-filter_threads",
+        "1",
+        "-sn",
+        "-dn",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+    ]);
+    let muxer = if request.format.video() {
+        select_video(request, &mut command, gpu, decode.is_some())
+    } else {
+        select_audio(request, &mut command)?
+    };
+    Ok((command, duration, muxer))
+}
+
+fn select_video(
+    request: &Request,
+    command: &mut Command,
+    gpu: Option<&Engine>,
+    decode: bool,
+) -> &'static str {
     command.args(["-map", "0:v:0", "-map", "0:a:0?"]);
     let height = match request.max_dimension {
         Some(ceiling) => format!("2*trunc(min(ih\\,{ceiling})/2)"),
         None => "2*trunc(ih/2)".into(),
     };
-    command.arg("-vf").arg(format!("scale=-2:{height}"));
-    let (muxer, crf) = match request.format {
-        Format::Webm => {
+    let scale = format!("scale=-2:{height}");
+    if let Some(engine) = gpu {
+        engine.configure_output(
+            command,
+            &scale,
+            decode,
+            request.quality,
+            request.bitrate_kbps,
+        );
+        let (muxer, audio) = match request.format {
+            Format::Webm => ("webm", "libopus"),
+            Format::Mp4 => {
+                command.args(["-movflags", "+faststart"]);
+                ("mp4", "aac")
+            }
+            _ => ("matroska", "aac"),
+        };
+        command.args(["-c:a", audio, "-b:a", "160k"]);
+        return muxer;
+    }
+    command.arg("-vf").arg(scale);
+    let (muxer, crf) = match request.codec() {
+        "vp9" => {
             command.args([
                 "-c:v",
                 "libvpx-vp9",
@@ -243,7 +347,14 @@ fn select_video(request: &Request, command: &mut Command) -> &'static str {
                 "-b:a",
                 "128k",
             ]);
-            ("webm", 45 - 30 * u32::from(request.quality) / 100)
+            (
+                if request.format == Format::Mkv {
+                    "matroska"
+                } else {
+                    "webm"
+                },
+                45 - 30 * u32::from(request.quality) / 100,
+            )
         }
         _ => {
             command.args([
@@ -258,7 +369,11 @@ fn select_video(request: &Request, command: &mut Command) -> &'static str {
             }
         }
     };
-    command.arg("-crf").arg(crf.to_string());
+    if let Some(rate) = request.bitrate_kbps {
+        command.arg("-b:v").arg(format!("{rate}k"));
+    } else {
+        command.arg("-crf").arg(crf.to_string());
+    }
     muxer
 }
 
@@ -283,33 +398,59 @@ fn select_audio(request: &Request, command: &mut Command) -> Result<&'static str
         request.format,
         Format::Mp3 | Format::Ogg | Format::Opus | Format::Aac
     ) {
-        let kbps = 64 + (u32::from(request.quality) * 192 / 100);
+        let kbps = request
+            .bitrate_kbps
+            .unwrap_or(64 + (u32::from(request.quality) * 192 / 100));
         command.arg("-b:a").arg(format!("{kbps}k"));
     }
     Ok(muxer)
 }
 
-fn duration(input: &File, demuxer: &str, cancel: &AtomicBool) -> Option<u64> {
-    let ffprobe = program("ffprobe")?;
-    let mut command = Command::new(ffprobe);
-    let mut file = tempfile::tempfile().ok()?;
-    command.stdout(file.try_clone().ok()?);
-    media_input(&mut command, input, demuxer).ok()?;
-    command.args([
-        "-show_entries",
-        "format=duration",
-        "-of",
-        "csv=p=0",
-        "/proc/self/fd/0",
-    ]);
-    run(&mut command, cancel, Duration::from_secs(4), MIB, || {}).ok()?;
-    file.seek(SeekFrom::Start(0)).ok()?;
-    let mut value = String::new();
-    file.take(128).read_to_string(&mut value).ok()?;
-    let seconds: f64 = value.trim().parse().ok()?;
-    (seconds.is_finite() && seconds > 0.0)
-        .then_some((seconds * 1_000_000.0) as u64)
-        .filter(|n| *n != 0)
+fn stream_info(
+    input: &File,
+    demuxer: &str,
+    cancel: &AtomicBool,
+    limits: Limits,
+) -> (Option<u64>, Option<String>) {
+    let probe = || -> Option<serde_json::Value> {
+        let mut command = Command::new(program("ffprobe")?);
+        let mut file = tempfile::tempfile().ok()?;
+        command.stdout(file.try_clone().ok()?);
+        media_input(&mut command, input, demuxer).ok()?;
+        command.args([
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "format=duration:stream=codec_name,pix_fmt",
+            "-of",
+            "json",
+            "/proc/self/fd/0",
+        ]);
+        run(
+            &mut command,
+            cancel,
+            Duration::from_secs(4),
+            MIB,
+            limits,
+            || {},
+        )
+        .ok()?;
+        file.seek(SeekFrom::Start(0)).ok()?;
+        serde_json::from_reader(file.take(8192)).ok()
+    };
+    let info = probe().unwrap_or_default();
+    let duration = info["format"]["duration"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.)
+        .map(|s| (s * 1_000_000.) as u64)
+        .filter(|n| *n != 0);
+    let video = &info["streams"][0];
+    let codec = video["codec_name"]
+        .as_str()
+        .filter(|_| video["pix_fmt"] == "yuv420p")
+        .map(str::to_owned);
+    (duration, codec)
 }
 
 fn read_progress(
@@ -337,11 +478,12 @@ fn read_progress(
     value.map(|micros| (micros.saturating_mul(100) / duration).min(99) as u8)
 }
 
-fn run(
+pub(super) fn run(
     command: &mut Command,
     cancel: &AtomicBool,
     timeout: Duration,
     max_file: u64,
+    limits: Limits,
     mut poll: impl FnMut(),
 ) -> Result<(), String> {
     if cancel.load(Ordering::Relaxed) {
@@ -356,8 +498,9 @@ fn run(
     unsafe {
         command.pre_exec(move || {
             use rustix::process::{setrlimit, Resource, Rlimit};
+            rustix::process::nice(limits.nice)?;
             for (resource, value) in [
-                (Resource::As, 1536 * MIB),
+                (Resource::As, limits.memory_mib as u64 * MIB),
                 (Resource::Fsize, max_file),
                 (Resource::Cpu, timeout.as_secs()),
                 (Resource::Core, 0),
@@ -434,6 +577,7 @@ mod tests {
                 &cancel,
                 Duration::from_secs(6),
                 MIB,
+                Limits::PROBE,
                 || {},
             )
             .unwrap_err();

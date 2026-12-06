@@ -23,7 +23,10 @@ pub(crate) fn call(
 
 fn preference(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     let section = string_arg(args, 0)?;
-    if !matches!(section, "workspaces" | "custom-actions") {
+    if !matches!(
+        section,
+        "workspaces" | "custom-actions" | "conversion-profiles"
+    ) {
         return Err("Preferencia desconocida".into());
     }
     let key = string_arg(args, 1)?.trim();

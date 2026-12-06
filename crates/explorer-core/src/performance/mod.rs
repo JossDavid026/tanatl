@@ -36,6 +36,11 @@ pub struct Budget {
     pub thumbnails: bool,
     pub refresh_indexes: bool,
     pub preview_side: u32,
+    pub encoder_threads: usize,
+    pub conversion_jobs: usize,
+    pub conversion_memory_mib: usize,
+    pub conversion_nice: i32,
+    pub hardware_encoding: bool,
 }
 impl Budget {
     fn preset(id: &str) -> Self {
@@ -55,6 +60,15 @@ impl Budget {
             thumbnails: true,
             refresh_indexes: false,
             preview_side,
+            encoder_threads: match id {
+                "light" => 1,
+                "power" => 4,
+                _ => 2,
+            },
+            conversion_jobs: if id == "power" { 2 } else { 1 },
+            conversion_memory_mib: 3072,
+            conversion_nice: 5,
+            hardware_encoding: true,
         }
     }
     fn custom(v: &Value) -> Self {
@@ -71,6 +85,11 @@ impl Budget {
         b.cache = n("cache", b.cache, 4, 512);
         b.queue = n("queue", b.queue, 1, 96);
         b.margin = n("margin", b.margin, 0, 1500);
+        b.encoder_threads = n("encoderThreads", b.encoder_threads, 1, 16);
+        b.conversion_jobs = n("conversionJobs", b.conversion_jobs, 1, 4);
+        b.conversion_memory_mib = n("conversionMemoryMib", 3072, 512, 3072);
+        b.conversion_nice = n("conversionNice", 5, 0, 19) as i32;
+        b.hardware_encoding = v["hardwareEncoding"].as_bool().unwrap_or(true);
         b.thumbnails = v["thumbnails"].as_bool().unwrap_or(true);
         b.refresh_indexes = v["refreshIndexes"].as_bool().unwrap_or(false);
         b.preview_side = n("previewSide", b.preview_side as usize, 800, 3200) as u32;
@@ -83,6 +102,15 @@ struct Waiter {
     priority: Priority,
     remote: bool,
     conversion: bool,
+    exclusive: Option<String>,
+}
+impl Waiter {
+    fn budget(&self, mut b: Budget) -> Budget {
+        if self.exclusive.as_deref() != Some("libreoffice") {
+            b.conversion_memory_mib = b.conversion_memory_mib.min(1536);
+        }
+        b
+    }
 }
 struct State {
     transfer: Arc<AtomicBool>,
@@ -95,7 +123,10 @@ struct State {
     recovering: Option<Instant>,
     constrained: bool,
     active: usize,
-    converting: bool,
+    conversions: usize,
+    extra_threads: usize,
+    reserved_mib: usize,
+    exclusive: Vec<String>,
     remote: usize,
     next: u64,
     waiting: VecDeque<Waiter>,
@@ -105,6 +136,7 @@ impl State {
         let busy = hw.available_mib.is_some_and(|n| n < 1024)
             || hw.memory_pressure.is_some_and(|n| n > 4.)
             || hw.io_pressure.is_some_and(|n| n > 20.)
+            || hw.cpu_pressure.is_some_and(|n| n > 50.)
             || hw.load.is_some_and(|n| n > hw.logical as f64 * 1.5)
             || hw.on_battery == Some(true);
         if busy {
@@ -162,12 +194,39 @@ impl State {
             b.cache = b.cache.min(8);
             b.refresh_indexes = false;
         }
+        if self.constrained || self.transfer.load(Ordering::Acquire) {
+            b.encoder_threads = 1;
+            b.conversion_jobs = 1;
+        }
+        b.conversion_jobs = b.conversion_jobs.min(b.storage).min(b.cpu);
+        let available = hw
+            .available_mib
+            .map_or(1536, |m| m.saturating_sub(256) as usize);
+        b.conversion_jobs = b
+            .conversion_jobs
+            .min((available / b.conversion_memory_mib.min(1536)).max(1));
+        // Leave a CPU slot for an interactive reader when the profile permits it.
+        b.encoder_threads = b
+            .encoder_threads
+            .min((b.cpu.saturating_sub(1) / b.conversion_jobs).max(1));
         (id, b)
     }
     fn eligible(&self, w: &Waiter, b: Budget) -> bool {
-        self.active < b.cpu.min(b.storage)
+        let b = w.budget(b);
+        self.active < b.storage
+            && self.active + self.extra_threads < b.cpu
             && (!w.remote || self.remote < b.network)
-            && (!w.conversion || !self.converting)
+            && (!w.conversion
+                || (self.conversions < b.conversion_jobs
+                    && self.active + self.extra_threads + b.encoder_threads <= b.cpu
+                    && (self.conversions == 0
+                        || self.hw.available_mib.is_some_and(|m| {
+                            m >= (self.reserved_mib + b.conversion_memory_mib + 256) as u64
+                        }))
+                    && !w
+                        .exclusive
+                        .as_ref()
+                        .is_some_and(|id| self.exclusive.contains(id))))
     }
 }
 pub struct Resources {
@@ -188,7 +247,10 @@ impl Default for Resources {
                 recovering: None,
                 constrained: false,
                 active: 0,
-                converting: false,
+                conversions: 0,
+                extra_threads: 0,
+                reserved_mib: 0,
+                exclusive: Vec::new(),
                 remote: 0,
                 next: 0,
                 waiting: VecDeque::new(),
@@ -201,13 +263,20 @@ pub struct Permit<'a> {
     manager: &'a Resources,
     remote: bool,
     conversion: bool,
+    exclusive: Option<String>,
+    pub budget: Budget,
 }
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut s = self.manager.state.lock().unwrap();
         s.active -= 1;
         if self.conversion {
-            s.converting = false;
+            s.conversions -= 1;
+            s.extra_threads -= self.budget.encoder_threads - 1;
+            s.reserved_mib -= self.budget.conversion_memory_mib;
+            if let Some(key) = &self.exclusive {
+                s.exclusive.retain(|item| item != key);
+            }
         }
         if self.remote {
             s.remote -= 1;
@@ -291,7 +360,7 @@ impl Resources {
         paths: &[&Path],
         cancel: Option<&AtomicBool>,
     ) -> Result<Permit<'_>, String> {
-        self.acquire_for(priority, paths, cancel, false)
+        self.acquire_for(priority, paths, cancel, false, None)
     }
 
     pub fn acquire_conversion(
@@ -299,7 +368,16 @@ impl Resources {
         paths: &[&Path],
         cancel: &AtomicBool,
     ) -> Result<Permit<'_>, String> {
-        self.acquire_for(Priority::Active, paths, Some(cancel), true)
+        self.acquire_converter(paths, cancel, None)
+    }
+
+    pub fn acquire_converter(
+        &self,
+        paths: &[&Path],
+        cancel: &AtomicBool,
+        exclusive: Option<String>,
+    ) -> Result<Permit<'_>, String> {
+        self.acquire_for(Priority::Active, paths, Some(cancel), true, exclusive)
     }
 
     fn acquire_for(
@@ -308,6 +386,7 @@ impl Resources {
         paths: &[&Path],
         cancel: Option<&AtomicBool>,
         conversion: bool,
+        exclusive: Option<String>,
     ) -> Result<Permit<'_>, String> {
         self.refresh();
         let mut s = self.state.lock().unwrap();
@@ -319,14 +398,15 @@ impl Resources {
             priority,
             remote,
             conversion,
+            exclusive,
         };
-        let b = s.effective().1;
+        let mut budget = s.effective().1;
         let higher_waiting = s
             .waiting
             .iter()
-            .any(|other| other.priority <= priority && s.eligible(other, b));
-        if !s.eligible(&w, b) || higher_waiting {
-            if s.waiting.len() >= b.queue {
+            .any(|other| other.priority <= priority && s.eligible(other, budget));
+        if !s.eligible(&w, budget) || higher_waiting {
+            if s.waiting.len() >= budget.queue {
                 return Err("La cola de lecturas está llena. Vuelve a intentarlo.".into());
             }
             s.waiting.push_back(w);
@@ -336,12 +416,12 @@ impl Resources {
                     self.wake.notify_all();
                     return Err("Operación cancelada".into());
                 }
-                let b = s.effective().1;
+                budget = s.effective().1;
                 let first = s
                     .waiting
                     .iter()
                     .enumerate()
-                    .filter(|(_, w)| s.eligible(w, b))
+                    .filter(|(_, w)| s.eligible(w, budget))
                     .min_by_key(|(_, w)| w.priority);
                 if let Some((i, next)) = first {
                     if next.id == id {
@@ -363,14 +443,24 @@ impl Resources {
             self.wake.notify_all();
             return Err("Operación cancelada".into());
         }
+        let budget = w.budget(budget);
         s.active += 1;
-        s.converting |= conversion;
+        if conversion {
+            s.conversions += 1;
+            s.extra_threads += budget.encoder_threads - 1;
+            s.reserved_mib += budget.conversion_memory_mib;
+            if let Some(key) = &w.exclusive {
+                s.exclusive.push(key.clone());
+            }
+        }
         if w.remote {
             s.remote += 1;
         }
         self.wake.notify_all();
         Ok(Permit {
             manager: self,
+            budget,
+            exclusive: w.exclusive,
             remote,
             conversion,
         })
@@ -445,11 +535,13 @@ mod tests {
         assert_eq!(reopened.resources.describe(dir.path())["profile"], "auto");
     }
     #[test]
-    fn conversion_uses_one_slot_and_does_not_block_eligible_reads() {
+    fn conversion_reserves_threads_and_keeps_an_interactive_slot() {
         let manager = manager();
         manager.configure(&json!({"performance":"power"}));
         let cancel = AtomicBool::new(false);
         let running = manager.acquire_conversion(&[], &cancel).unwrap();
+        let simultaneous = manager.acquire_conversion(&[], &cancel).unwrap();
+        assert_eq!(simultaneous.budget.encoder_threads, 2);
         std::thread::scope(|scope| {
             let queued = scope.spawn(|| manager.acquire_conversion(&[], &cancel).is_err());
             let started = Instant::now();
@@ -462,9 +554,51 @@ mod tests {
             assert!(queued.join().unwrap());
             drop(read);
         });
+        drop(simultaneous);
         drop(running);
         cancel.store(false, Ordering::Relaxed);
         assert!(manager.acquire_conversion(&[], &cancel).is_ok());
+    }
+
+    #[test]
+    fn device_exclusivity_and_migrated_custom_policy() {
+        let manager = manager();
+        manager.configure(&json!({"performance":"custom","performanceCustom":{"cpu":6,"storage":4,"conversionJobs":2}}));
+        let flag = AtomicBool::new(false);
+        let gpu = manager
+            .acquire_converter(&[], &flag, Some("gpu".into()))
+            .unwrap();
+        let state = manager.state.lock().unwrap();
+        let slot = Waiter {
+            id: 2,
+            priority: Priority::Active,
+            remote: false,
+            conversion: true,
+            exclusive: Some("gpu".into()),
+        };
+        assert!(!state.eligible(&slot, state.effective().1));
+        assert!(state.eligible(
+            &Waiter {
+                exclusive: None,
+                ..slot
+            },
+            state.effective().1
+        ));
+        assert_eq!(gpu.budget.conversion_memory_mib, 1536);
+        drop(state);
+        drop(gpu);
+        manager.configure(&json!({"performance":"custom","performanceCustom":{"conversionMemoryMib":600,"hardwareEncoding":false,"conversionNice":18}}));
+        let office = manager
+            .acquire_converter(&[], &flag, Some("libreoffice".into()))
+            .unwrap();
+        assert_eq!(
+            (
+                office.budget.conversion_memory_mib,
+                office.budget.conversion_nice
+            ),
+            (600, 18)
+        );
+        assert!(!office.budget.hardware_encoding);
     }
 
     #[test]

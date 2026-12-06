@@ -126,3 +126,32 @@ La actualización automática requiere habilitarla en **Ajustes → Rendimiento*
 El gestor de recursos admite una conversión a la vez. Cada lote procesa los archivos por orden y registra resultados, omisiones y errores en **Tareas**. FFmpeg comunica el avance cuando el contenedor declara la duración. ImageMagick y FFmpeg reciben el archivo abierto y opciones elegidas de un conjunto de formatos. El conversor escribe en un directorio temporal privado del destino. Cada salida se publica sin reemplazar archivos. Al cancelar un lote se limpia la salida en curso y permanecen los archivos que ya se publicaron.
 
 El comparador procesa texto UTF-8 de hasta 256 KiB y 1 600 líneas por archivo. Alinea las líneas sin cambios, marca las añadidas, eliminadas o modificadas y conserva los números de línea. En imágenes y PDF, el mapa compara los píxeles de las vistas previas acotadas. Los duplicados exactos siguen un flujo aparte que agrupa por tamaño, filtra por muestras, calcula SHA-256 y coteja el contenido byte a byte. La detección de similitud perceptual corresponde al cuarto bloque.
+
+## Multimedia adaptativa en desarrollo sobre 0.11.0
+
+La rama parte del commit público `93ec5a27b817245318e9185649943c185d525732`. La copia anterior de Gitea, `d17eb83`, difiere únicamente en `.gitignore`. Tanatl conserva el número de versión.
+
+| Componente | Comportamiento |
+| --- | --- |
+| Recursos | Cada archivo obtiene y libera su permiso. Ligero admite un trabajo con un hilo de codificación. Equilibrado permite dos hilos. Alto rendimiento admite hasta dos lotes si hay cupos. El cálculo descuenta los hilos y la memoria reservados y respeta almacenamiento, transferencias, batería y presión PSI. La navegación conserva su entrada independiente. |
+| Hardware | Se prueban los codificadores CPU, VA-API, QSV y NVENC candidatos por dispositivo y códec. La caché dura cinco minutos y considera el presupuesto de memoria. La detección se inicia al elegir video. Cada dispositivo recibe una conversión a la vez. |
+| Selección | El diálogo comprueba un fotograma por archivo con la resolución, el bitrate o calidad y el dispositivo elegidos. Descarta el resultado y admite cancelación. Se usa decodificación acelerada para H.264 y VP9 de ocho bits cuando se verifica la descarga de fotogramas. Los demás orígenes se decodifican por CPU. |
+| Publicación | Se mantienen el temporal privado y la publicación sin reemplazo. Ante un fallo durante la conversión se pueden revisar los archivos fallidos con CPU. El nuevo intento necesita otra pulsación en **Iniciar conversión**. |
+| Perfiles | Once plantillas y hasta cien perfiles personales. MP4 admite H.264, WebM usa VP9 y MKV permite elegir. La altura máxima de video respeta las dimensiones de origen. |
+| Documentos | La instalación de LibreOffice y bubblewrap son opcionales. Cada archivo recibe un perfil nuevo, macros desactivadas, una CPU y un entorno sin red ni carpetas personales. La salida llega al temporal por stdout. Se permiten 64 MiB de entrada, 256 MiB descomprimidos, 128 MiB de salida, 90 segundos y una instancia. El techo de espacio de direcciones es 3072 MiB para LibreOffice y 1536 MiB para multimedia. El usuario puede reducirlo. |
+
+El núcleo reutiliza `conversion.rs`, `conversion/codecs.rs`, `performance/{mod,linux}.rs`, el catálogo y las preferencias. La detección está en `conversion/hardware.rs` y el aislamiento en `conversion/documents.rs`. El shell coordina las tareas en `src-tauri/src/main.rs`. La interfaz utiliza `file-conversion.js`, `file-tools.js`, `power-tools.js`, `transfers.js` y `bridge.js`. Se habilitó la API de afinidad de CPU del crate rustix existente.
+
+### Medición local de codificación
+
+`python3 scripts/benchmark-conversion.py` genera cuatro segundos de video de 1280 × 720 a 30 fps, alterna el orden de los presupuestos y verifica los 120 fotogramas y su altura con ffprobe. En IdeapadS81, con 12 CPU lógicas, FFmpeg n9.1 y temporales en tmpfs, se obtuvieron estos tiempos del proceso FFmpeg.
+
+| Hilos de salida | Tres muestras en segundos | Mediana en segundos |
+| ---: | --- | ---: |
+| 1 | 1,069 · 1,067 · 1,068 | 1,068 |
+| 2 | 0,517 · 0,516 · 0,516 | 0,516 |
+| 4 | 0,516 · 0,516 · 0,516 | 0,516 |
+
+La cola, la comprobación previa y la publicación del lote quedan fuera de esta medición. En la Radeon 760M se verificó la codificación H.264 por VA-API y la decodificación H.264/VP9. Una prueba real con video de 96 × 64 reveló el mínimo de 128 × 128 de ese codificador. De ahí la comprobación con un fotograma de cada origen. Queda pendiente la verificación física en Intel y NVIDIA, la Lenovo y montajes remotos.
+
+En la verificación del Bloque A pasaron 171 pruebas del núcleo y 7 del shell Tauri. Seis integraciones con servicios externos quedaron omitidas. El smoke de Wayland pasó 187 comprobaciones con doce CPU y LibreOffice portátil, y 186 con dos CPU y sin LibreOffice en el PATH de escritorio. Se comprobó la conversión desde el menú contextual, el guardado de un perfil, la GPU manual y la publicación de video. Los registros de esta ejecución están en `.artifacts/multimedia-adaptativa/` de IdeapadS81. Las pruebas unitarias adicionales distinguen el fallo de dispositivo de una conversión CPU solicitada por separado y cancelan un proceso FFmpeg real.
