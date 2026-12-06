@@ -58,7 +58,7 @@ export async function show(ctx) {
   if(result.rules.length) {
     ctx.body.append(el('h3','Reglas guardadas'));
     for(const entry of result.rules)
-      ctx.action(entry.rule.name+' · Desactivada',()=>edit(ctx,entry.rule,entry));
+      ctx.action(entry.rule.name+(entry.enabled?' · Activa':' · Desactivada'),()=>edit(ctx,entry.rule,entry));
   }
   const details=el('details');
   details.append(el('summary','Plantillas desactivadas'));
@@ -71,6 +71,11 @@ export async function show(ctx) {
 function edit(ctx, draft, entry) {
   ctx.screen(entry?'Editar regla':'Crear regla');
   const active=ctx.current();
+  if(entry?.enabled)ctx.action('Desactivar ejecución automática',async()=>{
+    const r=await api.automationMode({mode:'manual'},entry.id,entry.revision);
+    if(!r.ok)throw Error(r.error);
+    if(active())await show(ctx);
+  });
   if(entry?.history?.length) {
     const history=el('details'); history.append(el('summary','Simulaciones guardadas'));
     for(const run of entry.history) history.append(el('p',new Date(run.time).toLocaleString('es')+' · '+run.operations+' operaciones · '+run.conflicts+' conflictos'));
@@ -198,7 +203,20 @@ function edit(ctx, draft, entry) {
     ctx.status(result.scanned+' entradas revisadas · '+result.operations+' operaciones previstas · '+result.conflicts+' conflictos · '+result.omittedCount+' omitidas.');
     ctx.status('Espacio requerido para los archivos · '+result.bytes.toLocaleString('es')+' bytes'+(result.unknownSpace?' · Hay salidas de tamaño desconocido.':''));
     if(result.truncated) ctx.status('Se alcanzó el límite. La simulación muestra una parte de las entradas.');
-    if(result.runToken && entry) {
+    if(result.runToken && entry && spec.action==='copy') {
+      const mode=select([['change','Al cambiar una carpeta'],['open','Al abrir una carpeta'],['scheduled','Cada intervalo']]);
+      mode.setAttribute('aria-label','Disparador de la regla');ctx.body.append(mode);
+      const minutes=el('input');minutes.type='number';minutes.min='1';minutes.max='10080';minutes.value='15';
+      const duration=el('label','Intervalo en minutos ');duration.append(minutes);ctx.body.append(duration);
+      mode.onchange=()=>{duration.hidden=mode.value!=='scheduled';};mode.onchange();
+      ctx.action('Autorizar copia automática',async()=>{
+        if(!minutes.reportValidity() || !await uiConfirm('¿Permitir que esta regla copie futuros archivos a '+spec.destination+' mientras Tanatl esté abierto? Los nombres ocupados se omitirán.',{title:'Habilitar regla'}))return;
+        const r=await api.automationMode({mode:mode.value,minutes:minutes.valueAsNumber,token:result.runToken,confirmed:true},entry.id,entry.revision);
+        if(!r.ok)throw Error(r.error);
+        if(shown())await show(ctx);
+      });
+    }
+    if(result.executableCount && result.runToken && entry) {
       const moving=spec.action==='move', verb=moving?'Mover':'Copiar';
       const run=ctx.action(verb+' '+result.executableCount+' archivos simulados',async()=>{
         if(!await uiConfirm('¿'+verb+' '+result.executableCount+' archivos a '+spec.destination+'?'+(moving?' Se retirarán los archivos de origen.':''),{title:'Ejecutar regla'})) return;
@@ -206,7 +224,7 @@ function edit(ctx, draft, entry) {
         if(!started.ok) throw Error(started.error);
         if(shown()){run?.remove();ctx.status('Ejecución en el centro de tareas · '+started.id);}
       });
-    } else if(result.runToken) ctx.status('Guarda la regla y vuelve a simularla para ejecutar la selección.');
+    } else if(result.runToken && !entry) ctx.status('Guarda la regla y vuelve a simularla para ejecutar la selección.');
     else if(['copy','move'].includes(spec.action)) ctx.status('Para ejecutar se necesitan archivos locales estables, con identidad verificable y sin conflictos.');
     if(spec.action==='trash') ctx.status('La ubicación final en la papelera la asigna el sistema al ejecutar.');
     if(spec.action==='custom') ctx.status('El programa registrado puede tener efectos propios. La simulación solo enumera las entradas que recibiría.');

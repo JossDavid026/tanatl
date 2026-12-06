@@ -22,11 +22,27 @@ fn crash_child() {
         return;
     };
     let root = PathBuf::from(root);
-    let manager = open(&root);
     let destination = std::env::var_os("TANATL_TEST_DEST")
         .map(PathBuf::from)
         .unwrap();
     let action = std::env::var("TANATL_TEST_ACTION").unwrap();
+    if action == "automation" {
+        let core = test_core(&root);
+        let spec = spec(&root);
+        let id = core.call("automationSave", json!([spec])).unwrap()["id"].clone();
+        let preview = crate::automation::simulate(
+            &core,
+            &serde_json::from_value(spec).unwrap(),
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        core.call("automationRun", json!([preview["runToken"], id, 1, false]))
+            .unwrap();
+        thread::sleep(Duration::from_secs(5));
+        panic!("No se interrumpió la regla");
+    }
+    let manager = open(&root);
     manager
         .start(
             &json!({"action":action,"destination":destination,"sources":[root.join("in/report")]}),
@@ -240,4 +256,77 @@ fn interrupted_post_rename_cannot_reapply_move() {
         fs::read(root.join("out/report")).unwrap(),
         b"the selected original"
     );
+}
+
+#[test]
+#[ignore = "ejecutar dentro de un espacio de nombres de montaje privado"]
+fn replacing_mount_with_bind_of_same_directory_requires_review() {
+    assert_eq!(
+        std::env::var("TANATL_PRIVATE_MOUNT_TEST").as_deref(),
+        Ok("1")
+    );
+    let root = fixture();
+    let dest = root.path().join("out");
+    crash(root.path(), &dest, "copy", "Prepared");
+    let run = Command::new("mount")
+        .arg("--bind")
+        .arg(&dest)
+        .arg(&dest)
+        .status()
+        .unwrap();
+    assert!(run.success());
+    let before = fs::metadata(&dest).unwrap();
+    let m = open(root.path());
+    let result = retry(&m);
+    match result {
+        Ok(_) => {
+            wait(&m, "review");
+        }
+        Err(e) => assert!(e.contains("mont")),
+    }
+    assert!(!dest.join("report").exists() && before.is_dir());
+    assert!(Command::new("umount")
+        .arg(&dest)
+        .status()
+        .unwrap()
+        .success());
+}
+
+fn test_core(root: &Path) -> crate::ExplorerCore {
+    crate::ExplorerCore::with_dirs(root.join("home"), root.join("config"), root.join("cache"))
+        .unwrap()
+}
+fn spec(root: &Path) -> Value {
+    json!({"version":1,"name":"Informe","description":"","sources":[root.join("in")],"destination":root.join("out"),"kind":"file","any":false,"conditions":[],"excluded":[],"action":"copy","limit":10,"priority":5})
+}
+#[test]
+fn crashed_rule_revalidates_revision_before_acknowledging_the_published_copy() {
+    for changed in [true, false] {
+        let temp = fixture();
+        let root = temp.path();
+        fs::File::options()
+            .write(true)
+            .open(root.join("in/report"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(10))
+            .unwrap();
+        crash(root, &root.join("out"), "automation", "PublicationGap");
+        let core = test_core(root);
+        if changed {
+            let mut edited = spec(root);
+            edited["conditions"] = json!([{"type":"minBytes","value":100000}]);
+            core.call("automationSave", json!([edited, 1, 1])).unwrap();
+        }
+        core.call("transferRetry", json!(["transfer-1"])).unwrap();
+        let expected = if changed { "review" } else { "completed" };
+        super::tests::wait_state(&core.transfers, "transfer-1", expected);
+        assert_eq!(
+            fs::read(root.join("out/report")).unwrap(),
+            fs::read(root.join("in/report")).unwrap()
+        );
+        assert_eq!(
+            core.call("automationList", json!([])).unwrap()["runs"][0]["state"],
+            expected
+        );
+    }
 }

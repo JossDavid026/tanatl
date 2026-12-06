@@ -147,6 +147,14 @@ impl TransferManager {
                 let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };
+                if let Some(partial) = id
+                    .strip_prefix("transfer-")
+                    .and_then(|n| n.strip_suffix("-partial"))
+                    .and_then(|n| n.parse::<u64>().ok())
+                {
+                    next = next.max(partial.saturating_add(1));
+                    continue;
+                }
                 let Some(number) = id
                     .strip_prefix("transfer-")
                     .and_then(|s| s.parse::<u64>().ok())
@@ -286,6 +294,28 @@ impl TransferManager {
         self.shared.busy_io.clone()
     }
 
+    pub(crate) fn available(&self) -> bool {
+        !self.shared.unavailable
+    }
+    pub(crate) fn rule_state(&self, id: u64) -> Option<bool> {
+        self.shared
+            .queue
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .find_map(|job| {
+                let data = job.data.lock().unwrap();
+                let pending = !terminal(data.state);
+                ((pending || matches!(data.state, "review" | "saved" | "failed"))
+                    && data
+                        .ledger
+                        .as_ref()
+                        .and_then(|l| l.rule.as_ref())
+                        .is_some_and(|r| r.id == id))
+                .then_some(pending)
+            })
+    }
     pub(crate) fn uses_path(&self, path: &Path) -> bool {
         self.shared.queue.lock().unwrap().jobs.iter().any(|job| {
             let data = job.data.lock().unwrap();
@@ -836,6 +866,7 @@ fn record_event(job: &Job, source: &Path, event: Event<'_>) -> io::Result<()> {
         }
         Event::Stage(stage) => {
             item.stage = stage.file_name().map(PathBuf::from);
+            item.stage_identity = Some(Identity::fd(&crate::search::open_directory(stage)?)?);
             Phase::TemporaryCreated
         }
         Event::Verified {
@@ -889,7 +920,7 @@ fn record_event(job: &Job, source: &Path, event: Event<'_>) -> io::Result<()> {
         }
         Event::Removed => Phase::SourceRemoved,
     };
-    item.phase = phase;
+    item.transition(phase);
     d.journal_status = phase;
     job.persist(&d).map_err(io::Error::other)?;
     #[cfg(test)]
@@ -1292,7 +1323,7 @@ fn mark_done(job: &Job, source: &Path, result: Value) -> Result<(), String> {
     }
     let mut data = job.data.lock().unwrap();
     if let Some(item) = data.ledger.as_mut().and_then(|l| l.items.get_mut(source)) {
-        item.phase = Phase::Completed;
+        item.transition(Phase::Completed);
     }
     data.journal_status = Phase::Completed;
     data.completed.insert(source.to_path_buf());
@@ -1329,7 +1360,7 @@ fn resolve_conflict(job: &Job, source: &Path, target: &Path) -> Result<Choice, S
     );
     data.journal_status = Phase::Conflict;
     if let Some(item) = data.ledger.as_mut().and_then(|l| l.items.get_mut(source)) {
-        item.phase = Phase::Conflict;
+        item.transition(Phase::Conflict);
     }
     job.persist(&data)?;
     data.state = "conflict";

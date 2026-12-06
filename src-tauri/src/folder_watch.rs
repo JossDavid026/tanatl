@@ -132,6 +132,7 @@ fn monitor(window: WebviewWindow, folder: &Path) -> notify::Result<FolderWatch> 
 pub(crate) async fn watch_folders(
     window: WebviewWindow,
     registry: State<'_, Registry>,
+    runtime: State<'_, Arc<crate::Runtime>>,
     folders: Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>, String> {
     if !(window.label() == "main" || window.label().starts_with(crate::windows::SECONDARY_PREFIX))
@@ -140,6 +141,7 @@ pub(crate) async fn watch_folders(
     {
         return Err("Solo se pueden vigilar las carpetas de los paneles visibles.".into());
     }
+    let triggers = runtime.triggers.clone();
     let state = registry
         .0
         .lock()
@@ -155,6 +157,7 @@ pub(crate) async fn watch_folders(
             if watches.contains_key(&folder) {
                 continue;
             }
+            triggers.opened(&folder);
             match monitor(window.clone(), &folder) {
                 Ok(watcher) => {
                     watches.insert(folder, watcher);

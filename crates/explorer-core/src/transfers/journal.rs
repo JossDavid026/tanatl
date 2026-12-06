@@ -81,6 +81,12 @@ impl Identity {
             0xef53 | 0x58465342 | 0x9123683e | 0x01021994
         )
     }
+    pub(crate) fn same_directory_inode(&self, other: &Self) -> bool {
+        self.kind == 0o040000
+            && other.kind == self.kind
+            && self.device == other.device
+            && self.inode == other.inode
+    }
     pub(crate) fn object(&self, other: &Self) -> bool {
         self.device == other.device
             && self.inode == other.inode
@@ -156,6 +162,10 @@ pub(crate) enum Phase {
 pub(crate) struct Item {
     pub(crate) selection: Selection,
     pub(crate) phase: Phase,
+    #[serde(default)]
+    transitions: Vec<(Phase, i64)>,
+    #[serde(default)]
+    pub(crate) stage_identity: Option<Identity>,
     pub(crate) stage: Option<PathBuf>,
     #[serde(default)]
     pub(crate) retention: Option<PathBuf>,
@@ -199,6 +209,8 @@ impl Ledger {
                     Item {
                         selection,
                         phase: Phase::Prepared,
+                        transitions: vec![(Phase::Prepared, chrono::Utc::now().timestamp_millis())],
+                        stage_identity: None,
                         stage: None,
                         retention: None,
                         proof: None,
@@ -250,6 +262,16 @@ pub(crate) fn digest(
     Ok(hash.finalize().into())
 }
 impl Item {
+    pub(crate) fn transition(&mut self, phase: Phase) {
+        self.phase = phase;
+        if self.transitions.last().is_none_or(|v| v.0 != phase) {
+            if self.transitions.len() >= 64 {
+                self.transitions.remove(1);
+            }
+            self.transitions
+                .push((phase, chrono::Utc::now().timestamp_millis()));
+        }
+    }
     // A hard link in the private stage is an independent witness after rename.
     // It pins the inode throughout the gap; an equal hash alone cannot attribute a file.
     pub(crate) fn recognizes(
@@ -270,6 +292,15 @@ impl Item {
             return Ok(false);
         }
         let stage = crate::search::open_subdirectory(parent, stage)?;
+        let Some(id) = self.stage_identity.as_ref() else {
+            return Ok(false);
+        };
+        if !id.directory_matches(&Identity::fd(&stage)?)
+            || !Identity::at(&stage, "payload".as_ref())
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            return Ok(false);
+        }
         let witness = Identity::at(&stage, ".tanatl-witness".as_ref())?;
         let mut file = File::from(openat(
             parent,

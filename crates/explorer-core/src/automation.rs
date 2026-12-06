@@ -5,6 +5,7 @@ use crate::{
     ExplorerCore,
 };
 mod execution;
+mod triggers;
 use chrono::{DateTime, Datelike, Local};
 pub(crate) use execution::Run;
 use regex::{Regex, RegexBuilder};
@@ -19,6 +20,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime},
 };
+pub use triggers::{subscriptions, trigger, Subscription, TriggerMode};
 
 const LIMIT_SCAN: usize = 20_000;
 const MAX_RULES: usize = 100;
@@ -28,6 +30,7 @@ pub(crate) struct Preview {
     stamp: [u8; 32],
     token: String,
     revisions: Vec<(u64, u64)>,
+    roots: BTreeMap<PathBuf, Identity>,
     created: Instant,
     plan: Option<Ledger>,
     summary: Value,
@@ -316,7 +319,11 @@ pub(crate) fn call(
 ) -> Option<Result<Value, String>> {
     if !matches!(
         method,
-        "automationList" | "automationSave" | "automationRemove" | "automationRun"
+        "automationList"
+            | "automationSave"
+            | "automationRemove"
+            | "automationRun"
+            | "automationMode"
     ) {
         return None;
     }
@@ -335,6 +342,9 @@ pub(crate) fn call(
                 json!({"ok":1,"rules":book["rules"],"runs":execution::history(&core.config_dir)?}),
             );
         }
+        if !core.transfers.available() {
+            return Err("Otra instancia administra las reglas y las transferencias".into());
+        }
         let edit_id = args.get(1).and_then(Value::as_u64);
         let revision = args.get(2).and_then(Value::as_u64);
         let current = if let Some(id) = edit_id {
@@ -352,6 +362,15 @@ pub(crate) fn call(
         } else {
             None
         };
+        if method == "automationMode" {
+            let index = current.ok_or("Selecciona una regla guardada")?;
+            return triggers::configure(
+                core,
+                &mut book,
+                index,
+                args.first().ok_or("Falta la autorización")?,
+            );
+        }
         if method == "automationRun" {
             let entry = &book["rules"][current.ok_or("Selecciona una regla guardada")?];
             return execution::start(
@@ -361,6 +380,7 @@ pub(crate) fn call(
                     .and_then(Value::as_str)
                     .ok_or("Simula la regla antes de ejecutarla")?,
                 args.get(3) == Some(&Value::Bool(true)),
+                false,
             );
         }
         if method == "automationRemove" {
@@ -410,6 +430,8 @@ pub(crate) fn call(
             rows[i]["history"] = json!(history);
             rows[i]["rule"] = json!(rule);
             rows[i]["enabled"] = json!(false);
+            rows[i]["mode"] = json!("manual");
+            rows[i].as_object_mut().unwrap().remove("grant");
             rows[i]["revision"] = json!(revision);
             storage::save(&core.config_dir, STORE, &book)?;
             return Ok(json!({"ok":1,"id":edit_id,"revision":revision}));
@@ -615,8 +637,18 @@ pub fn simulate(
     core: &ExplorerCore,
     rule: &Rule,
     cancel: &AtomicBool,
-    mut progress: impl FnMut(usize, usize),
+    progress: impl FnMut(usize, usize),
 ) -> Result<Value, String> {
+    simulate_limited(core, rule, cancel, progress, None)
+}
+fn simulate_limited(
+    core: &ExplorerCore,
+    rule: &Rule,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(usize, usize),
+    background: Option<usize>,
+) -> Result<Value, String> {
+    let limit = rule.limit.min(background.unwrap_or(rule.limit));
     let patterns = rule.validate()?;
     if rule.action == Operation::CopyRemote
         && !rule
@@ -662,6 +694,7 @@ pub fn simulate(
         .map(|p| open_folder(p, core))
         .transpose()?;
     let mut selection = BTreeMap::new();
+    let mut roots = BTreeMap::new();
     let mut selection_valid = rule.executable();
     let dest_identity = dest
         .as_ref()
@@ -697,6 +730,9 @@ pub fn simulate(
             continue;
         }
         let dir = open_folder(source, core)?;
+        if let Ok(identity) = Identity::fd(&dir) {
+            roots.insert(source.clone(), identity);
+        }
         let target_root = if rule.action == Operation::Rename {
             Some((source.as_path(), &dir))
         } else {
@@ -712,8 +748,8 @@ pub fn simulate(
             if cancel.load(Ordering::Relaxed) {
                 return Err("Simulación cancelada".into());
             }
-            if operations >= rule.limit
-                || rows.len() >= rule.limit
+            if operations >= limit
+                || rows.len() >= limit
                 || scanned >= LIMIT_SCAN
                 || started.elapsed() > Duration::from_secs(60)
             {
@@ -853,6 +889,9 @@ pub fn simulate(
             if matches!(rule.action, Operation::Custom | Operation::Trash) {
                 unknown_space = true;
             }
+            if background.is_some() && reason.is_some() {
+                continue;
+            }
             if reason.is_some() {
                 conflicts += 1;
             } else {
@@ -898,7 +937,7 @@ pub fn simulate(
         previews.pop_front();
     }
     let count = selection.len();
-    let plan = if selection_valid && count > 0 {
+    let plan = if selection_valid && roots.len() == rule.sources.len() {
         dest_identity
             .map(|destination| -> Result<_, String> {
                 Ok(Ledger::selection(
@@ -920,6 +959,7 @@ pub fn simulate(
         String::new()
     };
     previews.push_back(Preview {
+        roots,
         revisions,
         token: token.clone(),
         created: Instant::now(),
@@ -1249,6 +1289,43 @@ mod tests {
         wait_run(&core, &transfer["id"], "completed");
         assert!(!input.exists());
         assert_eq!(fs::read(out).unwrap(), b"other");
+    }
+    #[test]
+    fn automatic_authority_is_revision_bound_and_rejects_cycles_and_replaced_directories() {
+        let (_tmp, core, mut spec) = fixture();
+        let source = PathBuf::from(spec["sources"][0].as_str().unwrap());
+        let output = PathBuf::from(spec["destination"].as_str().unwrap());
+        let id = core.call("automationSave", json!([spec])).unwrap()["id"].clone();
+        let enable = |token: &Value, id: &Value, rev: u64| {
+            core.call(
+                "automationMode",
+                json!([{"mode":"change","token":token,"confirmed":true},id,rev]),
+            )
+        };
+        assert!(enable(&json!("unknown"), &id, 1).is_err());
+        let preview = snapshot(&core, &spec);
+        enable(&preview["runToken"], &id, 1).unwrap();
+        assert!(enable(&preview["runToken"], &id, 1).is_err());
+        let subscriptions = subscriptions(&core).unwrap();
+        assert_eq!(subscriptions.len(), 1);
+        stable(&source.join("x.pdf"), b"authorized");
+        // Reverse the two roots. The generated files would feed the first rule.
+        spec["sources"] = json!([output]);
+        spec["destination"] = json!(source);
+        spec["name"] = json!("ciclo");
+        let second = core.call("automationSave", json!([spec])).unwrap()["id"].clone();
+        let preview = snapshot(&core, &spec);
+        assert!(enable(&preview["runToken"], &second, 1).is_err());
+        let before = core.call("automationList", json!([])).unwrap();
+        assert!(triggers::validate(&before["rules"][0]).is_ok());
+        fs::rename(&output, output.with_extension("old")).unwrap();
+        fs::create_dir(&output).unwrap();
+        assert!(trigger(&core, &subscriptions[0], &AtomicBool::new(false)).is_err());
+        assert!(!output.join("x.pdf").exists());
+        core.call("automationMode", json!([{"mode":"manual"},id,2]))
+            .unwrap();
+        assert!(super::subscriptions(&core).unwrap().is_empty());
+        assert!(trigger(&core, &subscriptions[0], &AtomicBool::new(false)).is_err());
     }
     #[test]
     fn saved_drafts_are_versioned_and_stale_edits_cannot_replace_them() {

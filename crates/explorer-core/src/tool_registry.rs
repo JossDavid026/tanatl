@@ -65,7 +65,7 @@ const TOOLS: &[Tool] = &[
         "automation",
         "Reglas de archivos",
         "Automatización",
-        "Guarda borradores y simula sus operaciones en carpetas seleccionadas.",
+        "Simula reglas, ejecuta archivos seleccionados y programa copias locales.",
         None,
     ),
     tool(

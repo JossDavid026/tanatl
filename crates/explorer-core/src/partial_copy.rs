@@ -67,7 +67,12 @@ impl Checkpoint<'_> {
         match self.open(&record, destination) {
             Ok((fd, path)) => {
                 let payload = PathBuf::from(format!("/proc/self/fd/{}/data", fd.as_raw_fd()));
-                if let Ok(id) = Identity::at(&fd, "data".as_ref()) {
+                let payload_id = match Identity::at(&fd, "data".as_ref()) {
+                    Ok(id) => Some(id),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(e),
+                };
+                if let Some(id) = payload_id {
                     let expected: Identity =
                         serde_json::from_value(record["payloadIdentity"].clone())
                             .map_err(io::Error::other)?;
@@ -76,13 +81,16 @@ impl Checkpoint<'_> {
                             "Contenido parcial sustituido; se conservó la entrada",
                         ));
                     }
+                    fs::remove_file(payload)?;
                 }
-                if let Err(e) = fs::remove_file(payload) {
-                    if e.kind() != io::ErrorKind::NotFound {
-                        return Err(e);
-                    }
+                fd.sync_all()?;
+                let parent = journal::folder(destination)?;
+                let name = path.file_name().unwrap();
+                if !Identity::fd(&fd)?.directory_matches(&Identity::at(&parent, name)?) {
+                    return Err(io::Error::other("Cambió la carpeta del parcial"));
                 }
-                fs::remove_dir(path)?;
+                rustix::fs::unlinkat(&parent, name, rustix::fs::AtFlags::REMOVEDIR)?;
+                parent.sync_all()?;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),

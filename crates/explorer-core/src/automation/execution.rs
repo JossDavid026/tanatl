@@ -4,11 +4,13 @@ use std::{io, sync::Mutex};
 /// Stored in the transfer ledger. The rule itself stays in the versioned catalog.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Run {
-    id: u64,
+    pub(crate) id: u64,
     revision: u64,
     pub(crate) name: String,
     stamp: [u8; 32],
     nonce: String,
+    #[serde(default)]
+    automatic: bool,
     pub(crate) moving: bool,
 }
 
@@ -27,6 +29,7 @@ pub(super) fn start(
     entry: &Value,
     token: &str,
     authorize_move: bool,
+    automatic: bool,
 ) -> Result<Value, String> {
     let rule: Rule = serde_json::from_value(entry["rule"].clone()).map_err(|e| e.to_string())?;
     if !rule.executable() || (rule.action == Operation::Move && !authorize_move) {
@@ -50,7 +53,11 @@ pub(super) fn start(
         .ok_or("Vuelve a simular la revisión guardada")?;
     let mut plan = preview.plan.take().ok_or("Esta simulación ya se utilizó")?;
     drop(previews);
+    if plan.items.is_empty() {
+        return Err("La simulación no contiene entradas ejecutables".into());
+    }
     let run = Run {
+        automatic,
         id: entry["id"].as_u64().ok_or("Regla sin identificador")?,
         revision: entry["revision"].as_u64().ok_or("Falta la revisión")?,
         name: rule.name,
@@ -86,6 +93,9 @@ impl Run {
             })
             .ok_or_else(invalid)?;
         let rule: Rule = serde_json::from_value(row["rule"].clone()).map_err(io::Error::other)?;
+        if self.automatic {
+            triggers::validate(row).map_err(io::Error::other)?;
+        }
         let parent = path.parent().ok_or_else(invalid)?;
         if !rule.executable()
             || stamp(&rule).map_err(io::Error::other)? != self.stamp

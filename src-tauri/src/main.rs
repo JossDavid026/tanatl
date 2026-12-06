@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod automation_watch;
 mod desktop;
 mod folder_watch;
 mod native_drag;
@@ -29,6 +30,7 @@ struct Runtime {
     core: Arc<ExplorerCore>,
     videos: video::Videos,
     tasks: Arc<tasks::Tasks>,
+    triggers: Arc<automation_watch::Registry>,
     photos: Mutex<HashMap<String, Value>>,
     next_photo: AtomicU64,
     next_window: AtomicU64,
@@ -393,6 +395,11 @@ async fn backend_call(
         return Ok(json!({"ok":1}));
     }
     let core = runtime.core.clone();
+    let triggers = runtime.triggers.clone();
+    let refresh_rules = matches!(
+        method.as_str(),
+        "automationMode" | "automationSave" | "automationRemove"
+    );
     let precache = matches!(method.as_str(), "memoryCacheFolder" | "memorySyncFolder");
     let guard = if precache {
         // Background pre-caching releases the core decoder between images.
@@ -404,7 +411,11 @@ async fn backend_call(
     Ok(
         match tauri::async_runtime::spawn_blocking(move || {
             let _guard = guard;
-            core.call(&method, args)
+            let result = core.call(&method, args)?;
+            if refresh_rules {
+                triggers.reload(core)?;
+            }
+            Ok::<_, String>(result)
         })
         .await
         {
@@ -597,6 +608,7 @@ fn main() {
         core: Arc::new(core),
         videos: video::Videos::default(),
         tasks: Default::default(),
+        triggers: Default::default(),
         photos: Mutex::new(HashMap::new()),
         next_photo: AtomicU64::new(1),
         next_window: AtomicU64::new(1),
@@ -656,6 +668,10 @@ fn main() {
         .setup(move |app| {
             if let Err(error) = desktop::install(app.handle(), isolated) {
                 eprintln!("Integración de escritorio: {error}");
+            }
+            let runtime = app.state::<Arc<Runtime>>();
+            if let Err(e) = runtime.triggers.reload(runtime.core.clone()) {
+                eprintln!("Disparadores de automatización: {e}");
             }
             // Después de install: el monitor de volúmenes de GIO nace en el hilo principal.
             open_devices(app.handle(), devices);
