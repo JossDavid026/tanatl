@@ -147,6 +147,7 @@ def main():
         (productivity / 'imagen origen.png').write_bytes(png(160, 80))
         (productivity / 'imagen destino.png').write_bytes(png(100, 50))
         (productivity / 'documento.pdf').write_bytes(pdf())
+        shutil.copyfile(REPO / 'crates/explorer-core/tests/fixtures/tabla.xlsx', productivity / 'tabla.xlsx')
         with zipfile.ZipFile(productivity / 'informe.odt','w') as doc:
             doc.writestr('mimetype','application/vnd.oasis.opendocument.text')
             doc.writestr('META-INF/manifest.xml','<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>')

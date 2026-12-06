@@ -4,6 +4,7 @@ use super::{
 };
 use std::{
     fs::{self, File},
+    io::Read,
     os::{fd::AsRawFd, unix::process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
@@ -12,6 +13,9 @@ use std::{
 };
 
 const MAX_OUTPUT: u64 = 128 << 20;
+// Calc mapped 4.4 GiB of read-only fonts on IdeapadS81. RLIMIT_DATA
+// separately caps allocations even when those file mappings are present.
+const OFFICE_MAPPING_MIB: usize = 5120;
 const CONFIG: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry">
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
@@ -38,8 +42,23 @@ pub(super) fn installation() -> Option<PathBuf> {
         })
 }
 
+#[cfg(test)]
 pub(super) fn available() -> bool {
     program("bwrap").is_some() && installation().is_some()
+}
+
+// This exact development build can exhaust its address space in Calc while
+// restoring a sheet view, even when the source contains only one cell.
+pub(super) fn calc_limitation(office: &Path) -> Option<&'static str> {
+    let mut version = String::new();
+    File::open(office.join("program/versionrc"))
+        .ok()?
+        .take(8192)
+        .read_to_string(&mut version)
+        .ok()?;
+    version.lines().any(|line| line.trim() == "buildid=2c87e51eeaa2b413ff4ae097b2705eea1995d8e5").then_some(
+        "Esta compilación alfa de LibreOffice falla al abrir hojas de cálculo. Usa una versión estable para convertir ODS o XLSX."
+    )
 }
 
 pub(super) fn validate_package(input: &File, ext: &str) -> Result<(), String> {
@@ -101,6 +120,11 @@ pub(super) fn convert(
     validate_package(input, &ext)?;
     let office = installation()
         .ok_or("Falta una instalación de LibreOffice compatible con el aislamiento")?;
+    if matches!(ext.as_str(), "ods" | "xlsx") {
+        if let Some(reason) = calc_limitation(&office) {
+            return Err(reason.into());
+        }
+    }
     let mut cmd = Command::new(program("bwrap").ok_or("Falta bubblewrap para aislar LibreOffice")?);
     cmd.env_clear()
         .stdin(
@@ -177,14 +201,28 @@ exec cat -- "$3""#;
     let mut cpu_set = CpuSet::new();
     cpu_set.set(cpu);
     unsafe {
-        cmd.pre_exec(move || sched_setaffinity(None, &cpu_set).map_err(Into::into));
+        cmd.pre_exec(move || {
+            use rustix::process::{setrlimit, Resource, Rlimit};
+            let bytes = Some((limits.memory_mib as u64) << 20);
+            setrlimit(
+                Resource::Data,
+                Rlimit {
+                    current: bytes,
+                    maximum: bytes,
+                },
+            )?;
+            sched_setaffinity(None, &cpu_set).map_err(Into::into)
+        });
     }
     codecs::run(
         &mut cmd,
         cancel,
         Duration::from_secs(90),
         MAX_OUTPUT,
-        limits,
+        Limits {
+            memory_mib: limits.memory_mib + OFFICE_MAPPING_MIB,
+            ..limits
+        },
         || {},
     )?;
     let output = stage.join(OUTPUT);

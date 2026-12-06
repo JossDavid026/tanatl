@@ -925,7 +925,8 @@
         (await api.taskList()).tasks.some(task=>task.kind==='convert'&&task.state==='completed'&&task.itemsDone===2&&task.itemsTotal===2));
       await visualClose();
     }
-    if((await api.conversionCapabilities()).documents){
+    const officeCaps=await api.conversionCapabilities();
+    if(officeCaps.documents){
       const path=productDir+'/informe.odt';
       await pickPowerContext(path,[path],'Convertir archivos…');
       await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Motor previsto · LibreOffice aislado'),'document converter');
@@ -933,6 +934,20 @@
       await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes('informe.pdf'),'document export',300);
       check('Isolated document conversion from the explorer creates a PDF and keeps the original',
         (await api.stat(productDir+'/informe.pdf')).stats.size>100 && (await api.stat(path)).ok===1);
+      await visualClose();
+      const sheet=productDir+'/tabla.xlsx';
+      await pickPowerContext(sheet,[sheet],'Convertir archivos…');
+      if(officeCaps.spreadsheetLimitation){
+        await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes(officeCaps.spreadsheetLimitation),'spreadsheet version limitation');
+        check('Incompatible Calc build explains the limitation before starting a task',
+          [...document.querySelectorAll('.file-tools-body button')].find(b=>b.textContent==='Iniciar conversión')?.disabled === true);
+      } else {
+        await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Motor previsto · LibreOffice aislado'),'spreadsheet converter');
+        clickTool('Iniciar conversión');
+        await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes('tabla.pdf'),'spreadsheet export',300);
+        check('Supported Calc installation exports the synthetic spreadsheet',
+          (await api.stat(productDir+'/tabla.pdf')).stats.size>100 && (await api.stat(sheet)).ok===1);
+      }
       await visualClose();
     }
     if((await api.conversionCapabilities()).audioVideo && (await api.stat(root+'/video.mp4')).ok===1){

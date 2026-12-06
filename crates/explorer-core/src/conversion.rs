@@ -179,7 +179,9 @@ impl Request {
 }
 
 pub fn capabilities() -> Value {
-    json!({"ok":1,"images":program("magick").is_some(),"audioVideo":program("ffmpeg").is_some(),"documents":documents::available()})
+    let office = documents::installation().filter(|_| program("bwrap").is_some());
+    json!({"ok":1,"images":program("magick").is_some(),"audioVideo":program("ffmpeg").is_some(),
+        "documents":office.is_some(),"spreadsheetLimitation":office.as_deref().and_then(documents::calc_limitation)})
 }
 
 pub fn video_engines(resources: &Resources) -> Value {
@@ -521,7 +523,7 @@ mod tests {
             |_, _, _| {},
         )
         .unwrap();
-        assert_eq!(skipped.skipped, [source.clone()]);
+        assert_eq!(skipped.skipped.as_slice(), std::slice::from_ref(&source));
         let mut files = Vec::new();
         for format in ["png", "jpeg", "webp", "avif", "tiff"] {
             let converted = run(

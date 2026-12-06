@@ -717,7 +717,7 @@
         ['network','Lecturas remotas simultáneas',1,8,2], ['cache','Caché de miniaturas compartida (MiB)',4,512,24],
         ['queue','Lecturas en espera',1,96,24], ['margin','Precarga alrededor de la vista (px)',0,1500,240],
         ['encoderThreads','Hilos por codificador',1,16,2], ['conversionJobs','Conversiones simultáneas',1,4,1],
-        ['conversionMemoryMib','Memoria virtual por conversor (MiB, multimedia hasta 1536)',512,3072,3072],
+        ['conversionMemoryMib','Memoria por conversor (MiB, datos privados para documentos)',512,3072,1536],
         ['conversionNice','Prioridad del conversor (0 normal, 19 mínima)',0,19,5],
         ['previewSide','Lado máximo de la vista previa (px)',800,3200,2400]
       ]){

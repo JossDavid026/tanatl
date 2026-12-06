@@ -6,28 +6,42 @@ fn job(source: &Path, destination: &Path, format: &str) -> Request {
     serde_json::from_value(json!({"sources":[source],"destination":destination,"format":format,"conflict":"keepBoth","quality":80})).unwrap()
 }
 
-fn odt(path: &Path, script: bool) {
+fn package(path: &Path, entries: &[(&str, &str)]) {
     let mut zip = ZipWriter::new(File::create_new(path).unwrap());
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, data) in [
-        ("mimetype", "application/vnd.oasis.opendocument.text"),
-        (
-            "META-INF/manifest.xml",
-            r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>"#,
-        ),
-        (
-            "content.xml",
-            r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2"><office:body><office:text><text:p>Informe de Tanatl</text:p></office:text></office:body></office:document-content>"#,
-        ),
-    ] {
+    for &(name, data) in entries {
         zip.start_file(name, options).unwrap();
         zip.write_all(data.as_bytes()).unwrap();
     }
-    if script {
-        zip.start_file("Basic/Standard/Module1.xml", options)
-            .unwrap();
-    }
     zip.finish().unwrap();
+}
+
+fn opendocument(path: &Path, kind: &str, body: &str, script: bool) {
+    let mime = format!("application/vnd.oasis.opendocument.{kind}");
+    let manifest = format!(
+        r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="{mime}"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>"#
+    );
+    let content = format!(
+        r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" office:version="1.2"><office:body>{body}</office:body></office:document-content>"#
+    );
+    let mut entries = vec![
+        ("mimetype", mime.as_str()),
+        ("META-INF/manifest.xml", manifest.as_str()),
+        ("content.xml", content.as_str()),
+    ];
+    if script {
+        entries.push(("Basic/Standard/Module1.xml", ""));
+    }
+    package(path, &entries);
+}
+
+fn odt(path: &Path, script: bool) {
+    opendocument(
+        path,
+        "text",
+        "<office:text><text:p>Informe de Tanatl</text:p></office:text>",
+        script,
+    );
 }
 
 #[test]
@@ -205,54 +219,50 @@ fn real_ffmpeg_can_be_cancelled_while_encoding() {
 }
 
 #[test]
+fn only_the_affected_office_build_reports_a_spreadsheet_limitation() {
+    let temp = tempfile::tempdir().unwrap();
+    let program = temp.path().join("program");
+    fs::create_dir(&program).unwrap();
+    assert!(documents::calc_limitation(temp.path()).is_none());
+    let version = program.join("versionrc");
+    fs::write(
+        &version,
+        "[Version]\nbuildid=2c87e51eeaa2b413ff4ae097b2705eea1995d8e5\n",
+    )
+    .unwrap();
+    assert!(documents::calc_limitation(temp.path()).is_some());
+    fs::write(version, "[Version]\nbuildid=another-revision\n").unwrap();
+    assert!(documents::calc_limitation(temp.path()).is_none());
+}
+
+#[test]
 fn real_office_exports_calc_and_impress_inputs() {
     if !documents::available() {
         return;
     }
     let root = tempfile::tempdir().unwrap();
-    let profile = url::Url::from_directory_path(root.path().join("builder")).unwrap();
-    let fixture = |source: &Path, format: &str| {
-        let process = Command::new(documents::installation().unwrap().join("program/soffice"))
-            .arg(format!("-env:UserInstallation={profile}"))
-            .args(["--headless", "--convert-to", format, "--outdir"])
-            .arg(root.path())
-            .arg(source)
-            .output()
-            .unwrap();
-        let output = source.with_extension(format);
-        assert!(
-            process.status.success() && output.is_file(),
-            "{format}: {}",
-            String::from_utf8_lossy(&process.stderr)
-        );
-        output
-    };
-    let csv = root.path().join("tabla.csv");
-    fs::write(&csv, "Producto,Importe\nEjemplo,10\n").unwrap();
-    let ods = fixture(&csv, "ods");
-    let xlsx = fixture(&ods, "xlsx");
+    let ods = root.path().join("tabla.ods");
+    opendocument(
+        &ods,
+        "spreadsheet",
+        r#"<office:spreadsheet><table:table table:name="Datos"><table:table-row><table:table-cell office:value-type="string"><text:p>Tanatl</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#,
+        false,
+    );
     let odp = root.path().join("diapositivas.odp");
-    let mut zip = ZipWriter::new(File::create_new(&odp).unwrap());
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, data) in [
-        (
-            "mimetype",
-            "application/vnd.oasis.opendocument.presentation",
-        ),
-        (
-            "META-INF/manifest.xml",
-            r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.presentation"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>"#,
-        ),
-        (
-            "content.xml",
-            r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2"><office:body><office:presentation><draw:page draw:name="Página 1"><draw:frame><draw:text-box><text:p>Tanatl</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>"#,
-        ),
-    ] {
-        zip.start_file(name, options).unwrap();
-        zip.write_all(data.as_bytes()).unwrap();
-    }
-    zip.finish().unwrap();
-    let pptx = fixture(&odp, "pptx");
+    opendocument(
+        &odp,
+        "presentation",
+        r#"<office:presentation><draw:page draw:name="Página 1"><draw:frame><draw:text-box><text:p>Tanatl</text:p></draw:text-box></draw:frame></draw:page></office:presentation>"#,
+        false,
+    );
+    let xlsx = root.path().join("tabla.xlsx");
+    let pptx = root.path().join("diapositivas.pptx");
+    fs::write(&xlsx, include_bytes!("../../tests/fixtures/tabla.xlsx")).unwrap();
+    fs::write(
+        &pptx,
+        include_bytes!("../../tests/fixtures/diapositivas.pptx"),
+    )
+    .unwrap();
     for src in [ods, xlsx, odp, pptx] {
         let report = run(
             &job(&src, root.path(), "pdf"),
@@ -260,6 +270,14 @@ fn real_office_exports_calc_and_impress_inputs() {
             |_, _, _| {},
         )
         .unwrap();
+        if matches!(codecs::extension(&src).as_str(), "ods" | "xlsx") {
+            if let Some(reason) = documents::calc_limitation(&documents::installation().unwrap()) {
+                assert!(report.outputs.is_empty());
+                assert_eq!(report.errors[0].message, reason);
+                assert!(!src.with_extension("pdf").exists());
+                continue;
+            }
+        }
         assert!(
             report.errors.is_empty(),
             "{src:?}: {}",

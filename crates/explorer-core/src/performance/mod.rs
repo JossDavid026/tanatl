@@ -66,7 +66,7 @@ impl Budget {
                 _ => 2,
             },
             conversion_jobs: if id == "power" { 2 } else { 1 },
-            conversion_memory_mib: 3072,
+            conversion_memory_mib: 1536,
             conversion_nice: 5,
             hardware_encoding: true,
         }
@@ -87,7 +87,7 @@ impl Budget {
         b.margin = n("margin", b.margin, 0, 1500);
         b.encoder_threads = n("encoderThreads", b.encoder_threads, 1, 16);
         b.conversion_jobs = n("conversionJobs", b.conversion_jobs, 1, 4);
-        b.conversion_memory_mib = n("conversionMemoryMib", 3072, 512, 3072);
+        b.conversion_memory_mib = n("conversionMemoryMib", 1536, 512, 3072);
         b.conversion_nice = n("conversionNice", 5, 0, 19) as i32;
         b.hardware_encoding = v["hardwareEncoding"].as_bool().unwrap_or(true);
         b.thumbnails = v["thumbnails"].as_bool().unwrap_or(true);
@@ -106,7 +106,9 @@ struct Waiter {
 }
 impl Waiter {
     fn budget(&self, mut b: Budget) -> Budget {
-        if self.exclusive.as_deref() != Some("libreoffice") {
+        if self.exclusive.as_deref() == Some("libreoffice") {
+            b.encoder_threads = 1;
+        } else {
             b.conversion_memory_mib = b.conversion_memory_mib.min(1536);
         }
         b
@@ -202,6 +204,7 @@ impl State {
         let available = hw
             .available_mib
             .map_or(1536, |m| m.saturating_sub(256) as usize);
+        b.conversion_memory_mib = b.conversion_memory_mib.min(available.max(128));
         b.conversion_jobs = b
             .conversion_jobs
             .min((available / b.conversion_memory_mib.min(1536)).max(1));

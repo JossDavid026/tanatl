@@ -175,12 +175,14 @@ export async function show(ctx, initial, folder, retry) {
     paintEngine();
   }
   function configureType() {
+    const sheetReason = type.value === 'documents' && paths.some(p=>/\.(ods|xlsx)$/i.test(p))
+      ? capabilities.spreadsheetLimitation : null;
     format.replaceChildren();
     for (const [id,label] of formats[type.value] || []) {
       const ok = type.value !== 'documents' || (paths.length > 0 && paths.every(p=>
         id==='pdf' ? documentFile.test(p) : id==='odt' ? /\.docx$/i.test(p) : /\.odt$/i.test(p)));
       add(format,id,label);
-      format.lastChild.disabled = !ok;
+      format.lastChild.disabled = !ok || !!sheetReason;
     }
     if(format.selectedOptions[0]?.disabled) format.value=[...format.options].find(o=>!o.disabled)?.value || '';
     dimensionRow.firstChild.textContent = type.value === 'video' ? 'Altura máxima en píxeles' : 'Lado máximo en píxeles';
@@ -190,6 +192,7 @@ export async function show(ctx, initial, folder, retry) {
       capabilities.images ? '' : 'Falta ImageMagick para imágenes.',
       capabilities.audioVideo ? '' : 'Falta FFmpeg para audio y video.',
       capabilities.documents ? '' : 'Documentos requieren LibreOffice y bubblewrap disponibles.',
+      sheetReason,
     ].filter(Boolean).join(' ');
     configureFormat();
   }
