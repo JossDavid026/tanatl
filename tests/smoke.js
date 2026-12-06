@@ -856,6 +856,22 @@
     await waitFor(()=>!ct().searching && ct().filtered.length===1,'advanced search result');
     timings.contentSearchMs=Math.round(window.performance.now()-searchAt);
     check('Advanced text and metadata filters exclude local nonmatches',ct().filtered[0].path===root+'/nested/needle.txt');
+    await nav(root+'/advanced-search');
+    await PowerTools.open();clickTool('Búsqueda avanzada');
+    await waitFor(()=>document.querySelector('.tools-field textarea'),'advanced search options');
+    const searchControl=(label)=>[...document.querySelectorAll('.tools-field')]
+      .find(row=>row.firstChild.textContent===label).querySelector('input,select,textarea');
+    searchControl('Nombre o patrón').value='^\\.?report[0-9]+\\.';
+    searchControl('Usar expresión regular en el nombre').click();
+    searchControl('Incluir archivos y carpetas ocultos').click();
+    searchControl('Tipo de archivo').value='document';
+    searchControl('Carpetas adicionales, una ruta por línea').value=root+'/advanced-other';
+    searchControl('Excluir carpetas por nombre o ruta, una por línea').value='omit';
+    clickTool('Buscar');
+    await waitFor(()=>!ct().searching,'advanced search across folders');
+    check('Advanced search combines roots, exclusions, regex, hidden files and type',
+      ct().filtered.map(entry=>entry.name).sort().join(',')==='.Report3.txt,Report1.txt');
+    await nav(root);
     const listSize=await api.loadCfg('smoke-list-size',12000);
     timings.listingEntries=listSize;
     const navigationAt=window.performance.now();
@@ -933,6 +949,12 @@
     queryIndex.value='EXTRA';queryIndex.dispatchEvent(new Event('input'));
     await waitFor(()=>hasToolText('extra.dat')&&!hasToolText('variante.dat'),'indexed prefix results');
     check('Optional SQLite index can be searched through its dialog',hasToolText('extra.dat'));
+    await api.mkdir(sourceDir+'/incremental-prueba');
+    clickTool('Actualizar índice');
+    await waitFor(()=>hasToolText('4 entradas')&&hasToolText('incremental-prueba'),'incremental index updated in dialog');
+    check('Refreshing the existing index through the dialog adds the new folder',hasToolText('incremental-prueba'));
+    await api.trash(sourceDir+'/incremental-prueba');
+    await waitFor(async()=>!(await api.stat(sourceDir+'/incremental-prueba')).ok,'remove temporary indexed folder');
     await closeTools();await PowerTools.open();clickTool('Espacios de trabajo');
     await waitFor(()=>hasToolText('Guardar pestañas y paneles'),'workspace editor');
     document.querySelector('.tools-field input').value='Par de prueba';clickTool('Guardar pestañas y paneles');

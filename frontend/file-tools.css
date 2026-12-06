@@ -21,7 +21,7 @@
 .tools-controls,.tools-storage{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
 .tools-storage meter{flex:1}
 .tools-field{display:grid;grid-template-columns:minmax(140px,1fr) 2fr;gap:8px;margin:8px 0;align-items:center}
-.tools-field input{min-width:0;color:var(--tx);background:var(--bg);border:1px solid var(--bd);padding:6px}
+.tools-field input,.tools-field select,.tools-field textarea{min-width:0;color:var(--tx);background:var(--bg);border:1px solid var(--bd);padding:6px}
 .file-tools-dialog [aria-pressed=true]{outline:2px solid var(--ac)}
 .folder-canvas{position:relative;overflow-anchor:none}
 .folder-section{position:absolute;inset-inline:0}

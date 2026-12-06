@@ -136,6 +136,11 @@ def main():
         (files / 'collision-source').mkdir()
         (files / 'collision-source/hello.txt').write_text('Replacement fixture\n')
         (files / 'nested/needle.txt').write_text('recursive match')
+        for relative in ('advanced-search/Report1.txt', 'advanced-search/omit/Report2.txt',
+                         'advanced-other/.Report3.txt', 'advanced-other/Report4.jpg'):
+            result = files / relative
+            result.parent.mkdir(parents=True, exist_ok=True)
+            result.write_text('Fixture avanzado')
         (files / 'sample.png').write_bytes(png())
         (files / 'unsupported.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
         (files / 'vector.svg').write_text('<?xml version="1.0" standalone="no"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32"><rect width="48" height="32" fill="#a61b24"/></svg>')

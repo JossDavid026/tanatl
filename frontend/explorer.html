@@ -197,7 +197,30 @@ let terminalVisible=false;
 let splitOn=false;
 function focusedPane(){return panes[focusedPaneIdx]||panes[0]}
 function cancelIndexRefresh(pane){
+  clearTimeout(pane.indexRefreshTimer);
+  pane.indexRefreshTimer=0;
   if(pane.indexRefreshId){api.searchCancel(pane.indexRefreshId).catch(showAppError);pane.indexRefreshId=0;}
+}
+async function refreshExistingIndex(pane,dir,reason){
+  if(pane.indexRefreshId||!perf.refreshIndexes||tabOfPane(pane)?.path!==dir)return;
+  const id=pane.indexRefreshId=++searchSeq;
+  try{
+    await api.analyzeFiles(id,'indexRefresh',dir,reason);
+  }catch(error){
+    if(pane.indexRefreshId===id)console.warn('Actualización del índice:',error);
+  }finally{
+    if(pane.indexRefreshId===id)pane.indexRefreshId=0;
+  }
+}
+function scheduleIndexRefresh(pane,dir){
+  if(!perf.refreshIndexes)return;
+  clearTimeout(pane.indexRefreshTimer);
+  pane.indexRefreshTimer=setTimeout(()=>{
+    pane.indexRefreshTimer=0;
+    if(!panes.includes(pane)||tabOfPane(pane)?.path!==dir)return;
+    if(pane.indexRefreshId)scheduleIndexRefresh(pane,dir);
+    else refreshExistingIndex(pane,dir,'changed');
+  },3000);
 }
 function disposePane(pane){
   pane.disposed=true;pane.loadVersion=(pane.loadVersion||0)+1;
@@ -576,7 +599,7 @@ function cancelSearch(t){
   clearTimeout(t.searchRender);
   t.searchResults.clear();
   t.removedSearchPaths=null;
-  t.searching=t.searchIndicator=t.searchCapped=false;
+  t.searching=t.searchIndicator=t.searchCapped=t.searchReadLimited=false;
   t.searchError='';
   if(id)api.searchCancel(id).catch(showAppError);
 }
@@ -595,10 +618,11 @@ function renderTabContents(t){
   const pane=panes.find(p=>tabOfPane(p)===t);
   if(pane&&!pane.loading&&!pane.el.querySelector('.rename-input'))filterEnt(pane);
 }
-function finishSearch(t,{capped=false,error=''}={}){
+function finishSearch(t,{capped=false,readLimited=false,error=''}={}){
   t.searchId=0;
   t.searching=t.searchIndicator=false;
   t.searchCapped=capped;
+  t.searchReadLimited=readLimited;
   t.searchError=error;
   t.removedSearchPaths=null;
   clearTimeout(t.searchSpinner);
@@ -637,7 +661,11 @@ function wireSearch(){
   });
 }
 // Folder of a result relative to the searched root, e.g. "Photos › 2024" (blank if it's in the root).
-function relLoc(root,dir){ if(!dir||dir===root) return ''; let r=dir.startsWith(root)?dir.slice(root.length):dir; return r.split('/').filter(Boolean).join(' › '); }
+function relLoc(root,dir){
+  if(!dir||dir===root)return '';
+  const prefix=root==='/'?root:root.replace(/\/+$/,'')+'/';
+  return dir.startsWith(prefix)?dir.slice(prefix.length).split('/').join(' › '):dir;
+}
 
 // ═══ NAV (pane-aware) ═══
 // nav() operates on the focused pane (keeps the signature used by inline onclick handlers).
@@ -702,11 +730,7 @@ async function loadDirInto(pane){
 
   t.entries=r.entries;
   if(pane===focusedPane())applyPerformance(dir).then(()=>{
-    if(stale()||!perf.refreshIndexes)return;
-    const id=pane.indexRefreshId=++searchSeq;
-    api.analyzeFiles(id,'indexRefresh',dir,null).catch(error=>{
-      if(!stale())console.warn('Actualización del índice:',error);
-    }).finally(()=>{if(pane.indexRefreshId===id)pane.indexRefreshId=0;});
+    if(!stale())return refreshExistingIndex(pane,dir,null);
   }).catch(showAppError);
 
   if(r.hasMore){
@@ -763,6 +787,7 @@ function folderChanged({folder,names}){
       if(pane.changedNames.size>256)pane.changedNames=null;
     }else pane.changedNames=null;
     scheduleFolderRefresh(pane);
+    scheduleIndexRefresh(pane,path);
   }
 }
 function scheduleFolderRefresh(pane){
@@ -1049,8 +1074,9 @@ function buildContent(pane,scrollOnly=false){
         let location='';
         if(duplicateNames.has(e.name)){
           const parent=parentFolder(e.path);
-          const relative=parent.slice(t.path.replace(/\/+$/,'').length+1);
-          location=`<div class="result-folder" title="${escAttr(parent)}">${escAttr(relative?'./'+relative:'Carpeta actual')}</div>`;
+          const relative=relLoc(t.path,parent);
+          const caption=relative?relative.startsWith('/')?relative:'./'+relative:'Carpeta actual';
+          location=`<div class="result-folder" title="${escAttr(parent)}">${escAttr(caption)}</div>`;
         }
         html+=`<div class="gi ${sel}" ${data} ${click} ${dropAttr}><div class="th">${imgTag}${e.isVideo?'<span class="vbadge">▶</span>':''}</div><div class="fn">${escAttr(e.name)}</div>${location}</div>`;
       } else if(isTile){
@@ -1260,6 +1286,7 @@ function updStat(){
     let s;
     if(t.searching) s=`Buscando “${t.search}” … ${t.filtered.length} encontrados`;
     else s=`${t.filtered.length} resultado${t.filtered.length===1?'':'s'} para “${t.search}”${t.searchCapped?' (límite alcanzado; afina la búsqueda)':''}`;
+    if(t.searchReadLimited)s+=' · Se alcanzó un límite de lectura de contenido';
     if(t.searchError)s+=` · ${t.searchError}`;
     if(count)s+=`  |  ${count} seleccionados`;
     document.getElementById('status').textContent=s; return;
@@ -1318,7 +1345,7 @@ function dropEntries(paths){
     t.entries=t.entries.filter(entry=>!removed.has(entry.path));
     let changed=t.entries.length!==previous;
     for(const path of removed){
-      if(t.searchId&&(t.path==='/'||path.startsWith(t.path.replace(/\/+$/,'')+'/'))){
+      if(t.searchId&&[t.path,...(t.filters?.extraRoots||[])].some(root=>path.startsWith(root.replace(/\/+$/,'')+'/'))){
         t.removedSearchPaths??=new Set();
         t.removedSearchPaths.add(path);
       }

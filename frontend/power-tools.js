@@ -403,8 +403,9 @@
     }
     function search() {
       screen('Búsqueda avanzada');
-      const filters = tab.filters || {},
-        name = field('Nombre o patrón', 'text', tab.search || '*'),
+      const filters = tab.filters || {};
+      status('Carpeta actual · ' + root);
+      const name = field('Nombre o patrón', 'text', tab.search || ''),
         ext = field('Extensión', 'text', filters.extension || ''),
         min = field('Tamaño mínimo en bytes', 'number', filters.minBytes ?? ''),
         max = field('Tamaño máximo en bytes', 'number', filters.maxBytes ?? ''),
@@ -412,6 +413,46 @@
         before = field('Modificado hasta (inclusive)', 'date'),
         content = field('Contiene el texto literal', 'text', filters.content || ''),
         tag = field('Etiqueta exacta', 'text', filters.tag || '');
+      const searchField = (label, element) => {
+        const row = el('label', label, 'tools-field');
+        row.append(element);
+        body.append(row);
+        return element;
+      };
+      const type = searchField('Tipo de archivo', el('select'));
+      for (const [value, label] of [
+        ['any', 'Todos'], ['file', 'Archivos'], ['directory', 'Carpetas'],
+        ['image', 'Imágenes'], ['video', 'Videos'], ['document', 'Documentos'], ['other', 'Otros'],
+      ]) {
+        const option = el('option', label);
+        option.value = value;
+        type.append(option);
+      }
+      type.value = filters.entryType || 'any';
+      const regex = field('Usar expresión regular en el nombre', 'checkbox');
+      regex.checked = Boolean(filters.regex);
+      const hidden = field('Incluir archivos y carpetas ocultos', 'checkbox');
+      hidden.checked = Boolean(filters.includeHidden);
+      const roots = searchField('Carpetas adicionales, una ruta por línea', el('textarea'));
+      roots.rows = 2;
+      roots.value = (filters.extraRoots || []).join('\n');
+      action('Añadir carpeta…', async () => {
+        const folder = await api.pickFolder();
+        if (folder && roots.isConnected && !lines(roots).includes(folder) && folder !== root) {
+          roots.value = [...lines(roots), folder].join('\n');
+        }
+      });
+      const excluded = searchField('Excluir carpetas por nombre o ruta, una por línea', el('textarea'));
+      excluded.rows = 2;
+      excluded.value = (filters.excludeDirectories || []).join('\n');
+      const totalBudget = field('Límite de lectura total en MiB', 'number', filters.readLimitMib ?? '128'),
+        fileBudget = field('Límite de lectura por archivo en MiB', 'number', filters.fileLimitMib ?? '8');
+      totalBudget.min = fileBudget.min = '1';
+      totalBudget.max = '4096';
+      fileBudget.max = '1024';
+      min.min = max.min = '0';
+      for (const input of [name, content]) input.maxLength = 4096;
+      const lines = (control) => control.value.split('\n').map(line => line.trim()).filter(Boolean);
       const localDate = (ms) => {
         const date = new Date(ms);
         return [
@@ -422,17 +463,23 @@
       };
       if (filters.afterMs != null) after.value = localDate(filters.afterMs);
       if (filters.beforeMs != null) before.value = localDate(filters.beforeMs - 1);
-      min.min = max.min = '0';
       action('Buscar', () => {
-        const opts = { extension: ext.value.trim(), content: content.value, tag: tag.value.trim() };
+        const opts = {
+          extension: ext.value.trim(), content: content.value, tag: tag.value.trim(),
+          entryType: type.value, regex: regex.checked, includeHidden: hidden.checked,
+          extraRoots: lines(roots), excludeDirectories: lines(excluded),
+        };
+        if (opts.extraRoots.length > 7 || opts.extraRoots.some(path => !path.startsWith('/'))) {
+          throw Error('Añade hasta siete rutas de carpeta absolutas.');
+        }
         for (const [key, input] of [
-          ['minBytes', min],
-          ['maxBytes', max],
-        ])
-          if (input.value) {
-            if (!input.reportValidity() || !Number.isSafeInteger(input.valueAsNumber)) return;
-            opts[key] = input.valueAsNumber;
-          }
+          ['minBytes', min], ['maxBytes', max],
+          ['readLimitMib', totalBudget], ['fileLimitMib', fileBudget],
+        ]) {
+          if (!input.value) continue;
+          if (!input.reportValidity() || !Number.isSafeInteger(input.valueAsNumber)) return;
+          opts[key] = input.valueAsNumber;
+        }
         if (after.value) opts.afterMs = new Date(after.value + 'T00:00:00').getTime();
         if (before.value) {
           const date = new Date(before.value + 'T00:00:00');
@@ -442,7 +489,7 @@
         if (opts.minBytes > opts.maxBytes || opts.afterMs >= opts.beforeMs)
           throw Error('Revisa el orden de los límites.');
         tab.filters = opts;
-        resetSearchQuery(tab, name.value.trim() || '*');
+        resetSearchQuery(tab, name.value.trim() || (opts.regex ? '.*' : '*'));
         d.close();
         renderABar();
         renderTabContents(tab);
@@ -459,10 +506,10 @@
         status(result.total + ' entradas · Actualizado ' + new Date(result.created).toLocaleString());
       else
         status(
-          'Crea una instantánea de nombres de esta carpeta para buscar por prefijo. Actualízala cuando cambien los archivos.',
+          'Crea un índice local de nombres para buscar por prefijo. Al actualizar se vuelven a leer las carpetas que cambiaron.',
         );
       action(result.indexed ? 'Actualizar índice' : 'Crear índice', async () => {
-        screen('Creando índice');
+        screen(result.indexed ? 'Actualizando índice' : 'Creando índice');
         status(root);
         const current = generation,
           id = (scanId = ++searchSeq);
@@ -596,7 +643,7 @@
         body.append(details);
       }
       if(active==='power'){
-        const refresh=field('Actualizar índices locales existentes al abrir la carpeta (cada 24 h)','checkbox');
+        const refresh=field('Actualizar índices locales existentes al detectar cambios o al abrir la carpeta (cada 24 h)','checkbox');
         refresh.checked=settings.performanceIndexRefresh===true;
         refresh.onchange=()=>{settings.performanceIndexRefresh=refresh.checked;save(active).catch(showAppError);};
       }
@@ -613,7 +660,7 @@
         input.min=min;input.max=max;input.step=1;input.required=true;inputs[key]=input;
       }
       const thumbs=field('Miniaturas en carpetas','checkbox');thumbs.checked=values.thumbnails!==false;
-      const indexes=field('Actualizar índices locales existentes al abrir la carpeta (cada 24 h)','checkbox');
+      const indexes=field('Actualizar índices locales existentes al detectar cambios o al abrir la carpeta (cada 24 h)','checkbox');
       indexes.checked=values.refreshIndexes===true;
       action('Guardar límites',async()=>{
         const options={thumbnails:thumbs.checked,refreshIndexes:indexes.checked};

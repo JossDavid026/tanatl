@@ -207,12 +207,15 @@ async fn backend_call(
                 .and_then(|_permit| {
                     run.running();
                     if mode.starts_with("index") {
-                        explorer_core::folder_index::run(
+                        explorer_core::folder_index::run_with_progress(
                             &core,
                             &mode,
                             &root,
                             other.as_deref().unwrap_or_default(),
                             &run.cancel,
+                            |directories, changes| {
+                                run.count_progress(directories as u64, changes as u64)
+                            },
                         )
                     } else {
                         explorer_core::analysis::run_with_progress(
@@ -320,8 +323,10 @@ fn search_start(
     }
     let runtime = runtime.inner().clone();
     let opts = opts.unwrap_or(Value::Null);
-    let filters = serde_json::from_value(opts.get("filters").cloned().unwrap_or_else(|| json!({})))
-        .map_err(|e| e.to_string())?;
+    let filters: explorer_core::search::Filters =
+        serde_json::from_value(opts.get("filters").cloned().unwrap_or_else(|| json!({})))
+            .map_err(|e| e.to_string())?;
+    let roots = filters.roots(Path::new(&root))?;
     let run = runtime
         .tasks
         .start(window.label(), id, "search", Path::new(&root))?;
@@ -330,17 +335,17 @@ fn search_start(
     let max_results = opts["maxResults"].as_u64().unwrap_or(5000).clamp(1, 5000) as usize;
     let max_depth = opts["maxDepth"].as_u64().unwrap_or(16).min(32) as usize;
     tauri::async_runtime::spawn_blocking(move || {
-        let root = PathBuf::from(root);
+        let paths: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
         let permit = runtime.core.resources.acquire(
             explorer_core::performance::Priority::Active,
-            &[&root],
+            &paths,
             Some(&cancel),
         );
         let mut cancelled = false;
         let result = permit.and_then(|_permit| {
             run.running();
-            explorer_core::search::search_filtered(
-                &root,
+            explorer_core::search::search_directories(
+                &roots,
                 &query,
                 max_results,
                 max_depth,

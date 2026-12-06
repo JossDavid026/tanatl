@@ -36,7 +36,7 @@ Las cifras son techos. Cada lectura pesada ocupa un hueco de CPU y otro de almac
 
 `performance/mod.rs` administra permisos de ejecución mediante RAII. Entre solicitudes admisibles tienen preferencia las vistas previas explícitas, luego las búsquedas, análisis y miniaturas, y por último la precarga y el índice automático. Las solicitudes de igual prioridad conservan el orden de llegada. Cancelar una búsqueda en espera libera su posición. Una petición remota esperando su cupo permite avanzar a una lectura local. El listado de navegación, la cancelación y la resolución de conflictos siguen teniendo acceso independiente.
 
-Al activar la actualización de índices en Alto rendimiento o Personalizado, abrir una carpeta puede renovar su índice de nombres después de 24 horas. Hace falta que el usuario ya haya creado ese índice. El backend comprueba el árbol de montajes y el estado de recursos. Si se aplaza o cancela la reconstrucción, se conserva la última versión publicada. La búsqueda, la actualización y el borrado manual del índice continúan disponibles.
+Al activar la actualización de índices en Alto rendimiento o Personalizado, Tanatl agrupa los cambios de una carpeta abierta y puede renovar su índice al volver a abrirla después de 24 horas. La carpeta debe tener un índice creado. El gestor de recursos comprueba el árbol de montajes, la carga y las operaciones que esperan su turno.
 
 ## Código y dependencias
 
@@ -53,7 +53,7 @@ Para probar los cambios locales, ejecuta `npm ci`, `npm run build` y `./src-taur
 | Bloque | Estado | Siguiente verificación o entrega |
 | --- | --- | --- |
 | Fundamentos | Implementado en la rama de desarrollo. Resultados y alcance en la sección de verificación. | Revisar mediciones en la Lenovo, en Plasma y en XFCE. Mantener los mismos escenarios para comparar nuevas revisiones. |
-| Productividad | Primera entrega en 0.9.0. Centro unificado de tareas y registro de herramientas integrados. | Ampliar la búsqueda avanzada, implementar actualización incremental de índices, conversión y comparación visual. Verificar publicación segura de salidas y conflictos. |
+| Productividad | Centro de tareas y registro en 0.9.0. Búsqueda avanzada e índices incrementales en 0.10.0. | Conversión y comparación visual. Verificar publicación segura de salidas y conflictos. |
 | Administración avanzada | Pendiente. Existen acciones personalizadas, estado Git e integraciones de red y DVG. | Añadir simulación e historial de reglas, acciones Git locales y conexiones unificadas. Comprobar los permisos y la detección de herramientas opcionales. |
 | Funcionalidades inteligentes | Pendiente. La detección de duplicados exactos usa contenido y el índice SQLite busca nombres. | Separar similitud visual de igualdad exacta. Introducir búsqueda semántica solo con índice estable, modelos locales consentidos, exclusiones y borrado completo. |
 
@@ -112,3 +112,11 @@ Los cambios de estado despiertan a las ventanas. Durante un trabajo activo se ac
 El registro de `crates/explorer-core/src/tool_registry.rs` define los identificadores, las categorías, las capacidades y los ejecutables opcionales. La interfaz carga `power-tools.js` al abrir por primera vez las herramientas. El registro comprueba los programas al consultar el catálogo y guarda las herramientas deshabilitadas en la configuración de Tanatl. Las aplicaciones externas se ejecutan a petición del usuario. Su ejecución posterior queda bajo el control de esas aplicaciones.
 
 La prueba nativa crea un archivo disperso de 4 GiB en un directorio temporal, inicia su SHA-256 desde Herramientas y lo deja en segundo plano. Una segunda ventana inicia una búsqueda y cancela la huella en el centro. Se comprueban el estado final, la continuación de la búsqueda y la separación de eventos por ventana. También se verifica el resultado de un hash pequeño, el número exacto de bytes y que una herramienta desactivada desaparezca del menú y pueda volver a habilitarse. Las pruebas del ciclo de vida cubren identificadores repetidos entre ventanas, cierre de la ventana de origen, historial acotado y persistencia de las preferencias.
+
+## Búsqueda avanzada e índices incrementales · 0.10.0
+
+**Herramientas → Búsqueda avanzada** usa el mismo trabajador que la caja de búsqueda. Envía resultados por lotes a la ventana de origen y comparte los cupos de lectura del gestor de recursos para las raíces seleccionadas. El patrón de nombre admite comodines o una expresión regular acotada. El texto literal se busca bajo demanda en archivos regulares, con 128 MiB en total y 8 MiB por archivo como valores predeterminados. La barra de estado indica si el presupuesto dejó contenido sin revisar. Los enlaces de directorio no se recorren y la búsqueda puede cancelarse desde **Tareas**.
+
+**Índice de nombres** mantiene una clave por ruta y registra la identidad y las marcas de modificación de cada directorio. Una actualización comprueba los directorios conocidos y vuelve a enumerar solamente los nuevos o modificados. Una transacción aplica altas y bajas de nombres, incluidas las eliminaciones de subárboles. Un fallo o una cancelación conserva la versión visible anterior. Los índices de Tanatl 0.9.0 se pueden consultar y migran tras la primera actualización completa. Los índices guardan nombres en SQLite. El buscador de contenido lee los archivos por solicitud.
+
+La actualización automática requiere habilitarla en **Ajustes → Rendimiento** y se aplica a índices locales ya creados. Reutiliza el observador de carpetas abiertas y las comprobaciones del gestor de recursos. Los cambios de subcarpetas que están cerradas se comprueban al actualizar manualmente o en la siguiente actualización automática de la raíz.

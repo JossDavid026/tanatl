@@ -96,7 +96,13 @@
     const phase=task.state==='running'?'En curso':labels[task.state]||task.state;
     const text=[activeStates.has(task.state)&&!task.canCancel?'Cancelando…':phase,task.elapsedSeconds+' s'];
     if(task.bytesDone!=null)text.push(bytes(task.bytesDone)+' de '+bytes(task.bytesTotal));
-    if(task.scanned!=null)text.push(task.scanned+' revisados',task.matches+' coincidencias');
+    if(task.scanned!=null){
+      if(task.kind==='indexBuild'||task.kind==='indexRefresh'){
+        text.push(task.scanned+' carpetas revisadas',task.matches+' cambios');
+      }else{
+        text.push(task.scanned+' revisados',task.matches+' coincidencias');
+      }
+    }
     card.querySelector('.transfer-state').textContent=text.join(' · ');
   }
   function taskCard(task) {

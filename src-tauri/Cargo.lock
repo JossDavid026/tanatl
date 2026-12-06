@@ -1032,6 +1032,7 @@ dependencies = [
  "gio",
  "image",
  "memchr",
+ "regex",
  "resvg",
  "roxmltree",
  "rusqlite",
@@ -3772,7 +3773,7 @@ dependencies = [
 
 [[package]]
 name = "tanatl"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "explorer-core",
  "getrandom 0.4.3",

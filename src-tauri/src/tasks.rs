@@ -158,9 +158,15 @@ impl Run {
         self.edit(|r| r.bytes = Some((done, total)));
     }
     pub fn progress(&self, value: &Value) {
+        if let (Some(scanned), Some(matches)) = (value["scanned"].as_u64(), value["count"].as_u64())
+        {
+            self.count_progress(scanned, matches);
+        }
+    }
+    pub fn count_progress(&self, scanned: u64, matches: u64) {
         self.edit(|r| {
-            r.scanned = value["scanned"].as_u64();
-            r.matches = value["count"].as_u64();
+            r.scanned = Some(scanned);
+            r.matches = Some(matches);
         });
     }
     pub fn finish(
