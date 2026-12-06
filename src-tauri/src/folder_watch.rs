@@ -113,6 +113,8 @@ fn monitor(window: WebviewWindow, folder: &Path) -> notify::Result<FolderWatch> 
         gtk::glib::timeout_add_once(Duration::from_millis(180), move || {
             if let Some(batch) = pending.lock().unwrap().take() {
                 let names = (!batch.rescan).then_some(batch.names);
+                use tauri::Manager;
+                explorer_core::git::invalidate(&window.state::<Arc<crate::Runtime>>().core, &path);
                 let _ = window.emit_to(
                     window.label(),
                     "fx:folder-changed",

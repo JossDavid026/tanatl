@@ -158,6 +158,19 @@ fn line<'a>(lines: &[&'a str], index: usize) -> Line<'a> {
     }
 }
 
+pub(crate) fn git_text(left: &[u8], right: &[u8]) -> Result<Value, String> {
+    fn text(bytes: &[u8]) -> Result<&str, String> {
+        if bytes.len() as u64 > TEXT_BYTES
+            || bytes
+                .iter()
+                .any(|b| *b < 32 && !matches!(*b, b'\t' | b'\r' | b'\n' | 12))
+        {
+            return Err("La comparación requiere texto de hasta 256 KiB".into());
+        }
+        std::str::from_utf8(bytes).map_err(|e| e.to_string())
+    }
+    Ok(json!({"ok":1,"rows":diff(text(left)?,text(right)?,&AtomicBool::new(false))?}))
+}
 fn diff<'a>(left: &'a str, right: &'a str, cancel: &AtomicBool) -> Result<Vec<Row<'a>>, String> {
     let a: Vec<_> = left.split_inclusive('\n').take(TEXT_LINES + 1).collect();
     let b: Vec<_> = right.split_inclusive('\n').take(TEXT_LINES + 1).collect();

@@ -625,9 +625,9 @@
       };
     }
     async function git() {
-      screen('Estado de Git');
-      const out = status('Consultando…');
-      out.textContent = (await tool('git', root)).text;
+      const active=current();
+      const panel=await import('./git-panel.js');
+      if(active())return panel.show(context,root);
     }
     async function tags() {
       screen('Etiqueta del archivo');

@@ -61,33 +61,13 @@ fn run(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
         return Err("Selecciona una ruta absoluta".into());
     }
     match mode {
-        "git" => {
-            let output = Command::new("git")
-                .arg("-C")
-                .arg(path)
-                .args([
-                    "--no-optional-locks",
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "core.quotepath=false",
-                    "-c",
-                    "status.relativePaths=true",
-                    "status",
-                    "--short",
-                    "--branch",
-                    "--no-renames",
-                    "--ignore-submodules=all",
-                    "--",
-                    ".",
-                ])
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !output.status.success() {
-                return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-            }
-            Ok(json!({"text":String::from_utf8_lossy(&output.stdout)}))
-        }
+        "git" => crate::git::short_status(path),
+        "gitPanel" => crate::git::panel(
+            core,
+            path,
+            args.get(2).is_some_and(|v| v["refresh"] == true),
+        ),
+        "gitDetail" => crate::git::detail(core, path, args.get(2).ok_or("Falta la selección Git")?),
         "versions" => {
             let mut versions = Vec::new();
             for base in path.ancestors() {

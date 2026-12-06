@@ -144,6 +144,15 @@ def main():
         (files / 'sample.png').write_bytes(png())
         productivity = files / 'productividad'
         productivity.mkdir()
+        git_fixture = files / 'repositorio de prueba'
+        git_fixture.mkdir()
+        if shutil.which('git'):
+            for args in [['init', '-q'], ['config','core.hooksPath','/dev/null'], ['config','user.name','Tanatl QA'], ['config','user.email','qa@example.invalid'], ['config','commit.gpgSign','false']]:
+                subprocess.run(['git','-C',str(git_fixture),*args],check=True)
+            (git_fixture / 'informe.txt').write_text('Primera línea\n')
+            subprocess.run(['git','-C',str(git_fixture),'add','informe.txt'],check=True)
+            subprocess.run(['git','-C',str(git_fixture),'commit','-qm','Informe inicial'],check=True)
+            (git_fixture / 'informe.txt').write_text('Segunda línea\n')
         (productivity / 'imagen origen.png').write_bytes(png(160, 80))
         (productivity / 'imagen destino.png').write_bytes(png(100, 50))
         (productivity / 'documento.pdf').write_bytes(pdf())

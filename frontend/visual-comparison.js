@@ -78,7 +78,7 @@ export async function show(ctx, initial, previous) {
   }
 }
 
-function textDiff(body, rows, left, right) {
+export function textDiff(body, rows, left, right) {
   const controls = el('div', undefined, 'tools-controls'), onlyChanges = el('input');
   onlyChanges.type = 'checkbox';
   const label = el('label');

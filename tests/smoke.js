@@ -884,6 +884,16 @@
       clickTool('Cerrar');
       await waitFor(()=>!document.querySelector('.file-tools-dialog'),'close productivity tool');
     };
+    const gitFixture=root+'/repositorio de prueba';
+    if((await api.stat(gitFixture+'/.git')).ok===1){
+      await nav(gitFixture);await PowerTools.open(gitFixture);clickTool('Panel Git');
+      await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Informe inicial'),'git commit history');
+      const changes=[...document.querySelectorAll('.file-tools-body details')].find(d=>d.querySelector('summary').textContent.startsWith('Cambios e ignorados'));
+      changes.open=true;clickTool('Comparar lado a lado');
+      await waitFor(()=>document.querySelector('table.visual-text')?.textContent.includes('Segunda línea'),'git comparison');
+      check('Git panel compares the working tree with the reviewed index',document.querySelector('table.visual-text').textContent.includes('Primera línea'));
+      await visualClose();await nav(productDir);
+    }
     const autoDest=root+'/medicion/salida';
     const draft={version:1,name:'Archivar PDF de prueba',description:'Regla del smoke',sources:[productDir],
       destination:autoDest,kind:'file',any:false,conditions:[{type:'extension',value:'pdf'}],excluded:[],

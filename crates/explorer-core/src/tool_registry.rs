@@ -70,9 +70,9 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "git",
-        "Estado de Git",
-        "Carpeta",
-        "Consulta el repositorio local.",
+        "Panel Git",
+        "Desarrollo",
+        "Consulta cambios, commits, ramas y remotos del repositorio.",
         Some("git"),
     ),
     tool(

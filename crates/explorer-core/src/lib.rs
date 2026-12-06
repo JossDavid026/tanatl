@@ -10,7 +10,9 @@ mod desktop_tools;
 mod devices;
 mod files;
 pub mod folder_index;
+pub mod git;
 mod history;
+mod local_command;
 pub mod media;
 mod network;
 mod network_keys;
@@ -44,6 +46,7 @@ pub struct ExplorerCore {
     pub cache_dir: PathBuf,
     pub resources: performance::Resources,
     monitor: Mutex<Option<(std::time::Instant, Value)>>,
+    git: git::State,
     settings_write: Mutex<()>,
     index_writes: Mutex<()>,
     tool_preferences: Mutex<()>,
@@ -81,6 +84,7 @@ impl ExplorerCore {
         }
         Ok(Self {
             resources,
+            git: Default::default(),
             settings_write: Default::default(),
             monitor: Default::default(),
             home_dir: home,

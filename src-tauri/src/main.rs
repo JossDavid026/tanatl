@@ -262,10 +262,12 @@ async fn backend_call(
                 | "indexRefresh"
                 | "visualCompare"
                 | "automationPreview"
+                | "gitOperation"
         ) {
             return Err("Análisis desconocido".into());
         }
         let root = PathBuf::from(args[2].as_str().ok_or("Falta la ruta")?);
+        let git_options = args[3].clone();
         let rule = if mode == "automationPreview" {
             Some(
                 serde_json::from_value::<explorer_core::automation::Rule>(args[3].clone())
@@ -303,7 +305,9 @@ async fn backend_call(
                 .acquire(priority, &paths, Some(&run.cancel))
                 .and_then(|_permit| {
                     run.running();
-                    if let Some(spec) = rule.as_ref() {
+                    if mode == "gitOperation" {
+                        explorer_core::git::operate(&core, &root, &git_options, &run.cancel)
+                    } else if let Some(spec) = rule.as_ref() {
                         explorer_core::automation::simulate(
                             &core,
                             spec,
