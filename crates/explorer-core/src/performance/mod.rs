@@ -82,6 +82,7 @@ struct Waiter {
     id: u64,
     priority: Priority,
     remote: bool,
+    conversion: bool,
 }
 struct State {
     transfer: Arc<AtomicBool>,
@@ -94,6 +95,7 @@ struct State {
     recovering: Option<Instant>,
     constrained: bool,
     active: usize,
+    converting: bool,
     remote: usize,
     next: u64,
     waiting: VecDeque<Waiter>,
@@ -163,7 +165,9 @@ impl State {
         (id, b)
     }
     fn eligible(&self, w: &Waiter, b: Budget) -> bool {
-        self.active < b.cpu.min(b.storage) && (!w.remote || self.remote < b.network)
+        self.active < b.cpu.min(b.storage)
+            && (!w.remote || self.remote < b.network)
+            && (!w.conversion || !self.converting)
     }
 }
 pub struct Resources {
@@ -184,6 +188,7 @@ impl Default for Resources {
                 recovering: None,
                 constrained: false,
                 active: 0,
+                converting: false,
                 remote: 0,
                 next: 0,
                 waiting: VecDeque::new(),
@@ -195,11 +200,15 @@ impl Default for Resources {
 pub struct Permit<'a> {
     manager: &'a Resources,
     remote: bool,
+    conversion: bool,
 }
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut s = self.manager.state.lock().unwrap();
         s.active -= 1;
+        if self.conversion {
+            s.converting = false;
+        }
         if self.remote {
             s.remote -= 1;
         }
@@ -282,6 +291,24 @@ impl Resources {
         paths: &[&Path],
         cancel: Option<&AtomicBool>,
     ) -> Result<Permit<'_>, String> {
+        self.acquire_for(priority, paths, cancel, false)
+    }
+
+    pub fn acquire_conversion(
+        &self,
+        paths: &[&Path],
+        cancel: &AtomicBool,
+    ) -> Result<Permit<'_>, String> {
+        self.acquire_for(Priority::Active, paths, Some(cancel), true)
+    }
+
+    fn acquire_for(
+        &self,
+        priority: Priority,
+        paths: &[&Path],
+        cancel: Option<&AtomicBool>,
+        conversion: bool,
+    ) -> Result<Permit<'_>, String> {
         self.refresh();
         let mut s = self.state.lock().unwrap();
         let remote = paths.iter().any(|path| s.mounts.remote(path));
@@ -291,6 +318,7 @@ impl Resources {
             id,
             priority,
             remote,
+            conversion,
         };
         let b = s.effective().1;
         let higher_waiting = s
@@ -336,6 +364,7 @@ impl Resources {
             return Err("Operación cancelada".into());
         }
         s.active += 1;
+        s.converting |= conversion;
         if w.remote {
             s.remote += 1;
         }
@@ -343,6 +372,7 @@ impl Resources {
         Ok(Permit {
             manager: self,
             remote,
+            conversion,
         })
     }
 }
@@ -414,6 +444,29 @@ mod tests {
             .unwrap();
         assert_eq!(reopened.resources.describe(dir.path())["profile"], "auto");
     }
+    #[test]
+    fn conversion_uses_one_slot_and_does_not_block_eligible_reads() {
+        let manager = manager();
+        manager.configure(&json!({"performance":"power"}));
+        let cancel = AtomicBool::new(false);
+        let running = manager.acquire_conversion(&[], &cancel).unwrap();
+        std::thread::scope(|scope| {
+            let queued = scope.spawn(|| manager.acquire_conversion(&[], &cancel).is_err());
+            let started = Instant::now();
+            while manager.state.lock().unwrap().waiting.is_empty() {
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::yield_now();
+            }
+            let read = manager.acquire(Priority::Active, &[], None).unwrap();
+            cancel.store(true, Ordering::Relaxed);
+            assert!(queued.join().unwrap());
+            drop(read);
+        });
+        drop(running);
+        cancel.store(false, Ordering::Relaxed);
+        assert!(manager.acquire_conversion(&[], &cancel).is_ok());
+    }
+
     #[test]
     fn waiting_for_a_permit_can_be_cancelled_while_another_job_remains_active() {
         use std::thread;

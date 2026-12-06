@@ -37,6 +37,7 @@ struct Entry {
     scanned: Option<u64>,
     matches: Option<u64>,
     detail: Option<String>,
+    items: Option<(usize, usize, Option<u8>)>,
 }
 
 pub struct Run {
@@ -82,6 +83,7 @@ impl Tasks {
             scanned: None,
             matches: None,
             detail: None,
+            items: None,
         });
         Ok(Run {
             tasks: self.clone(),
@@ -94,7 +96,7 @@ impl Tasks {
         self.book.lock().unwrap().rows.iter().rev().filter(|r| r.kind != "indexSearch").map(|r| {
             let active = r.elapsed.is_none();
             json!({"id":r.number,"kind":r.kind,"detached":r.detached,"path":r.path,"state":r.state,"bytesDone":r.bytes.map(|(d,_)|d),"bytesTotal":r.bytes.map(|(_,t)|t),"scanned":r.scanned,"matches":r.matches,
-                   "detail":r.detail,"elapsedSeconds":r.elapsed.unwrap_or_else(||r.started.elapsed()).as_secs(),
+                   "detail":r.detail,"itemsDone":r.items.map(|v|v.0),"itemsTotal":r.items.map(|v|v.1),"itemPercent":r.items.and_then(|v|v.2),"elapsedSeconds":r.elapsed.unwrap_or_else(||r.started.elapsed()).as_secs(),
                    "canCancel":active && !(r.kind=="indexRemove" && r.state=="running") && !r.cancel.load(Ordering::Relaxed)})
         }).collect()
     }
@@ -118,7 +120,7 @@ impl Tasks {
             .rev()
             .find(|r| r.owner == owner && r.request == request)
             .ok_or("La tarea ya no está disponible")?;
-        if !matches!(row.kind.as_str(), "hash" | "indexBuild") {
+        if !matches!(row.kind.as_str(), "hash" | "indexBuild" | "convert") {
             return Err("Esta tarea necesita su vista de resultados".into());
         }
         row.detached = true;
@@ -169,6 +171,9 @@ impl Run {
             r.matches = Some(matches);
         });
     }
+    pub fn conversion_progress(&self, done: usize, total: usize, percent: Option<u8>) {
+        self.edit(|row| row.items = Some((done, total, percent)));
+    }
     pub fn finish(
         &self,
         result: Result<(), &str>,
@@ -194,12 +199,16 @@ impl Run {
                 "completed"
             };
             row.detail = if cancelled {
-                None
+                detail
             } else {
-                result
-                    .err()
-                    .map(|s| s.chars().take(512).collect())
-                    .or(detail)
+                match (result.err(), detail) {
+                    (Some(error), Some(summary)) => Some(format!(
+                        "{summary} · {}",
+                        error.chars().take(512).collect::<String>()
+                    )),
+                    (Some(error), None) => Some(error.chars().take(512).collect()),
+                    (None, detail) => detail,
+                }
             };
             row.elapsed = Some(row.started.elapsed());
             if book.rows.iter().filter(|r| r.elapsed.is_some()).count() > HISTORY_LIMIT {

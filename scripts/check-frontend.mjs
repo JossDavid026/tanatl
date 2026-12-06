@@ -14,7 +14,7 @@ for (const name of ['explorer.html', 'photos.html']) new vm.Script(scriptOf(name
 new vm.Script(read('frontend/bridge.js'), { filename:'bridge.js' });
 new vm.Script(read('frontend/dialogs.js'), { filename:'dialogs.js' });
 for(const file of ['cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js','virtual-folders.js','power-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
-for(const name of ['explorer.html','photos.html'])assert(!/\b(?:prompt|confirm|alert)\(/.test(scriptOf(name)),`${name} must use asynchronous app dialogs`);
+for(const name of ['explorer.html','photos.html','file-conversion.js','visual-comparison.js'])assert(!/\b(?:prompt|confirm|alert)\(/.test(scriptOf(name)),`${name} must use asynchronous app dialogs`);
 
 const events = new Map();
 const calls = [];

@@ -64,10 +64,24 @@
     fields.addEventListener('input',()=>preview().catch(showAppError));await preview();
   }
   async function archive(action,paths){checked(await api.archive(action,paths));}
-  function context(menu,path){
+  function context(menu,path,isDir){
     const selection=selectedEntries(ct()),paths=selection.some(e=>e.path===path)?selection.map(e=>e.path):[path];menu.append(el('div',undefined,'csp'));
-    function item(label,fn){const b=button(label,()=>{hideCtx();return fn();});b.className='ci';menu.append(b);}
-    item('Comprimir… (ZIP, 7z)',()=>archive('create',paths));if(/\.(zip|7z|rar|tar|gz|bz2|xz|zst|tgz)$/i.test(path))item('Extraer… (ZIP, 7z, RAR)',()=>archive('extract',[path]));if(paths.length>1)item('Renombrar selección…',()=>bulkRename(paths));item('Deshacer · Ctrl+Z',undo);item('Herramientas del archivo…',()=>PowerTools.open(path));
+    function item(label,fn,before=null){const b=button(label,()=>{hideCtx();return fn();});b.className='ci';menu.insertBefore(b,before);return b;}
+    item('Comprimir… (ZIP, 7z)',()=>archive('create',paths));if(/\.(zip|7z|rar|tar|gz|bz2|xz|zst|tgz)$/i.test(path))item('Extraer… (ZIP, 7z, RAR)',()=>archive('extract',[path]));if(paths.length>1)item('Renombrar selección…',()=>bulkRename(paths));item('Deshacer · Ctrl+Z',undo);
+    const tools=item('Herramientas del archivo…',()=>PowerTools.open(path));
+    if(!isDir){
+      const selectedFiles=selection.some(entry=>entry.path===path)
+        ? selection.filter(entry=>!entry.isDirectory).map(entry=>entry.path) : [path];
+      api.toolCatalog().then(result=>{
+        if(!tools.isConnected||!result?.ok)return;
+        if(result.tools.some(tool=>tool.id==='convert'&&tool.enabled)&&selectedFiles.some(file=>/\.(png|jpe?g|webp|avif|heic|heif|tiff?|gif|bmp|ico|mp4|mov|m4v|mkv|webm|3gp|avi|wmv|flv|mpe?g|ts|m2ts|mp3|flac|wav|ogg|opus|aac|m4a|mka|wma|oga)$/i.test(file))){
+          item('Convertir archivos…',()=>PowerTools.open(path,'convert',selectedFiles),tools);
+        }
+        if(result.tools.some(tool=>tool.id==='visualCompare'&&tool.enabled)&&selectedFiles.length<=2){
+          item('Comparación visual…',()=>PowerTools.open(path,'visualCompare',selectedFiles),tools);
+        }
+      }).catch(()=>{});
+    }
     menu.style.maxHeight='calc(100vh - 24px)';menu.style.overflowY='auto';
   }
   let devicesDirty=false;

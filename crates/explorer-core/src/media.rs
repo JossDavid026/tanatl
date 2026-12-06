@@ -286,6 +286,46 @@ fn decode_jpeg(path: &Path, side: u32) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+pub(crate) fn comparison_image(file: &File, extension: &str, side: u32) -> Result<Value, String> {
+    use std::os::fd::AsRawFd;
+    let side = side.min(1024);
+    let (image, dimensions) = if matches!(extension, "avif" | "heic" | "heif") {
+        let path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        subprocess::decode_heif(&path, side)?
+    } else {
+        let limit = if extension == "svg" {
+            2 * 1024 * 1024
+        } else {
+            MAX_INPUT_BYTES
+        };
+        let mut bytes = Vec::new();
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > limit || bytes.is_empty() {
+            return Err("La imagen está vacía o supera el límite de comparación".into());
+        }
+        if extension == "svg" {
+            (svg::decode(&bytes, side)?, (0, 0))
+        } else {
+            let image = decode_raster(bytes)?;
+            let dimensions = (image.width(), image.height());
+            (image, dimensions)
+        }
+    };
+    let bound = side.min(image.width().max(image.height()));
+    let pixels = image.thumbnail(bound, bound);
+    let mut png = Cursor::new(Vec::new());
+    pixels
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(
+        json!({"imageBase64":STANDARD.encode(png.into_inner()),"mime":"image/png",
+        "width":(dimensions.0 != 0).then_some(dimensions.0),
+        "height":(dimensions.1 != 0).then_some(dimensions.1)}),
+    )
+}
+
 /// Oldest generated entries are evicted first. This cache owns only .jpg files
 /// directly under media-v1, and never deletes original user files.
 fn prune_cache(dir: &Path, incoming: u64) -> Result<CacheStats, String> {

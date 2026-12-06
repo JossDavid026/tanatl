@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, Metadata, OpenOptions},
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -105,6 +105,18 @@ fn fingerprint(meta: &Metadata) -> (u64, u64, u64, i64, i64) {
     )
 }
 
+fn verify_read(path: &Path, file: &File, expected: &Metadata) -> std::io::Result<()> {
+    if fingerprint(&file.metadata()?) != fingerprint(expected)
+        || fingerprint(&fs::symlink_metadata(path)?) != fingerprint(expected)
+    {
+        return Err(std::io::Error::other(format!(
+            "{} cambió durante la lectura",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn hash(
     path: &Path,
     expected: &Metadata,
@@ -130,13 +142,7 @@ fn hash(
                 next_update = std::time::Instant::now() + std::time::Duration::from_millis(200);
             }
         }
-        if fingerprint(&file.metadata()?) != fingerprint(expected)
-            || fingerprint(&fs::symlink_metadata(path)?) != fingerprint(expected)
-        {
-            return Err(std::io::Error::other(
-                "El archivo cambió durante la lectura",
-            ));
-        }
+        verify_read(path, &file, expected)?;
         progress(count, expected.len());
         Ok(format!("{:x}", digest.finalize()))
     };
@@ -205,20 +211,101 @@ fn duplicates(root: &Path, entries: &Inventory, cancel: &AtomicBool) -> Result<V
         }
     }
     let mut groups = Vec::new();
-    for (size, paths) in sizes.into_iter().rev().filter(|(_, p)| p.len() > 1) {
-        let mut hashes = BTreeMap::<String, Vec<PathBuf>>::new();
-        for p in paths {
-            let path = root.join(p);
-            hashes
-                .entry(hash(&path, &entries[p], cancel, |_, _| {})?)
-                .or_default()
-                .push(path);
+    for (size, paths) in sizes.into_iter().rev().filter(|(_, paths)| paths.len() > 1) {
+        let mut hashes = BTreeMap::<String, Vec<&PathBuf>>::new();
+        if size <= 2 * SAMPLE_BYTES as u64 {
+            for relative in paths {
+                let digest = hash(&root.join(relative), &entries[relative], cancel, |_, _| {})?;
+                hashes.entry(digest).or_default().push(relative);
+            }
+        } else {
+            let mut samples = BTreeMap::<[u8; 32], Vec<&PathBuf>>::new();
+            for relative in paths {
+                let sample = sample_hash(&root.join(relative), &entries[relative], cancel)?;
+                samples.entry(sample).or_default().push(relative);
+            }
+            for candidates in samples.into_values().filter(|paths| paths.len() > 1) {
+                for relative in candidates {
+                    let digest = hash(&root.join(relative), &entries[relative], cancel, |_, _| {})?;
+                    hashes.entry(digest).or_default().push(relative);
+                }
+            }
         }
-        for (digest, paths) in hashes.into_iter().filter(|(_, p)| p.len() > 1) {
-            groups.push(json!({"hash":digest,"size":size,"paths":paths}));
+        for (digest, paths) in hashes.into_iter().filter(|(_, paths)| paths.len() > 1) {
+            let mut verified: Vec<Vec<&PathBuf>> = Vec::new();
+            for relative in paths {
+                let mut found = false;
+                for group in &mut verified {
+                    let reference = group[0];
+                    if same_contents(
+                        (&root.join(reference), &entries[reference]),
+                        (&root.join(relative), &entries[relative]),
+                        cancel,
+                    )? {
+                        group.push(relative);
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    verified.push(vec![relative]);
+                }
+            }
+            for group in verified.into_iter().filter(|group| group.len() > 1) {
+                groups.push(json!({"hash":digest,"size":size,
+                    "paths":group.iter().map(|path| root.join(path)).collect::<Vec<_>>()}));
+            }
         }
     }
     Ok(json!({"groups":groups}))
+}
+
+const SAMPLE_BYTES: usize = 64 * 1024;
+
+fn sample_hash(path: &Path, expected: &Metadata, cancel: &AtomicBool) -> Result<[u8; 32], String> {
+    let read = || -> std::io::Result<_> {
+        let file = regular_file(path)?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0; SAMPLE_BYTES];
+        for offset in [0, expected.len() - SAMPLE_BYTES as u64] {
+            check(cancel).map_err(std::io::Error::other)?;
+            file.read_exact_at(&mut buffer, offset)?;
+            digest.update(buffer);
+        }
+        verify_read(path, &file, expected)?;
+        Ok(digest.finalize().into())
+    };
+    read().map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn same_contents(
+    (left, left_meta): (&Path, &Metadata),
+    (right, right_meta): (&Path, &Metadata),
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
+    let compare = || -> std::io::Result<_> {
+        let a = regular_file(left)?;
+        let b = regular_file(right)?;
+        let mut left_sample = [0; SAMPLE_BYTES];
+        let mut right_sample = [0; SAMPLE_BYTES];
+        let mut equal = true;
+        let mut offset = 0;
+        while offset < left_meta.len() {
+            check(cancel).map_err(std::io::Error::other)?;
+            let bytes = (left_meta.len() - offset).min(SAMPLE_BYTES as u64) as usize;
+            a.read_exact_at(&mut left_sample[..bytes], offset)?;
+            b.read_exact_at(&mut right_sample[..bytes], offset)?;
+            if left_sample[..bytes] != right_sample[..bytes] {
+                equal = false;
+                break;
+            }
+            offset += bytes as u64;
+        }
+        verify_read(left, &a, left_meta)?;
+        verify_read(right, &b, right_meta)?;
+        Ok(equal)
+    };
+    compare().map_err(|error| format!("{} / {}: {error}", left.display(), right.display()))
 }
 
 fn compare(
@@ -256,7 +343,9 @@ fn compare(
             (None, Some(_)) => "right",
             _ => "type",
         };
-        rows.push(json!({"path":p,"state":state}));
+        rows.push(json!({"path":p,"state":state,
+            "leftFile":a.get(p).is_some_and(|meta|meta.is_file()),
+            "rightFile":b.get(p).is_some_and(|meta|meta.is_file())}));
     }
     Ok(json!({"rows":rows}))
 }
@@ -316,6 +405,24 @@ pub fn run_with_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn duplicates_verify_the_middle_after_the_size_and_sample_prefilter() {
+        let dir = tempfile::tempdir().unwrap();
+        let baseline = vec![31; 3 * SAMPLE_BYTES];
+        let mut different = baseline.clone();
+        different[SAMPLE_BYTES] = 42;
+        for (name, bytes) in [("a", &baseline), ("b", &baseline), ("c", &different)] {
+            fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        let result = run("duplicates", dir.path(), None, &AtomicBool::new(false)).unwrap();
+        let groups = result["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0]["paths"],
+            json!([dir.path().join("a"), dir.path().join("b")])
+        );
+    }
+
     #[test]
     fn compare_content_and_link_targets_and_deduplicate_hardlinks() {
         let a = tempfile::tempdir().unwrap();

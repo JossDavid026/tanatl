@@ -872,6 +872,60 @@
     check('Advanced search combines roots, exclusions, regex, hidden files and type',
       ct().filtered.map(entry=>entry.name).sort().join(',')==='.Report3.txt,Report1.txt');
     await nav(root);
+    const productDir=root+'/productividad';
+    await nav(productDir);
+    const pickPowerContext=async (path, selection, title)=>{
+      ct().sel=new Set(selection);
+      showCtx(new MouseEvent('contextmenu',{clientX:200,clientY:200}),path,false,path.endsWith('.png'),false);
+      await waitFor(()=>[...document.querySelectorAll('#ctx button')].some(button=>button.textContent===title),'productivity context menu');
+      [...document.querySelectorAll('#ctx button')].find(button=>button.textContent===title).click();
+    };
+    const visualClose=async()=>{
+      clickTool('Cerrar');
+      await waitFor(()=>!document.querySelector('.file-tools-dialog'),'close productivity tool');
+    };
+    const textLeft=productDir+'/texto origen.txt',textRight=productDir+'/texto destino.txt';
+    await pickPowerContext(textLeft,[textLeft,textRight],'Comparación visual…');
+    await waitFor(()=>[...document.querySelectorAll('.file-tools-dialog button')].some(button=>button.textContent==='Comparar archivos'),'text pair controls');
+    clickTool('Comparar archivos');
+    await waitFor(()=>document.querySelector('.visual-text tbody tr[data-kind=changed]'),'visual text diff');
+    const diff=document.querySelector('.visual-text');
+    check('Visual text diff aligns added, deleted and modified lines and escapes markup',
+      !!diff.querySelector('[data-kind=added]')&&!!diff.querySelector('[data-kind=removed]')&&
+      diff.textContent.includes('<img data-unsafe-visual src=x>')&&!diff.querySelector('img'));
+    await visualClose();
+    const imageLeft=productDir+'/imagen origen.png',imageRight=productDir+'/imagen destino.png';
+    await pickPowerContext(imageLeft,[imageLeft,imageRight],'Comparación visual…');
+    await waitFor(()=>[...document.querySelectorAll('.file-tools-dialog button')].some(button=>button.textContent==='Comparar archivos'),'image pair controls');
+    clickTool('Comparar archivos');
+    await waitFor(()=>document.querySelectorAll('.visual-images img').length===2,'side-by-side comparison');
+    clickTool('Antes y después');
+    await waitFor(()=>document.querySelector('.file-tools-body input[type=range]'),'comparison divider');
+    check('Image comparison can switch from side-by-side to a keyboard-adjustable split',
+      document.querySelectorAll('.visual-image-stack img').length===2);
+    clickTool('Diferencias');
+    await waitFor(()=>document.querySelector('canvas.visual-difference'),'visual difference map');
+    check('Image comparison renders a real difference map',document.querySelector('canvas.visual-difference').width===160);
+    await visualClose();
+    const documentPair=await api.analyzeFiles(++searchSeq,'visualCompare',root+'/preview.pdf',productDir+'/documento.pdf',2);
+    check('Visual comparison renders the requested page of each PDF',
+      documentPair.pdf&&documentPair.left.page===2&&documentPair.right.page===2&&documentPair.left.imageBase64.length>100);
+    if((await api.conversionCapabilities()).images){
+      await pickPowerContext(imageLeft,[imageLeft,imageRight],'Convertir archivos…');
+      await waitFor(()=>document.querySelector('.file-tools-fields select'),'conversion settings');
+      [...document.querySelectorAll('.file-tools-fields select')][1].value='jpeg';
+      clickTool('Iniciar conversión');
+      await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes('imagen origen (2).jpg'),'native conversion output');
+      check('Batch conversion keeps both origins and puts numbered outputs next to occupied names',
+        (await api.stat(imageLeft)).ok===1&&(await api.stat(imageRight)).ok===1&&
+        (await api.stat(productDir+'/imagen origen.jpg')).stats.size===14&&
+        (await api.stat(productDir+'/imagen origen (2).jpg')).ok===1&&
+        (await api.stat(productDir+'/imagen destino.jpg')).ok===1);
+      check('The completed conversion appears with both items in the unified task center',
+        (await api.taskList()).tasks.some(task=>task.kind==='convert'&&task.state==='completed'&&task.itemsDone===2&&task.itemsTotal===2));
+      await visualClose();
+    }
+    await nav(root);
     const listSize=await api.loadCfg('smoke-list-size',12000);
     timings.listingEntries=listSize;
     const navigationAt=window.performance.now();

@@ -174,7 +174,10 @@ fn heif_input() -> &'static str {
     }
 }
 
-fn decode_heif(path: &Path, side: u32) -> Result<image::DynamicImage, String> {
+pub(super) fn decode_heif(
+    path: &Path,
+    side: u32,
+) -> Result<(image::DynamicImage, (u32, u32)), String> {
     // FFmpeg exposes HEIF alpha as a separate stream; libheif combines it and
     // applies item rotation/cropping correctly. Its primary image is explicit.
     let mut probe = heif_command(path)?;
@@ -201,12 +204,14 @@ fn decode_heif(path: &Path, side: u32) -> Result<image::DynamicImage, String> {
         .arg(format!("{side}x{side}>"))
         .args(["-strip", "-depth", "8", "PNG32:-"]);
     let bytes = run(decoder, Duration::from_secs(8), MAX_CACHED_FILE_BYTES)?;
-    image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|e| e.to_string())
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok((image, (dimensions[0], dimensions[1])))
 }
 
 pub(super) fn decode(path: &Path, side: u32) -> Result<image::DynamicImage, String> {
     if matches!(extension(path).as_str(), "heic" | "heif" | "avif") {
-        return decode_heif(path, side);
+        return decode_heif(path, side).map(|(image, _)| image);
     }
     let mut probe = command("ffprobe", path)?;
     probe

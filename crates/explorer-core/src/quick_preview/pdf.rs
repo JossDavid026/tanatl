@@ -117,7 +117,11 @@ fn page_count(output: &[u8]) -> Result<u32, String> {
         .ok_or_else(|| "No se pudo determinar el número de páginas del PDF.".into())
 }
 
-pub(super) fn preview(mut file: File, page: u32) -> Result<Value, String> {
+pub(super) fn preview(file: File, page: u32) -> Result<Value, String> {
+    preview_at(file, page, 1600)
+}
+
+pub(super) fn preview_at(mut file: File, page: u32, side: u32) -> Result<Value, String> {
     let _budget = PDF_PROCESS.try_lock().map_err(|_| {
         "Ya se está generando otra vista previa PDF. Inténtalo de nuevo en unos segundos."
             .to_string()
@@ -152,7 +156,7 @@ pub(super) fn preview(mut file: File, page: u32) -> Result<Value, String> {
             &page.to_string(),
             "-singlefile",
             "-scale-to",
-            "1600",
+            &side.to_string(),
             "-png",
         ])
         .arg(&snapshot);

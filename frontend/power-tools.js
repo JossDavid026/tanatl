@@ -85,10 +85,14 @@
     await saveSession();
   }
 
-  async function open(selected, initialPage) {
+  async function open(selected, initialPage, preferred = []) {
     const tab = ct(),
       root = tab.path,
       path = selected || selectedEntries(tab)[0]?.path || root;
+    const entries = selectedEntries(tab);
+    const selection = preferred.length ? preferred : selected && !entries.some(entry=>entry.path===selected)
+      ? [selected] : entries.filter(entry=>!entry.isDirectory).map(entry=>entry.path);
+    let visualEnabled = true;
     const view = dialog('Herramientas');
     if (!view) return;
     const { body, d } = view;
@@ -127,6 +131,8 @@
       duplicates: () => scan('duplicates', root),
       search,
       index,
+      convert,
+      visualCompare: () => visualCompare(selection),
       git,
       workspaces,
       performance,
@@ -146,6 +152,7 @@
       const token = generation;
       catalogPage = () => menu(manage);
       const { tools } = checked(await api.toolCatalog());
+      visualEnabled = tools.some(tool => tool.id === 'visualCompare' && tool.enabled);
       if (token !== generation || !d.open) return;
       body.replaceChildren();
       if (manage) {
@@ -218,6 +225,38 @@
       });
       body.append(b);
       return b;
+    }
+    const current = () => {
+      const token = generation;
+      return () => token === generation && d.open;
+    };
+    async function startTask(invoke, {background = false} = {}) {
+      const active = current(), id = (scanId = ++searchSeq);
+      const detach = background ? backgroundButton(id) : null;
+      action('Ver tareas', () => Transfers.show(d));
+      try {
+        return checked(await invoke(id));
+      } catch (error) {
+        if (active()) status(error.message || String(error));
+        return null;
+      } finally {
+        detach?.remove();
+        if (scanId === id) scanId = 0;
+      }
+    }
+    const context = {body, screen, status, action, current, startTask, async openFolder(folder) {
+      d.close();
+      await nav(folder);
+    }};
+    async function convert() {
+      const active = current();
+      const module = await import('./file-conversion.js');
+      if (active()) return module.show(context, selection, root);
+    }
+    async function visualCompare(paths, previous) {
+      const active = current();
+      const module = await import('./visual-comparison.js');
+      if (active()) return module.show(context, paths, previous);
     }
     async function scan(mode, folder, other) {
       const titles = {
@@ -332,7 +371,20 @@
           .map((k) => labels[k] + ' · ' + (counts[k] || 0))
           .join('   '),
       );
-      pages(body, rows, (row) => el('div', labels[row.state] + ' · ' + row.path));
+      pages(body, rows, (row) => {
+        const line = el('div', labels[row.state] + ' · ' + row.path, 'tools-controls');
+        if (visualEnabled && row.state === 'changed' && row.leftFile && row.rightFile) {
+          line.append(button('Comparación visual', () => visualCompare(
+            [join(left,row.path),join(right,row.path)],
+            () => { screen('Comparación de carpetas'); comparison(left,right,rows); }
+          )));
+        }
+        if (row.state === 'left' && row.leftFile || row.state === 'right' && row.rightFile) {
+          const file = join(row.state === 'left' ? left : right,row.path);
+          line.append(button('Abrir con…', () => showOpenWith(file)));
+        }
+        return line;
+      });
       action('Preparar copia origen → destino', () => preview(left, right, 'left'));
       action('Preparar copia destino → origen', () => preview(right, left, 'right'));
       action('Preparar copia en ambos sentidos', () => preview(left, right, 'both'));
@@ -760,7 +812,13 @@
         await music();
       });
     }
-    if(initialPage==='performance')performance();else await menu();
+    if (initialPage === 'performance') performance();
+    else if (initialPage === 'convert' || initialPage === 'visualCompare') {
+      const catalog = checked(await api.toolCatalog());
+      if (!d.open) return;
+      if (catalog.tools.some(tool => tool.id === initialPage && tool.enabled)) await handlers[initialPage]();
+      else await menu();
+    } else await menu();
   }
   window.PowerTools = { open, restoreWorkspace };
 })();

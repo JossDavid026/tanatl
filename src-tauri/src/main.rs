@@ -164,6 +164,56 @@ async fn backend_call(
         runtime.tasks.cancel(id);
         return Ok(json!({"ok":1}));
     }
+    if method == "conversionCapabilities" {
+        return Ok(explorer_core::conversion::capabilities());
+    }
+    if method == "convertFiles" {
+        let id = args[0].as_u64().ok_or("Falta el identificador")?;
+        let request: explorer_core::conversion::Request =
+            serde_json::from_value(args[1].clone())
+                .map_err(|e| format!("Conversión inválida: {e}"))?;
+        request.validate()?;
+        let core = runtime.core.clone();
+        let run = runtime
+            .tasks
+            .start(window.label(), id, "convert", request.destination())?;
+        let _ = window.app_handle().emit("fx:tasks-changed", ());
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let paths = request.paths();
+            let result = core
+                .resources
+                .acquire_conversion(&paths, &run.cancel)
+                .and_then(|_permit| {
+                    run.running();
+                    explorer_core::conversion::run(&request, &run.cancel, |done, total, percent| {
+                        run.conversion_progress(done, total, percent);
+                    })
+                });
+            let cancelled = result.as_ref().map_or_else(
+                |_| run.cancel.load(Ordering::Relaxed),
+                |report| report.cancelled,
+            );
+            let detail = result.as_ref().ok().map(|report| {
+                format!(
+                    "Archivos guardados: {} · Omitidos: {} · Errores: {}",
+                    report.outputs.len(),
+                    report.skipped.len(),
+                    report.errors.len(),
+                )
+            });
+            let status = result.as_ref().map_err(String::as_str).and_then(|report| {
+                report
+                    .errors
+                    .first()
+                    .map_or(Ok(()), |error| Err(error.message.as_str()))
+            });
+            run.finish(status, cancelled, detail, false);
+            result.map(|report| json!({"ok":1,"report":report}))
+        })
+        .await;
+        let _ = window.app_handle().emit("fx:tasks-changed", ());
+        return result.map_err(|e| e.to_string())?;
+    }
     if method == "analyzeFiles" {
         let id = args[0].as_u64().ok_or("Falta el identificador")?;
         let mode = args[1].as_str().unwrap_or_default().to_owned();
@@ -177,11 +227,13 @@ async fn backend_call(
                 | "indexBuild"
                 | "indexRemove"
                 | "indexRefresh"
+                | "visualCompare"
         ) {
             return Err("Análisis desconocido".into());
         }
         let root = PathBuf::from(args[2].as_str().ok_or("Falta la ruta")?);
         let other = args[3].as_str().map(str::to_owned);
+        let page = args[4].as_u64().unwrap_or(1).clamp(1, u32::MAX as u64) as u32;
         let core = runtime.core.clone();
         let run = runtime.tasks.start(window.label(), id, &mode, &root)?;
         let notify = mode != "indexSearch";
@@ -191,7 +243,7 @@ async fn backend_call(
         let result = tauri::async_runtime::spawn_blocking(move || {
             use explorer_core::performance::Priority;
             let mut paths = vec![root.as_path()];
-            if mode == "compare" {
+            if matches!(mode.as_str(), "compare" | "visualCompare") {
                 if let Some(p) = other.as_deref() {
                     paths.push(Path::new(p));
                 }
@@ -216,6 +268,15 @@ async fn backend_call(
                             |directories, changes| {
                                 run.count_progress(directories as u64, changes as u64)
                             },
+                        )
+                    } else if mode == "visualCompare" {
+                        let right = other.as_deref().ok_or("Selecciona dos archivos")?;
+                        explorer_core::visual_compare::run(
+                            &root,
+                            Path::new(right),
+                            core.resources.budget().preview_side,
+                            page,
+                            &run.cancel,
                         )
                     } else {
                         explorer_core::analysis::run_with_progress(

@@ -32,3 +32,22 @@
 .tools-categories{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.tools-categories meter{display:block;width:100%}
 
 .tools-registry{display:grid;gap:6px}.tools-registry label{display:flex;gap:10px;align-items:start;padding:6px}.tools-registry input{accent-color:var(--ac)}.tools-registry small{display:block;color:var(--t2);margin-top:3px}
+
+.tools-conversion-results,.file-tools-body details ul{overflow-wrap:anywhere;padding-inline-start:1.5em}
+.visual-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.visual-file{min-width:0;overflow-wrap:anywhere;border-bottom:1px solid var(--bd);padding:4px 2px 10px}
+.visual-file h4,.visual-file p{margin:0 0 8px}
+.visual-file p{color:var(--t2);font-size:12px}
+.visual-images img,.visual-image-stack img,.visual-difference{display:block;width:100%;object-fit:contain;max-height:43vh}
+.visual-images img,.visual-image-stack,.visual-difference{background:var(--bg);border:1px solid var(--bd);border-radius:6px}
+.visual-image-stack{display:grid;margin:8px 0;overflow:hidden}
+.visual-image-stack img{grid-area:1/1}
+.visual-difference{margin-block:8px;object-position:center}
+.visual-text-scroll{overflow:auto;max-height:37vh;border:1px solid var(--bd);border-radius:6px;user-select:text}
+.visual-text{width:100%;table-layout:fixed;border-collapse:collapse}
+.visual-text th{text-align:start;position:sticky;top:0;padding:5px 8px;background:var(--bg);overflow-wrap:anywhere}
+.visual-text td{vertical-align:top;border-top:1px solid var(--bd)}
+.visual-text .visual-line-number{width:3.5em;text-align:right;color:var(--t2);padding-inline-end:6px;font-variant-numeric:tabular-nums}
+.visual-line{font-family:monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:1px 8px}
+.visual-text tr[data-kind=removed] td:nth-child(-n+2),.visual-text tr[data-kind=changed] td:nth-child(-n+2){background:color-mix(in srgb,#d24350 22%,var(--bg))}
+.visual-text tr[data-kind=added] td:nth-child(n+3),.visual-text tr[data-kind=changed] td:nth-child(n+3){background:color-mix(in srgb,#32a36c 22%,var(--bg))}

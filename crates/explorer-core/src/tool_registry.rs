@@ -104,6 +104,20 @@ const TOOLS: &[Tool] = &[
         None,
     ),
     tool(
+        "convert",
+        "Convertir archivos",
+        "Selección",
+        "Crea archivos nuevos. Requiere ImageMagick para imágenes o FFmpeg para audio y video.",
+        None,
+    ),
+    tool(
+        "visualCompare",
+        "Comparación visual",
+        "Selección",
+        "Lee dos archivos para comparar texto, imágenes o páginas de PDF.",
+        None,
+    ),
+    tool(
         "tags",
         "Etiqueta",
         "Selección",

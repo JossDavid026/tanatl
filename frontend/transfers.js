@@ -3,7 +3,7 @@
   'use strict';
   const activeStates = new Set(['queued', 'planning', 'running', 'conflict']);
   const labels = {saved:'Pendiente de reanudar',queued:'En cola', planning:'Calculando tamaño', running:'Transfiriendo', conflict:'Elige qué hacer', completed:'Completada', failed:'No se pudo completar', cancelled:'Cancelada'};
-  const taskNames={search:'Búsqueda',hash:'SHA-256',compare:'Comparación de carpetas',storage:'Uso de almacenamiento',duplicates:'Archivos duplicados',indexBuild:'Crear índice',indexRefresh:'Actualizar índice',indexRemove:'Quitar índice'};
+  const taskNames={search:'Búsqueda',hash:'SHA-256',compare:'Comparación de carpetas',storage:'Uso de almacenamiento',duplicates:'Archivos duplicados',indexBuild:'Crear índice',indexRefresh:'Actualizar índice',indexRemove:'Quitar índice',convert:'Conversión de archivos',visualCompare:'Comparación visual'};
   let tasks=[],refreshPending=false, panelHost=null;
   let recoveryErrors=[],jobs = [], timer = null, polling = null, panel = null, opened = false, closing = false;
   let callbacks = {}, pollFailures = 0, layoutSignature = '';
@@ -103,6 +103,8 @@
         text.push(task.scanned+' revisados',task.matches+' coincidencias');
       }
     }
+    if(task.itemsTotal!=null)text.push(task.itemsDone+' de '+task.itemsTotal+' archivos procesados');
+    if(task.itemPercent!=null)text.push(task.itemPercent+' % del archivo actual');
     card.querySelector('.transfer-state').textContent=text.join(' · ');
   }
   function taskCard(task) {
@@ -233,12 +235,13 @@
   async function beforeClose() {
     await refresh();
     const transfersActive=()=>jobs.some(job=>activeStates.has(job.state));
-    const background=()=>tasks.filter(task=>task.detached&&activeStates.has(task.state));
+    const background=()=>tasks.filter(task=>(task.detached||task.kind==='convert')&&activeStates.has(task.state));
     if (!transfersActive() && !background().length) return true;
     show();
     const messages=[];
     if(transfersActive())messages.push('Puedes guardar las transferencias pendientes y reanudarlas la próxima vez que abras Tanatl.');
-    if(background().length)messages.push('Al cerrar la última ventana se cancelarán los cálculos e índices que siguen en segundo plano.');
+    if(background().some(task=>task.kind!=='convert'))messages.push('Al cerrar la última ventana se cancelarán los cálculos e índices que siguen en segundo plano.');
+    if(background().some(task=>task.kind==='convert'))messages.push('Al cerrar se cancelarán las conversiones. Se conservan las salidas ya guardadas.');
     const accepted = await uiConfirm(messages.join(' '), {title:'Tareas en curso', acceptLabel:transfersActive()?'Guardar pendientes y cerrar':'Cancelar tareas y cerrar', cancelLabel:'Volver'});
     if (!accepted) return false;
     closing = true;

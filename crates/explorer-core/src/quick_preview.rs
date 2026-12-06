@@ -168,6 +168,13 @@ fn preview(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     Ok(result)
 }
 
+pub(crate) fn comparison_pdf(file: File, page: u32, side: u32) -> Result<Value, String> {
+    if file.metadata().map_err(|e| e.to_string())?.len() > PDF_BYTES {
+        return Err("El PDF supera los 64 MiB de la vista previa".into());
+    }
+    pdf::preview_at(file, page, side.min(1024))
+}
+
 pub fn call(core: &ExplorerCore, method: &str, args: &[Value]) -> Option<Result<Value, String>> {
     (method == "quickPreview").then(|| preview(core, args))
 }

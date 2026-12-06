@@ -1862,7 +1862,7 @@ if(isDir){h+='<div class="csp"></div>';const pin=NetworkView.pinAction(path);
   else h+=`<button class="ci" onclick="addFavP('${esc(path)}')">${DvgIcons.action('star')} Favorito</button>`;h+=`<button class="ci" onclick="addBmP('${esc(path)}')">${DvgIcons.action('bookmark')} Marcador</button>`}
 h+='<div class="csp"></div>';h+=`<button class="ci" onclick="showProps('${esc(path)}')">${DvgIcons.action('info')} Propiedades</button>`;
 h+=`<button class="ci" onclick="showOpenWith('${esc(path)}')">${DvgIcons.action('tools')} Abrir con…</button>`;
-m.innerHTML=h;FileTools.context(m,path);m.style.left=Math.min(ev.clientX,innerWidth-220)+'px';m.style.top=Math.min(ev.clientY,innerHeight-300)+'px';m.style.display='block'}
+m.innerHTML=h;FileTools.context(m,path,isDir);m.style.left=Math.min(ev.clientX,innerWidth-220)+'px';m.style.top=Math.min(ev.clientY,innerHeight-300)+'px';m.style.display='block'}
 function hideCtx(){document.getElementById('ctx').style.display='none'}
 // WebKit's own Atrás/Adelante/Recargar menu makes no sense in a file manager; keep it only for text fields.
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea,[contenteditable],#quick-preview'))e.preventDefault();});

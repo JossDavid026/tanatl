@@ -4,6 +4,7 @@ mod actions;
 pub mod analysis;
 mod clipboard;
 mod cloud;
+pub mod conversion;
 mod desktop_tools;
 mod devices;
 mod files;
@@ -22,6 +23,7 @@ mod sshfs;
 mod storage;
 mod tool_registry;
 mod transfers;
+pub mod visual_compare;
 mod zip_photos;
 
 use serde_json::{json, Value};

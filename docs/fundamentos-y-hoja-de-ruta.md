@@ -53,7 +53,7 @@ Para probar los cambios locales, ejecuta `npm ci`, `npm run build` y `./src-taur
 | Bloque | Estado | Siguiente verificación o entrega |
 | --- | --- | --- |
 | Fundamentos | Implementado en la rama de desarrollo. Resultados y alcance en la sección de verificación. | Revisar mediciones en la Lenovo, en Plasma y en XFCE. Mantener los mismos escenarios para comparar nuevas revisiones. |
-| Productividad | Centro de tareas y registro en 0.9.0. Búsqueda avanzada e índices incrementales en 0.10.0. | Conversión y comparación visual. Verificar publicación segura de salidas y conflictos. |
+| Productividad | Centro de tareas y registro en 0.9.0. Búsqueda avanzada e índices incrementales en 0.10.0. Conversión y comparación visual en 0.11.0. | Probar las operaciones en la Lenovo y en montajes remotos. |
 | Administración avanzada | Pendiente. Existen acciones personalizadas, estado Git e integraciones de red y DVG. | Añadir simulación e historial de reglas, acciones Git locales y conexiones unificadas. Comprobar los permisos y la detección de herramientas opcionales. |
 | Funcionalidades inteligentes | Pendiente. La detección de duplicados exactos usa contenido y el índice SQLite busca nombres. | Separar similitud visual de igualdad exacta. Introducir búsqueda semántica solo con índice estable, modelos locales consentidos, exclusiones y borrado completo. |
 
@@ -120,3 +120,9 @@ La prueba nativa crea un archivo disperso de 4 GiB en un directorio temporal, in
 **Índice de nombres** mantiene una clave por ruta y registra la identidad y las marcas de modificación de cada directorio. Una actualización comprueba los directorios conocidos y vuelve a enumerar solamente los nuevos o modificados. Una transacción aplica altas y bajas de nombres, incluidas las eliminaciones de subárboles. Un fallo o una cancelación conserva la versión visible anterior. Los índices de Tanatl 0.9.0 se pueden consultar y migran tras la primera actualización completa. Los índices guardan nombres en SQLite. El buscador de contenido lee los archivos por solicitud.
 
 La actualización automática requiere habilitarla en **Ajustes → Rendimiento** y se aplica a índices locales ya creados. Reutiliza el observador de carpetas abiertas y las comprobaciones del gestor de recursos. Los cambios de subcarpetas que están cerradas se comprueban al actualizar manualmente o en la siguiente actualización automática de la raíz.
+
+## Conversión y comparación visual · 0.11.0
+
+El gestor de recursos admite una conversión a la vez. Cada lote procesa los archivos por orden y registra resultados, omisiones y errores en **Tareas**. FFmpeg comunica el avance cuando el contenedor declara la duración. ImageMagick y FFmpeg reciben el archivo abierto y opciones elegidas de un conjunto de formatos. El conversor escribe en un directorio temporal privado del destino. Cada salida se publica sin reemplazar archivos. Al cancelar un lote se limpia la salida en curso y permanecen los archivos que ya se publicaron.
+
+El comparador procesa texto UTF-8 de hasta 256 KiB y 1 600 líneas por archivo. Alinea las líneas sin cambios, marca las añadidas, eliminadas o modificadas y conserva los números de línea. En imágenes y PDF, el mapa compara los píxeles de las vistas previas acotadas. Los duplicados exactos siguen un flujo aparte que agrupa por tamaño, filtra por muestras, calcula SHA-256 y coteja el contenido byte a byte. La detección de similitud perceptual corresponde al cuarto bloque.
