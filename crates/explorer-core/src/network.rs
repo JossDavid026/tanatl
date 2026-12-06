@@ -319,7 +319,7 @@ fn test_host(host: &str, port: u16) -> Value {
     }) {
         Ok(connection) => {
             let _ = connection.close(gio::Cancellable::NONE);
-            json!({"ok":1,"reachable":true,"port":port,"message":"El servidor acepta conexiones SMB."})
+            json!({"ok":1,"reachable":true,"port":port,"message":"El puerto TCP respondió."})
         }
         Err(_) => failure(
             "offline",
@@ -1254,8 +1254,23 @@ mod tests {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let result = test_host("127.0.0.1", listener.local_addr().unwrap().port());
         assert_eq!(result["ok"], 1);
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        assert_eq!(test_host("127.0.0.1", port)["ok"], 0);
+        // Reserve a distinct, non-listening TCP endpoint. Another concurrent
+        // helper can inherit a just-closed listener between fork and exec.
+        let closed = gio::Socket::new(
+            gio::SocketFamily::Ipv4,
+            gio::SocketType::Stream,
+            gio::SocketProtocol::Tcp,
+        )
+        .unwrap();
+        let host = gio::InetAddress::from_string("127.0.0.1").unwrap();
+        closed
+            .bind(&gio::InetSocketAddress::new(&host, 0), false)
+            .unwrap();
+        let bound = closed
+            .local_address()
+            .unwrap()
+            .downcast::<gio::InetSocketAddress>()
+            .unwrap();
+        assert_eq!(test_host("127.0.0.1", bound.port())["ok"], 0);
     }
 }

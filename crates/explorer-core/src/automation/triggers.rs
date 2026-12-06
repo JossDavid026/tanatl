@@ -176,6 +176,28 @@ pub fn trigger(
     subscription: &Subscription,
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
+    let result = run_trigger(core, subscription, cancel);
+    if let Err(error) = &result {
+        if !cancel.load(Ordering::Acquire) {
+            let book = storage::load(&core.config_dir, STORE, Value::Null)?;
+            if let Some(row) = book["rules"].as_array().and_then(|rows| {
+                rows.iter().find(|r| {
+                    r["id"] == subscription.id
+                        && r["revision"] == subscription.revision
+                        && r["enabled"] == true
+                })
+            }) {
+                Run::trigger_failure(core, row, error)?;
+            }
+        }
+    }
+    result
+}
+fn run_trigger(
+    core: &ExplorerCore,
+    subscription: &Subscription,
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
     if let Some(active) = core.transfers.rule_state(subscription.id) {
         return Ok(active);
     }

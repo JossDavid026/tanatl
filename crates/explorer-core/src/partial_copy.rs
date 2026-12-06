@@ -25,7 +25,7 @@ impl Checkpoint<'_> {
         format!("{}-partial", self.id)
     }
     fn read(&self) -> io::Result<Value> {
-        storage::load(self.dir, &self.key(), Value::Null).map_err(io::Error::other)
+        journal::load(self.dir, &self.key())
     }
     fn record_path(&self) -> PathBuf {
         self.dir.join(format!("{}.json", self.key()))
@@ -175,7 +175,13 @@ impl Checkpoint<'_> {
             progress(n as u64, source)?;
         }
         output.sync_all()?;
-        fs::rename(&partial, stage)?;
+        rustix::fs::renameat_with(
+            &folder,
+            "data",
+            rustix::fs::CWD,
+            stage,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
         self.discard(destination)?;
         Ok(true)
     }

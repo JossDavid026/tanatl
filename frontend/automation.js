@@ -52,7 +52,13 @@ export async function show(ctx) {
   const states={completed:'Completada',cancelled:'Cancelada',saved:'Pendiente',failed:'Fallida',review:'Requiere intervención'};
   if(result.runs?.length) {
     const history=el('details'); history.append(el('summary','Historial de ejecuciones'));
-    for(const r of result.runs) history.append(el('p',new Date(r.time).toLocaleString('es')+' · '+r.name+' · '+(states[r.state]||r.state)+' · '+r.processed+' procesados · '+r.skipped+' omitidos'+(r.error?' · '+r.error:'')));
+    for(const r of result.runs){
+      const item=el('details');
+      item.append(el('summary',new Date(r.time).toLocaleString('es')+' · '+r.name+' · '+(states[r.state]||r.state)+' · '+r.processed+' procesados · '+r.skipped+' omitidos'));
+      if(r.error)item.append(el('p',r.error));
+      for(const e of r.entries||[])item.append(el('p',({moved:'Movido',copied:'Copiado',skipped:'Omitido'}[e.action]||e.action)+' · '+e.source+' → '+e.target));
+      history.append(item);
+    }
     ctx.body.append(history);
   }
   if(result.rules.length) {
@@ -233,6 +239,7 @@ function edit(ctx, draft, entry) {
     for(const row of result.rows) {
       const item=el('li',actions[spec.action]+(spec.argument?' «'+spec.argument+'»':'')+' · '+row.source+(row.target?' → '+row.target:''));
       if(row.conflict) item.append(el('small',' · Omitir · '+row.conflict));
+      if(row.writing) item.append(el('small',' · Excluido de la ejecución por escritura activa o comprobación incompleta'));
       if(row.recent) item.append(el('small',' · Modificación reciente, podría seguir en escritura'));
       list.append(item);
     }

@@ -236,7 +236,17 @@ pub fn profile_task(
         .as_array_mut()
         .ok_or("Catálogo de conexiones dañado")?;
     if method == "connectionList" {
-        return Ok(json!({"ok":1,"profiles":rows}));
+        let mut profiles = Vec::new();
+        for row in rows.iter() {
+            let profile: Profile = serde_json::from_value(row["profile"].clone())
+                .map_err(|_| "Hay un perfil incompatible en el catálogo de conexiones")?;
+            let id = format!("{:x}", Sha256::digest(profile.uri()?.as_str()));
+            if row["id"] != id {
+                return Err("Cambió la identidad guardada de un perfil".into());
+            }
+            profiles.push(json!({"id":id,"profile":profile,"mountPath":row["mountPath"].as_str()}));
+        }
+        return Ok(json!({"ok":1,"profiles":profiles}));
     }
     if !core.transfers.available() {
         return Err("Otra instancia administra las conexiones".into());

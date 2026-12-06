@@ -153,6 +153,26 @@ impl Run {
         }
         Ok(())
     }
+    pub(super) fn trigger_failure(
+        core: &ExplorerCore,
+        entry: &Value,
+        error: &str,
+    ) -> Result<(), String> {
+        let rule: Rule =
+            serde_json::from_value(entry["rule"].clone()).map_err(|e| e.to_string())?;
+        let id = entry["id"].as_u64().ok_or("Falta la regla")?;
+        let revision = entry["revision"].as_u64().ok_or("Falta la revisión")?;
+        let run = Self {
+            automatic: true,
+            id,
+            revision,
+            stamp: stamp(&rule)?,
+            name: rule.name,
+            moving: false,
+            nonce: format!("trigger-{id}-{revision}"),
+        };
+        run.record(&core.config_dir, "failed", "", &[], Some(error))
+    }
     pub(crate) fn record(
         &self,
         config: &Path,
@@ -170,9 +190,20 @@ impl Run {
             .ok_or("Historial de automatizaciones inválido")?;
         rows.retain(|r| r["run"] != self.nonce);
         rows.insert(0,json!({"ruleId":self.id,"revision":self.revision,"run":self.nonce,"name":self.name,
-            "transfer":transfer,"state":state,"time":Local::now().to_rfc3339(),"processed":results.len(),
+            "transfer":transfer,"state":state,"time":Local::now().to_rfc3339(),"processed":results.len(),"entries":results,
             "skipped":results.iter().filter(|r|r["action"]=="skipped").count(),"error":error}));
         rows.truncate(100);
+        // Bound private path history on small disks while keeping the newest run.
+        let mut size = 0;
+        let mut count = 0;
+        for row in rows.iter() {
+            size += serde_json::to_vec(row).map_err(|e| e.to_string())?.len();
+            if count > 0 && size > 4 << 20 {
+                break;
+            }
+            count += 1;
+        }
+        rows.truncate(count);
         storage::save(config, "automation-runs", &records).map(|_| ())
     }
 }

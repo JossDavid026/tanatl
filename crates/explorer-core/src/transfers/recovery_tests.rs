@@ -43,11 +43,15 @@ fn crash_child() {
         panic!("No se interrumpió la regla");
     }
     let manager = open(&root);
-    manager
+    if action == "retry" {
+        retry(&manager).unwrap();
+    } else {
+        manager
         .start(
             &json!({"action":action,"destination":destination,"sources":[root.join("in/report")]}),
         )
         .unwrap();
+    }
     for _ in 0..500 {
         thread::sleep(Duration::from_millis(10));
     }
@@ -103,6 +107,25 @@ fn real_exit_at_publication_is_reconciled_once_even_with_concurrent_windows() {
         drop(manager);
         assert!(super::tests::list(&open(root)).is_empty());
     }
+}
+// Called while the loopback SSHFS integration fixture owns a mounted filesystem.
+pub(crate) fn interrupted_sshfs_move_requires_review(mount: &Path) {
+    let destination = tempfile::tempdir_in(mount).unwrap();
+    let temp = fixture();
+    let root = temp.path();
+    crash(root, destination.path(), "move", "Prepared");
+    let manager = open(root);
+    retry(&manager).unwrap();
+    wait(&manager, "review");
+    drop(manager);
+    let reopened = open(root);
+    assert_eq!(super::tests::list(&reopened)[0]["state"], "review");
+    assert!(retry(&reopened).is_err());
+    assert_eq!(
+        fs::read(root.join("in/report")).unwrap(),
+        b"the selected original"
+    );
+    assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 0);
 }
 #[test]
 fn changed_entries_mounts_and_symlinks_require_review_after_process_exit() {
@@ -210,7 +233,7 @@ fn early_exit_and_legacy_records_never_guess_publication() {
             retry(&m).unwrap();
             wait(
                 &m,
-                if matches!(phase, "Prepared" | "Running") {
+                if matches!(phase, "Prepared" | "Running" | "ContentVerified") {
                     "completed"
                 } else {
                     "review"
@@ -220,7 +243,7 @@ fn early_exit_and_legacy_records_never_guess_publication() {
         assert!(root.join("in/report").exists());
         assert_eq!(
             root.join("out/report").exists(),
-            matches!(phase, "Prepared" | "Running")
+            matches!(phase, "Prepared" | "Running" | "ContentVerified")
         );
     }
 }
@@ -329,4 +352,113 @@ fn crashed_rule_revalidates_revision_before_acknowledging_the_published_copy() {
             expected
         );
     }
+}
+
+#[test]
+fn interruption_of_recovery_does_not_repeat_publication() {
+    for phase in [
+        "RecoveryIntent",
+        "PublicationGap",
+        "DeletedAfterRecoveryLink",
+    ] {
+        let temp = fixture();
+        let root = temp.path();
+        let dest = root.join("out");
+        crash(root, &dest, "copy", "ContentVerified");
+        crash(
+            root,
+            &dest,
+            "retry",
+            if phase == "DeletedAfterRecoveryLink" {
+                "PublicationGap"
+            } else {
+                phase
+            },
+        );
+        if phase == "DeletedAfterRecoveryLink" {
+            fs::remove_file(dest.join("report")).unwrap();
+        }
+        let m = open(root);
+        retry(&m).unwrap();
+        wait(
+            &m,
+            if phase == "PublicationGap" {
+                "completed"
+            } else {
+                "review"
+            },
+        );
+        assert_eq!(dest.join("report").exists(), phase == "PublicationGap");
+        assert!(root.join("in/report").exists());
+    }
+}
+#[test]
+fn retained_source_after_cross_volume_crash_is_identified_and_left_intact() {
+    let temp = fixture();
+    let root = temp.path();
+    let dest = tempfile::tempdir_in("/dev/shm").unwrap();
+    crash(root, dest.path(), "move", "RetirementGap");
+    let ledger = crate::storage::load(&root.join("journal"), "transfer-1", Value::Null).unwrap();
+    let retention = ledger["ledger"]["items"][root.join("in/report").to_str().unwrap()]
+        ["retention"]
+        .as_str()
+        .unwrap();
+    let copy = root.join("in").join(retention).join("source");
+    let m = open(root);
+    retry(&m).unwrap();
+    let report = wait(&m, "review");
+    assert!(report["error"].as_str().unwrap().contains(retention));
+    assert_eq!(
+        fs::read(&copy).unwrap(),
+        fs::read(dest.path().join("report")).unwrap()
+    );
+}
+#[test]
+fn inode_number_reuse_does_not_override_birth_or_mount_uncertainty() {
+    let temp = fixture();
+    let file = temp.path().join("in/report");
+    let before = Selection::read(&file).unwrap();
+    let mut raw = json!(before);
+    raw["entry"]["birth"] = json!([1234567, 98765]);
+    let reused: Selection = serde_json::from_value(raw.clone()).unwrap();
+    assert!(!before.agrees(&reused));
+    raw["entry"]["birth"] = Value::Null;
+    let uncertain: Selection = serde_json::from_value(raw).unwrap();
+    assert!(!uncertain.entry.recoverable());
+}
+
+#[test]
+fn corrupt_special_and_future_records_leave_the_other_jobs_available() {
+    let temp = fixture();
+    let root = temp.path();
+    crash(root, &root.join("out"), "copy", "Prepared");
+    let dir = root.join("journal");
+    fs::write(dir.join("transfer-2.json"), b"{").unwrap();
+    let mut future = journal::load(&dir, "transfer-1").unwrap();
+    future["version"] = json!(100);
+    crate::storage::save(&dir, "transfer-3", &future).unwrap();
+    symlink(dir.join("transfer-1.json"), dir.join("transfer-4.json")).unwrap();
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        dir.join("transfer-5.json"),
+        rustix::fs::Mode::RUSR,
+    )
+    .unwrap();
+    let m = open(root);
+    let list = m.call("transferList", &[]).unwrap().unwrap();
+    assert_eq!(list["recoveryErrors"].as_array().unwrap().len(), 4);
+    retry(&m).unwrap();
+    wait(&m, "completed");
+    assert!(root.join("out/report").exists());
+}
+
+#[test]
+fn a_fork_inherited_descriptor_cannot_keep_the_closed_queue_locked() {
+    let root = fixture();
+    let m = open(root.path());
+    let inherited = m.shared.lease.as_ref().unwrap().try_clone().unwrap();
+    drop(m);
+    let next = open(root.path());
+    assert!(next.available());
+    drop(inherited);
 }

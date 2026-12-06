@@ -6,6 +6,7 @@ use crate::{
 };
 mod execution;
 mod triggers;
+pub(crate) mod writers;
 use chrono::{DateTime, Datelike, Local};
 pub(crate) use execution::Run;
 use regex::{Regex, RegexBuilder};
@@ -338,9 +339,18 @@ pub(crate) fn call(
             return Err("Versión del archivo de reglas no admitida".into());
         }
         if method == "automationList" {
-            return Ok(
-                json!({"ok":1,"rules":book["rules"],"runs":execution::history(&core.config_dir)?}),
-            );
+            let runs = execution::history(&core.config_dir)?;
+            for row in book["rules"].as_array_mut().ok_or("Catálogo dañado")? {
+                if let Some(last) = runs
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["ruleId"] == row["id"])
+                {
+                    row["lastRun"] = last["time"].clone();
+                }
+            }
+            return Ok(json!({"ok":1,"rules":book["rules"],"runs":runs}));
         }
         if !core.transfers.available() {
             return Err("Otra instancia administra las reglas y las transferencias".into());
@@ -694,6 +704,7 @@ fn simulate_limited(
         .map(|p| open_folder(p, core))
         .transpose()?;
     let mut selection = BTreeMap::new();
+    let mut candidates = BTreeMap::new();
     let mut roots = BTreeMap::new();
     let mut selection_valid = rule.executable();
     let dest_identity = dest
@@ -910,6 +921,7 @@ fn simulate_limited(
                             && selected.entry.regular_local()
                             && selected.parent.recoverable() =>
                     {
+                        candidates.insert(path.clone(), (meta.dev(), meta.ino()));
                         selection.insert(path.clone(), selected);
                     }
                     _ => selection_valid = false,
@@ -920,6 +932,25 @@ fn simulate_limited(
     }
     if cancel.load(Ordering::Relaxed) {
         return Err("Simulación cancelada".into());
+    }
+    let observed = writers::inspect(&candidates.values().copied().collect(), || {
+        if cancel.load(Ordering::Acquire) {
+            Err(std::io::Error::other("Simulación cancelada"))
+        } else {
+            Ok(())
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    for row in &mut rows {
+        if let Some(path) = row["source"].as_str().map(PathBuf::from) {
+            if candidates
+                .get(&path)
+                .is_some_and(|key| observed.open.contains(key) || observed.truncated)
+            {
+                selection.remove(&path);
+                row["writing"] = json!(true);
+            }
+        }
     }
     let summary = json!({"kind":"simulation","time":Local::now().to_rfc3339(),"scanned":scanned,
         "operations":operations,"conflicts":conflicts,"omitted":omitted_count,"truncated":truncated});
@@ -1260,6 +1291,20 @@ mod tests {
         let history = &core.call("automationList", json!([])).unwrap()["runs"][0];
         assert_eq!(history["state"], "completed");
         assert_eq!(history["skipped"], 1);
+        assert_eq!(history["entries"].as_array().unwrap().len(), 2);
+    }
+    #[test]
+    fn a_quiet_but_open_writer_is_excluded_from_the_executable_selection() {
+        let (_temp, core, spec) = fixture();
+        let file = Path::new(spec["sources"][0].as_str().unwrap()).join("x.pdf");
+        stable(&file, b"still open");
+        let writer = File::options().write(true).open(&file).unwrap();
+        let result = snapshot(&core, &spec);
+        assert_eq!(result["rows"][0]["writing"], true);
+        assert_eq!(result["executableCount"], 0);
+        assert!(writers::check_retirement(&file).is_err());
+        drop(writer);
+        assert_eq!(snapshot(&core, &spec)["executableCount"], 1);
     }
     #[test]
     fn changed_file_after_simulation_is_never_moved() {

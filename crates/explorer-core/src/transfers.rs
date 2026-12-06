@@ -27,7 +27,7 @@ pub(crate) struct TransferManager {
     shared: Arc<Shared>,
 }
 struct Shared {
-    _lease: Option<fs::File>,
+    lease: Option<fs::File>,
     unavailable: bool,
     busy_io: Arc<AtomicBool>,
     recovery_errors: Vec<String>,
@@ -166,7 +166,7 @@ impl TransferManager {
                     continue;
                 }
                 let restore = || -> Result<Arc<Job>, String> {
-                    let record = crate::storage::load(dir, id, Value::Null)?;
+                    let record = journal::load(dir, id).map_err(|e| e.to_string())?;
                     let sources = record["sources"]
                         .as_array()
                         .ok_or("Registro de transferencia inválido")?
@@ -257,7 +257,7 @@ impl TransferManager {
             }
         }
         let shared = Arc::new(Shared {
-            _lease: lease,
+            lease,
             unavailable,
             busy_io: Default::default(),
             recovery_errors,
@@ -663,11 +663,19 @@ impl Job {
     }
     fn history(&self, data: &JobData, state: &str) -> Result<(), String> {
         if let Some(run) = data.ledger.as_ref().and_then(|l| l.rule.as_ref()) {
+            let results: Vec<_> = data
+                .ledger
+                .as_ref()
+                .unwrap()
+                .items
+                .values()
+                .filter_map(|i| i.outcome.clone())
+                .collect();
             run.record(
                 self.config().map_err(|e| e.to_string())?,
                 state,
                 &data.id,
-                &data.results,
+                &results,
                 data.error.as_deref(),
             )?;
         }
@@ -745,7 +753,13 @@ fn reconcile(job: &Job) -> Result<(), String> {
         return Ok(());
     }
     let ledger = ledger.ok_or_else(|| review(job, "Diario anterior sin identidades"))?;
-    let check = || -> io::Result<Vec<(PathBuf, PathBuf, PathBuf)>> {
+    struct Recovery {
+        source: PathBuf,
+        target: PathBuf,
+        stage: PathBuf,
+        publish: bool,
+    }
+    let check = || -> io::Result<Vec<Recovery>> {
         let parent = journal::folder(&destination)?;
         let current = Identity::fd(&parent)?;
         if !ledger.destination.directory_matches(&current) || ledger.boot != journal::boot()? {
@@ -793,7 +807,11 @@ fn reconcile(job: &Job) -> Result<(), String> {
             }
             if recovering {
                 match item.phase {
-                    Phase::Prepared | Phase::Conflict | Phase::Interrupted | Phase::Running => {}
+                    Phase::Prepared | Phase::Conflict | Phase::Running
+                        if item.proof.is_none()
+                            && item.retention.is_none()
+                            && item.digest.is_none()
+                            && !item.linking => {}
                     Phase::TemporaryCreated
                         if item.stage.as_ref().is_some_and(|name| {
                             name.file_name().is_some_and(|leaf| Path::new(leaf) == name)
@@ -808,11 +826,33 @@ fn reconcile(job: &Job) -> Result<(), String> {
                     {
                         let target = destination.join(item.target.as_ref().unwrap());
                         parent.sync_all()?;
-                        published.push((
-                            path.clone(),
+                        published.push(Recovery {
+                            source: path.clone(),
                             target,
-                            destination.join(item.stage.as_ref().unwrap()),
-                        ));
+                            stage: destination.join(item.stage.as_ref().unwrap()),
+                            publish: false,
+                        });
+                    }
+                    Phase::ContentVerified
+                        if !moving
+                            && !item.linking
+                            && item.proof.is_some()
+                            && item.target.as_deref().is_some_and(|n| {
+                                Some(n.as_os_str()) == path.file_name()
+                                    && Identity::at(&parent, n.as_os_str())
+                                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                            }) =>
+                    {
+                        published.push(Recovery {
+                            source: path.clone(),
+                            target: destination.join(path.file_name().unwrap()),
+                            stage: destination.join(
+                                item.stage
+                                    .as_ref()
+                                    .ok_or_else(|| io::Error::other("Falta el temporal"))?,
+                            ),
+                            publish: true,
+                        });
                     }
                     _ => {
                         return Err(io::Error::other(format!(
@@ -836,12 +876,105 @@ fn reconcile(job: &Job) -> Result<(), String> {
             review(job, e)
         }
     })?;
-    for (source, target, stage) in published {
+    for Recovery {
+        source,
+        target,
+        stage,
+        publish,
+    } in published
+    {
+        if publish {
+            let item = &ledger.items[&source];
+            let resume = || -> io::Result<()> {
+                use std::os::fd::AsRawFd;
+                let parent = journal::folder(&destination)?;
+                if !ledger
+                    .destination
+                    .directory_matches(&Identity::fd(&parent)?)
+                {
+                    return Err(io::Error::other("Cambió el destino"));
+                }
+                let payload = item.unpublished(&parent, || pause_point(job))?;
+                let sparent = journal::folder(source.parent().unwrap())?;
+                let name = source.file_name().unwrap();
+                let mut file = fs::File::from(rustix::fs::openat(
+                    &sparent,
+                    name,
+                    rustix::fs::OFlags::RDONLY
+                        | rustix::fs::OFlags::NOFOLLOW
+                        | rustix::fs::OFlags::NONBLOCK,
+                    rustix::fs::Mode::empty(),
+                )?);
+                if !item.selection.entry.matches_stat(&file.metadata()?)
+                    || Some(journal::digest(&mut file, || pause_point(job))?) != item.digest
+                    || !item.selection.agrees(&Selection::read(&source)?)
+                {
+                    return Err(io::Error::other(
+                        "El origen ya no coincide con la copia verificada",
+                    ));
+                }
+                if let Some(run) = &ledger.rule {
+                    run.check(job.config()?, &source, &destination, false)?;
+                }
+                {
+                    let mut d = job.data.lock().unwrap();
+                    check_cancel(job)?;
+                    d.can_cancel = false;
+                    d.ledger
+                        .as_mut()
+                        .unwrap()
+                        .items
+                        .get_mut(&source)
+                        .unwrap()
+                        .linking = true;
+                    job.persist(&d).map_err(io::Error::other)?;
+                    #[cfg(test)]
+                    if std::env::var("TANATL_TEST_CRASH_AT").as_deref() == Ok("RecoveryIntent") {
+                        std::process::exit(83);
+                    }
+                }
+                if !ledger
+                    .destination
+                    .directory_matches(&Identity::fd(&journal::folder(&destination)?)?)
+                    || !item.selection.agrees(&Selection::read(&source)?)
+                {
+                    return Err(io::Error::other(
+                        "Cambió la selección durante la verificación",
+                    ));
+                }
+                // AT_SYMLINK_FOLLOW on our own /proc descriptor publishes that
+                // exact inode without overwriting a name or requiring privileges.
+                rustix::fs::linkat(
+                    rustix::fs::CWD,
+                    format!("/proc/self/fd/{}", payload.as_raw_fd()),
+                    &parent,
+                    name,
+                    rustix::fs::AtFlags::SYMLINK_FOLLOW,
+                )?;
+                parent.sync_all()?;
+                record_event(job, &source, Event::Published(&target))?;
+                let mut expected = item.clone();
+                expected.linking = true;
+                if !expected.recognizes(&parent, || check_cancel(job))? {
+                    return Err(io::Error::other(
+                        "Revisa el destino y los testigos publicados",
+                    ));
+                }
+                Ok(())
+            };
+            if let Err(e) = resume() {
+                if job.cancelled.load(Ordering::Acquire) {
+                    return Err(e.to_string());
+                }
+                return Err(review(job, e));
+            }
+        }
         mark_done(
             job,
             &source,
             json!({"ok":1,"source":source,"target":target,"action":"copied","sourceRetained":true,"recovered":true,"undoUnavailable":true,"metadataWarnings":[format!("La carpeta de recuperación conserva un enlace testigo: {}", stage.display())]}),
         )?;
+        job.data.lock().unwrap().can_cancel = true;
     }
     Ok(())
 }
@@ -874,11 +1007,18 @@ fn record_event(job: &Job, source: &Path, event: Event<'_>) -> io::Result<()> {
                     "La entrada cambió antes de preparar la transferencia",
                 ));
             }
+            item.stage = None;
+            item.stage_identity = None;
+            item.target = None;
+            item.digest = None;
+            item.proof = None;
+            item.retention = None;
+            item.linking = false;
             Phase::Running
         }
-        Event::Stage(stage) => {
+        Event::Stage(stage, fd) => {
             item.stage = stage.file_name().map(PathBuf::from);
-            item.stage_identity = Some(Identity::fd(&crate::search::open_directory(stage)?)?);
+            item.stage_identity = Some(Identity::fd(fd)?);
             Phase::TemporaryCreated
         }
         Event::Verified {
@@ -905,16 +1045,47 @@ fn record_event(job: &Job, source: &Path, event: Event<'_>) -> io::Result<()> {
                     && job.journal.is_some()
                     && ledger.destination.recoverable()
             }) {
-                let stage = crate::search::open_directory(payload.parent().unwrap())?;
-                let witness = payload.with_file_name(".tanatl-witness");
-                // Failure to create a hard link only disables crash recognition.
-                if fs::hard_link(payload, &witness).is_ok() {
-                    fs::File::open(payload)?.sync_all()?;
+                let stage = payload;
+                let dest = journal::folder(&destination)?;
+                let name = item
+                    .stage
+                    .as_deref()
+                    .ok_or_else(|| io::Error::other("Falta el directorio de trabajo"))?;
+                if !item.stage_identity.as_ref().is_some_and(|expected| {
+                    Identity::at(&dest, name.as_os_str())
+                        .is_ok_and(|actual| expected.directory_matches(&actual))
+                }) {
+                    return Err(io::Error::other(
+                        "Cambió la carpeta temporal antes de publicar",
+                    ));
+                }
+                if rustix::fs::linkat(
+                    stage,
+                    "payload",
+                    stage,
+                    ".tanatl-witness",
+                    rustix::fs::AtFlags::empty(),
+                )
+                .is_ok()
+                {
+                    fs::File::from(rustix::fs::openat(
+                        stage,
+                        "payload",
+                        rustix::fs::OFlags::RDONLY
+                            | rustix::fs::OFlags::NOFOLLOW
+                            | rustix::fs::OFlags::NONBLOCK,
+                        rustix::fs::Mode::empty(),
+                    )?)
+                    .sync_all()?;
                     stage.sync_all()?;
-                    journal::folder(&destination)?.sync_all()?;
-                    item.proof = Some(Identity::at(&stage, "payload".as_ref())?);
+                    dest.sync_all()?;
+                    item.proof = Some(Identity::at(stage, "payload".as_ref())?);
                 }
             }
+            Phase::ContentVerified
+        }
+        Event::Linking => {
+            item.linking = true;
             Phase::ContentVerified
         }
         Event::Published(target) => {
@@ -990,6 +1161,11 @@ impl Drop for TransferManager {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+        if let Some(fd) = &self.shared.lease {
+            // fork briefly duplicates CLOEXEC descriptors before exec. Release
+            // explicitly once the only worker has stopped.
+            let _ = rustix::fs::flock(fd, rustix::fs::FlockOperation::Unlock);
+        }
     }
 }
 fn terminal(state: &str) -> bool {
@@ -1036,8 +1212,29 @@ fn worker_loop(shared: Arc<Shared>) {
         shared.busy_io.store(true, Ordering::Release);
         let result = run_job(&job);
         shared.busy_io.store(false, Ordering::Release);
-        if let Err(error) = result {
+        if let Err(mut error) = result {
             let mut data = job.data.lock().unwrap();
+            if let Some(stage) = data
+                .source
+                .as_ref()
+                .and_then(|source| data.ledger.as_ref()?.items.get(source))
+                .filter(|item| {
+                    matches!(
+                        item.phase,
+                        Phase::TemporaryCreated
+                            | Phase::ContentVerified
+                            | Phase::DestinationPublished
+                    )
+                })
+                .and_then(|item| item.stage.as_ref())
+                .map(|name| data.destination.join(name))
+            {
+                if !fs::symlink_metadata(&stage).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                {
+                    data.journal_status = Phase::NeedsIntervention;
+                    error = format!("{error}. Revisa la carpeta temporal {}", stage.display());
+                }
+            }
             data.state = if data.journal_status == Phase::NeedsIntervention {
                 "review"
             } else if job.save_on_stop.load(Ordering::Acquire) {
@@ -1350,8 +1547,13 @@ fn mark_done(job: &Job, source: &Path, result: Value) -> Result<(), String> {
             }
         }
     }
+    let release = result["recovered"] != true
+        && matches!(result["action"].as_str(), Some("copied" | "moved"));
     let mut data = job.data.lock().unwrap();
     if let Some(item) = data.ledger.as_mut().and_then(|l| l.items.get_mut(source)) {
+        item.outcome = Some(
+            json!({"source":source,"target":result["target"],"action":result["action"],"sourceRetained":result["sourceRetained"]}),
+        );
         item.transition(Phase::Completed);
     }
     data.journal_status = Phase::Completed;
@@ -1369,8 +1571,33 @@ fn mark_done(job: &Job, source: &Path, result: Value) -> Result<(), String> {
         .filter_map(|p| data.sizes.get(p))
         .map(|s| s.1)
         .sum();
-    if !job.cancelled.load(Ordering::Acquire) || job.save_on_stop.load(Ordering::Acquire) {
-        job.persist(&data)?;
+    job.persist(&data)?;
+    if release {
+        if let Some(item) = data
+            .ledger
+            .as_ref()
+            .and_then(|l| l.items.get(source))
+            .filter(|i| i.proof.is_some())
+        {
+            let result =
+                journal::folder(&data.destination).and_then(|dst| item.release_witness(&dst));
+            if let Err(error) = result {
+                let stage = data
+                    .destination
+                    .join(item.stage.as_deref().unwrap_or(Path::new(".")));
+                let last = data.results.last_mut().unwrap();
+                if !last["metadataWarnings"].is_array() {
+                    last["metadataWarnings"] = json!([]);
+                }
+                last["metadataWarnings"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(format!(
+                        "Revisa la carpeta de recuperación {} · {error}",
+                        stage.display()
+                    )));
+            }
+        }
     }
     Ok(())
 }
@@ -1759,4 +1986,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod recovery_tests;
+pub(crate) mod recovery_tests;

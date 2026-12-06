@@ -923,6 +923,7 @@ mod integration_tests {
                 b"SSHFS roundtrip"
             );
             fs::remove_file(path.join("backend-roundtrip.txt")).unwrap();
+            crate::transfers::recovery_tests::interrupted_sshfs_move_requires_review(&path);
             let reused = call("netMount", &location);
             assert_eq!(reused["mountPath"], mounted["mountPath"]);
             Ok(())

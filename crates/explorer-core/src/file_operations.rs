@@ -214,6 +214,7 @@ fn capture_with_policy(
         &mut BTreeMap::new(),
         strict_metadata,
         &mut |_, _| Ok(()),
+        None,
     )
 }
 
@@ -235,6 +236,7 @@ fn capture_controlled(
         &mut BTreeMap::new(),
         strict_metadata,
         progress,
+        None,
     )
 }
 #[allow(clippy::too_many_arguments)]
@@ -247,6 +249,7 @@ fn capture_inner(
     hardlinks: &mut BTreeMap<(u64, u64), PathBuf>,
     strict_metadata: bool,
     progress: &mut ProgressCallback<'_>,
+    retained_output: Option<&mut Option<File>>,
 ) -> io::Result<Snapshot> {
     progress(0, path)?;
     if depth > 256 {
@@ -291,6 +294,7 @@ fn capture_inner(
                     hardlinks,
                     strict_metadata,
                     progress,
+                    None,
                 )?,
             );
         }
@@ -343,6 +347,9 @@ fn capture_inner(
             }
             None => None,
         };
+        if let (Some(pin), Some(fd)) = (retained_output, output.as_ref()) {
+            *pin = Some(fd.try_clone()?);
+        }
         let mut hash = Sha256::new();
         let mut buffer = vec![0u8; 128 * 1024];
         loop {
@@ -610,7 +617,7 @@ fn transfer_with_checkpoint(
             &snapshot,
             &published,
             |_| Ok(()),
-            || {
+            |_| {
                 let m = fs::symlink_metadata(anchored(&destination_parent).join(&published_name))?;
                 let actual = capture(
                     &anchored(&destination_parent).join(&published_name),
@@ -830,13 +837,9 @@ pub(crate) fn transfer_checkpointed(
             Err(error) => return Err(failure(error)),
         }
     }
-    let stage = tempfile::Builder::new()
-        .prefix(".fluent-transfer-")
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .tempdir_in(anchored(&destination_parent))
-        .map_err(failure)?;
-    let staged = stage.path().join("payload");
-    observe!(Event::Stage(stage.path())).map_err(failure)?;
+    let mut stage = ManagedStage::new(&destination_parent, ".fluent-transfer-").map_err(failure)?;
+    let staged = anchored(&stage.fd).join("payload");
+    observe!(Event::Stage(&stage.named, &stage.fd)).map_err(failure)?;
     let prepared = (|| -> io::Result<(Snapshot, bool)> {
         let metadata = fs::symlink_metadata(&selected)?;
         let resumed = match checkpoint {
@@ -850,16 +853,49 @@ pub(crate) fn transfer_checkpointed(
             preserve_metadata(&staged, &snapshot, false)?;
             snapshot
         } else {
-            capture_controlled(&selected, metadata.dev(), Some(&staged), moving, progress)?
+            capture_inner(
+                &selected,
+                metadata.dev(),
+                mount_id(&selected)?,
+                Some(&staged),
+                0,
+                &mut BTreeMap::new(),
+                moving,
+                progress,
+                Some(&mut stage.payload),
+            )?
         };
         let copied = capture_controlled(
             &staged,
             fs::symlink_metadata(&staged)?.dev(),
             None,
             true,
-            progress,
+            &mut |bytes, path| {
+                let display = path
+                    .strip_prefix(anchored(&stage.fd))
+                    .ok()
+                    .map(|relative| stage.named.join(relative));
+                progress(bytes, display.as_deref().unwrap_or(path))
+            },
         )?;
         verify_copy_with_policy(&snapshot, &copied, moving)?;
+        if copied.metadata.is_file() {
+            if stage.payload.is_none() {
+                stage.payload = Some(File::from(rustix::fs::openat(
+                    &stage.fd,
+                    "payload",
+                    OFlags::PATH | OFlags::NOFOLLOW,
+                    rustix::fs::Mode::empty(),
+                )?));
+            }
+            if !same_metadata(
+                &copied.metadata,
+                &stage.payload.as_ref().unwrap().metadata()?,
+                true,
+            ) {
+                return Err(changed());
+            }
+        }
         let metadata_warning = !metadata_copied_exactly(&snapshot, &copied);
         verify_source(
             &snapshot,
@@ -880,11 +916,14 @@ pub(crate) fn transfer_checkpointed(
     };
     observe!(Event::Verified {
         source: &snapshot.metadata,
-        payload: Some(&staged),
+        payload: Some(&stage.fd),
         digest,
         new_name: matches!(choice, PublishChoice::New)
     })
     .map_err(failure)?;
+    stage.check().map_err(failure)?;
+    let link_pinned =
+        force_staging && matches!(choice, PublishChoice::New) && stage.payload.is_some();
     let mut previous = None;
     let published = match choice {
         PublishChoice::KeepBoth => before_publish(true).and_then(|()| {
@@ -897,6 +936,23 @@ pub(crate) fn transfer_checkpointed(
             .map(|(name, _)| name)
         }),
         PublishChoice::New => before_publish(true).and_then(|()| {
+            stage.check()?;
+            if let Some(pin) = stage.payload.as_ref() {
+                if !same_identity(&pin.metadata()?, &fs::symlink_metadata(&staged)?) {
+                    return Err(changed());
+                }
+                if link_pinned {
+                    observe!(Event::Linking)?;
+                    rustix::fs::linkat(
+                        rustix::fs::CWD,
+                        anchored(pin),
+                        &destination_parent,
+                        name,
+                        rustix::fs::AtFlags::SYMLINK_FOLLOW,
+                    )?;
+                    return Ok(name.to_owned());
+                }
+            }
             rustix::fs::renameat_with(
                 rustix::fs::CWD,
                 &staged,
@@ -966,6 +1022,18 @@ pub(crate) fn transfer_checkpointed(
             format!("La copia existe, pero no se pudo sincronizar la carpeta de destino: {e}")
         })?;
         observe!(Event::Published(&published_path)).map_err(|e| e.to_string())?;
+        if !same_identity(
+            &staged_identity,
+            &fs::symlink_metadata(anchored(&destination_parent).join(&published_name))
+                .map_err(|e| e.to_string())?,
+        ) {
+            return Err(
+                "El destino cambió durante la publicación. Revisa ambas ubicaciones".into(),
+            );
+        }
+        if link_pinned && !stage.discard_payload().map_err(|e| e.to_string())? {
+            return Err("Se conservó el temporal para revisar la publicación".into());
+        }
         // Cancellation after publication keeps the original and records the
         // existing result so retry cannot publish this item a second time.
         progress(0, source)
@@ -978,7 +1046,22 @@ pub(crate) fn transfer_checkpointed(
                 &snapshot,
                 &published_path,
                 |path| observe!(Event::Retiring(path)),
-                || {
+                |retired| {
+                    if force_staging && snapshot.metadata.is_file() {
+                        crate::automation::writers::check_retirement(retired)?;
+                    }
+                    if journaled {
+                        for (fd, path) in [
+                            (&source_parent, source.parent().unwrap()),
+                            (&destination_parent, destination),
+                        ] {
+                            if !journal::Identity::fd(fd)?
+                                .directory_matches(&journal::Identity::fd(&journal::folder(path)?)?)
+                            {
+                                return Err(changed());
+                            }
+                        }
+                    }
                     let output = anchored(&destination_parent).join(&published_name);
                     let metadata = fs::symlink_metadata(&output)?;
                     if !same_identity(&metadata, &staged_identity) {
@@ -1046,17 +1129,75 @@ fn rename_managed(
     ))
 }
 
+/// The stage descriptor stays open through publication. Never recursively remove
+/// a directory by its old name: another process may have reused that name.
+struct ManagedStage {
+    fd: File,
+    payload: Option<File>,
+    named: PathBuf,
+    keep: bool,
+}
+impl ManagedStage {
+    fn new(parent: &File, prefix: &str) -> io::Result<Self> {
+        let named = tempfile::Builder::new()
+            .prefix(prefix)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(anchored(parent))?
+            .keep();
+        let fd = directory(&named)?;
+        let stage = Self {
+            fd,
+            named,
+            keep: false,
+            payload: None,
+        };
+        stage.check()?;
+        Ok(stage)
+    }
+    fn check(&self) -> io::Result<()> {
+        if same_identity(&self.fd.metadata()?, &fs::symlink_metadata(&self.named)?) {
+            Ok(())
+        } else {
+            Err(changed())
+        }
+    }
+    fn discard_payload(&self) -> io::Result<bool> {
+        let Some(pin) = &self.payload else {
+            return Ok(false);
+        };
+        let relative = anchored(&self.fd).join("payload");
+        let actual = fs::symlink_metadata(relative)?;
+        if !actual.is_file() || !same_identity(&pin.metadata()?, &actual) {
+            return Ok(false);
+        }
+        rustix::fs::unlinkat(&self.fd, "payload", rustix::fs::AtFlags::empty())?;
+        self.fd.sync_all()?;
+        Ok(true)
+    }
+    fn keep(mut self) -> PathBuf {
+        self.keep = true;
+        self.named.clone()
+    }
+}
+impl Drop for ManagedStage {
+    fn drop(&mut self) {
+        if !self.keep && self.check().is_ok() {
+            let _ = fs::remove_dir(&self.named);
+        }
+    }
+}
 fn cleanup_transfer_failure(
-    stage: tempfile::TempDir,
+    stage: ManagedStage,
     staged: &Path,
     destination: &Path,
     error: io::Error,
 ) -> TransferFailure {
-    if fs::symlink_metadata(staged).is_ok() {
-        if let Err(cleanup) = cleanup_owned_tree(staged) {
-            let retained = stage.keep();
-            return TransferFailure::from(format!("Transferencia detenida: {error}; origen conservado. Copia parcial en {}: {cleanup}", destination.join(retained.file_name().unwrap()).display()));
-        }
+    if fs::symlink_metadata(staged).is_ok() && !stage.discard_payload().unwrap_or(false) {
+        let retained = stage.keep();
+        return TransferFailure::from(format!(
+            "Transferencia detenida: {error}. Origen conservado. Revisa la salida parcial en {}",
+            destination.join(retained.file_name().unwrap()).display()
+        ));
     }
     TransferFailure::from(format!(
         "No se completó la transferencia; origen conservado: {error}"
@@ -1070,30 +1211,26 @@ fn retire_source(
     expected: &Snapshot,
     destination: &Path,
     mut retirement_ready: impl FnMut(&Path) -> io::Result<()>,
-    verify_destination: impl FnOnce() -> io::Result<()>,
+    verify_destination: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<(), String> {
     // Keep a changed or partially removed original in an explicit recovery path;
     // never let TempDir's destructor remove source data after a cleanup failure.
-    let retirement = tempfile::Builder::new()
-        .prefix(".fluent-retained-")
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .tempdir_in(anchored(parent))
-        .map_err(|e| {
-            format!(
-                "La copia verificada está en {}; el origen se conservó en {}: {e}",
-                destination.display(),
-                original.display()
-            )
-        })?;
+    let retirement = ManagedStage::new(parent, ".fluent-retained-").map_err(|e| {
+        format!(
+            "La copia verificada está en {}; el origen se conservó en {}: {e}",
+            destination.display(),
+            original.display()
+        )
+    })?;
     parent
         .sync_all()
-        .and_then(|()| retirement_ready(retirement.path()))
+        .and_then(|()| retirement_ready(&retirement.named))
         .map_err(|e| e.to_string())?;
-    let retired = retirement.path().join("source");
+    let retired = anchored(&retirement.fd).join("source");
     let recovery = original
         .parent()
         .unwrap()
-        .join(retirement.path().file_name().unwrap())
+        .join(retirement.named.file_name().unwrap())
         .join("source");
     if let Err(error) = rustix::fs::renameat_with(
         rustix::fs::CWD,
@@ -1107,7 +1244,11 @@ fn retire_source(
             destination.display()
         ));
     }
-    let retirement_directory = retirement.keep();
+    let retirement_directory = &retirement.named;
+    #[cfg(test)]
+    if std::env::var("TANATL_TEST_CRASH_AT").as_deref() == Ok("RetirementGap") {
+        std::process::exit(83);
+    }
     let mut deletion_started = false;
     let mut original_removed = false;
     let cleanup = (|| -> io::Result<()> {
@@ -1116,11 +1257,15 @@ fn retire_source(
             &capture(&retired, expected.metadata.dev(), None, 0)?,
             true,
         )?;
-        verify_destination()?;
+        verify_destination(&retired)?;
+        retirement.check()?;
+        retirement.fd.sync_all()?;
+        parent.sync_all()?;
         deletion_started = true;
         remove_snapshot(&retired, expected, true)?;
         original_removed = true;
-        fs::remove_dir(&retirement_directory)?;
+        retirement.check()?;
+        fs::remove_dir(retirement_directory)?;
         parent.sync_all()
     })();
     cleanup.map_err(|error| {
@@ -1133,7 +1278,7 @@ fn retire_source(
             .and_then(|actual| verify_source(expected, &actual, true)).is_ok();
         let restored = complete && rustix::fs::renameat_with(rustix::fs::CWD, &retired,
             rustix::fs::CWD, source_path, RenameFlags::NOREPLACE).is_ok();
-        if restored { let _ = fs::remove_dir(&retirement_directory); }
+        if restored { let _ = parent.sync_all(); }
         format!("La copia verificada está en {}. No se pudo retirar completamente el origen: {error}. Datos restantes del origen: {}. El retiro puede ser parcial; revisa ambas ubicaciones.", destination.display(), if restored { original } else { &recovery }.display())
     })
 }
@@ -1354,6 +1499,46 @@ mod tests {
         }
         Some(other)
     }
+    #[test]
+    fn swapped_staging_directory_never_redirects_io_or_recursively_removes_other_files() {
+        use crate::transfers::journal::Event;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let source = root.join("source");
+        let dst = root.join("out");
+        fs::write(&source, b"chosen").unwrap();
+        fs::create_dir(&dst).unwrap();
+        let mut replacement = None;
+        let mut swap = |event: Event<'_>| -> io::Result<()> {
+            if let Event::Stage(name, _) = event {
+                let visible = dst.join(name.file_name().unwrap());
+                fs::rename(&visible, root.join("original-stage"))?;
+                fs::create_dir(&visible)?;
+                fs::write(visible.join("personal"), b"keep me")?;
+                replacement = Some(visible);
+            }
+            Ok(())
+        };
+        let res = transfer_checkpointed(
+            &source,
+            &dst,
+            source.file_name().unwrap(),
+            false,
+            PublishChoice::New,
+            &mut |_, _| Ok(()),
+            &mut |_| Ok(()),
+            None,
+            true,
+            Some(&mut swap),
+        );
+        assert!(res.is_err());
+        assert_eq!(
+            fs::read(replacement.unwrap().join("personal")).unwrap(),
+            b"keep me"
+        );
+        assert!(source.exists() && !dst.join("source").exists());
+    }
+
     #[test]
     fn managed_cancel_mid_chunk_rolls_back_and_never_retires_source() {
         let root = tempfile::tempdir().unwrap();
@@ -1910,7 +2095,7 @@ mod tests {
             &expected,
             &destination.join("file.txt"),
             |_| Ok(()),
-            || Ok(()),
+            |_| Ok(()),
         )
         .unwrap_err();
         assert!(error.contains("Los datos cambiaron"), "{error}");

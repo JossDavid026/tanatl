@@ -239,11 +239,21 @@ mod tests {
                 assert!(
                     deadline.saturating_duration_since(Instant::now()) > Duration::from_secs(58)
                 );
-                active
-                    .wake
-                    .schedule(id.as_u64().unwrap(), Instant::now() + QUIET);
+                if std::env::var_os("TANATL_QA_REAL_INTERVAL").is_none() {
+                    active
+                        .wake
+                        .schedule(id.as_u64().unwrap(), Instant::now() + QUIET);
+                }
             }
-            let limit = Instant::now() + Duration::from_secs(45);
+            let limit = Instant::now()
+                + Duration::from_secs(
+                    if mode == "scheduled" && std::env::var_os("TANATL_QA_REAL_INTERVAL").is_some()
+                    {
+                        100
+                    } else {
+                        45
+                    },
+                );
             loop {
                 let runs = core.call("automationList", json!([])).unwrap();
                 if runs["runs"]
