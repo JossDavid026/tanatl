@@ -1,6 +1,9 @@
 //! A private destination-side prefix for large individual copies. A checkpoint
 //! lives until verification starts, cancellation, or explicit discard.
-use crate::storage;
+use crate::{
+    storage,
+    transfers::journal::{self, Identity},
+};
 use serde_json::{json, Value};
 use std::{
     fs::{self, File, OpenOptions},
@@ -35,15 +38,17 @@ impl Checkpoint<'_> {
         if record["destination"].as_str().map(Path::new) != Some(destination) {
             return Err(io::Error::other("El destino del parcial cambió"));
         }
+        if record["version"] != 2 {
+            return Err(io::Error::other(
+                "Parcial antiguo sin identidad comprobable; revisa su ubicación",
+            ));
+        }
+        let expected: Identity =
+            serde_json::from_value(record["folderIdentity"].clone()).map_err(io::Error::other)?;
         let path = destination.join(name);
-        let fd = OpenOptions::new()
-            .read(true)
-            .custom_flags(
-                (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits() as i32,
-            )
-            .open(&path)?;
+        let fd = crate::search::open_subdirectory(&journal::folder(destination)?, Path::new(name))?;
         let m = fd.metadata()?;
-        if record["inode"].as_u64() != Some(m.ino())
+        if !expected.directory_matches(&Identity::fd(&fd)?)
             || m.uid() != rustix::process::geteuid().as_raw()
             || m.mode() & 0o077 != 0
         {
@@ -62,6 +67,16 @@ impl Checkpoint<'_> {
         match self.open(&record, destination) {
             Ok((fd, path)) => {
                 let payload = PathBuf::from(format!("/proc/self/fd/{}/data", fd.as_raw_fd()));
+                if let Ok(id) = Identity::at(&fd, "data".as_ref()) {
+                    let expected: Identity =
+                        serde_json::from_value(record["payloadIdentity"].clone())
+                            .map_err(io::Error::other)?;
+                    if !expected.object(&id) {
+                        return Err(io::Error::other(
+                            "Contenido parcial sustituido; se conservó la entrada",
+                        ));
+                    }
+                }
                 if let Err(e) = fs::remove_file(payload) {
                     if e.kind() != io::ErrorKind::NotFound {
                         return Err(e);
@@ -72,7 +87,8 @@ impl Checkpoint<'_> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        fs::remove_file(self.record_path())
+        fs::remove_file(self.record_path())?;
+        File::open(self.dir)?.sync_all()
     }
 
     pub fn stage(
@@ -107,7 +123,12 @@ impl Checkpoint<'_> {
             if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o077 != 0 {
                 return Ok(false);
             }
-            record = json!({"source":signature,"destination":destination,"directory":directory.path().file_name().unwrap().to_str(),"inode":m.ino()});
+            let data = File::create_new(directory.path().join("data"))?;
+            data.sync_all()?;
+            let folder = crate::search::open_directory(directory.path())?;
+            folder.sync_all()?;
+            journal::folder(destination)?.sync_all()?;
+            record = json!({"version":2,"folderIdentity":Identity::fd(&folder)?,"payloadIdentity":Identity::fd(&data)?,"source":signature,"destination":destination,"directory":directory.path().file_name().unwrap().to_str(),"inode":m.ino()});
             storage::save(self.dir, &self.key(), &record).map_err(io::Error::other)?;
             let _ = directory.keep();
         }
@@ -115,7 +136,6 @@ impl Checkpoint<'_> {
         let partial = PathBuf::from(format!("/proc/self/fd/{}/data", folder.as_raw_fd()));
         let mut output = OpenOptions::new()
             .write(true)
-            .create(true)
             .truncate(false)
             .mode(0o600)
             .custom_flags(
@@ -123,7 +143,13 @@ impl Checkpoint<'_> {
             )
             .open(&partial)?;
         let m = output.metadata()?;
-        if !m.is_file() || m.nlink() != 1 || m.len() > meta.len() {
+        let expected: Identity =
+            serde_json::from_value(record["payloadIdentity"].clone()).map_err(io::Error::other)?;
+        if !expected.object(&Identity::fd(&output)?)
+            || !m.is_file()
+            || m.nlink() != 1
+            || m.len() > meta.len()
+        {
             return Err(io::Error::other(
                 "El parcial cambió durante la transferencia",
             ));

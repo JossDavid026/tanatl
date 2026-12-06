@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const activeStates = new Set(['queued', 'planning', 'running', 'conflict']);
-  const labels = {saved:'Pendiente de reanudar',queued:'En cola', planning:'Calculando tamaño', running:'Transfiriendo', conflict:'Elige qué hacer', completed:'Completada', failed:'No se pudo completar', cancelled:'Cancelada'};
+  const labels = {review:'Requiere intervención',saved:'Pendiente de reanudar',queued:'En cola', planning:'Calculando tamaño', running:'Transfiriendo', conflict:'Elige qué hacer', completed:'Completada', failed:'No se pudo completar', cancelled:'Cancelada'};
   const taskNames={automationPreview:'Simular regla',search:'Búsqueda',hash:'SHA-256',compare:'Comparación de carpetas',storage:'Uso de almacenamiento',duplicates:'Archivos duplicados',indexBuild:'Crear índice',indexRefresh:'Actualizar índice',indexRemove:'Quitar índice',convert:'Conversión de archivos',conversionCheck:'Comprobar motor multimedia',visualCompare:'Comparación visual'};
   let tasks=[],refreshPending=false, panelHost=null;
   let recoveryErrors=[],jobs = [], timer = null, polling = null, panel = null, opened = false, closing = false;
@@ -122,7 +122,7 @@
     if (toggle) {
       toggle.textContent = active.length ? `Tareas (${active.length})` : 'Tareas';
       toggle.setAttribute('aria-expanded', String(opened));
-      toggle.classList.toggle('needs-attention', [...jobs,...tasks].some(job => job.state === 'conflict' || job.state === 'failed'));
+      toggle.classList.toggle('needs-attention', [...jobs,...tasks].some(job => job.state === 'conflict' || job.state === 'failed' || job.state === 'review'));
     }
     if (!opened) return;
     ensurePanel();
@@ -162,7 +162,7 @@
       if (['planning','running','queued'].includes(job.state)&&job.canCancel!==false)actions.append(button(job.paused?'Reanudar':'Pausar', 'pause-'+job.id,()=>action(job.paused?'transferResume':'transferPause',job.id)));
       if(job.state==='saved')actions.append(button('Reanudar pendientes','retry-'+job.id,()=>action('transferRetry',job.id)),button('Descartar','discard-'+job.id,()=>action('transferCancel',job.id)));
       if (activeStates.has(job.state)) {const cancel = button('Cancelar', `cancel-${job.id}`, () => action('transferCancel', job.id));cancel.disabled = job.canCancel === false;actions.append(cancel);}
-      if(job.state==='failed')actions.append(button('Descartar pendientes','discard-'+job.id,()=>action('transferCancel',job.id)));
+      if(job.state==='failed'||job.state==='review')actions.append(button('Descartar pendientes','discard-'+job.id,()=>action('transferCancel',job.id)));
       if ((job.state === 'failed' || job.state === 'cancelled') && job.canRetry !== false) actions.append(button('Reintentar pendientes', `retry-${job.id}`, () => action('transferRetry', job.id)));
       card.append(actions); list.append(card);
     }

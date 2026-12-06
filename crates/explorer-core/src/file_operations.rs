@@ -543,6 +543,7 @@ fn transfer_with_checkpoint(
     let destination_path = anchored(&destination_parent);
     let stage = tempfile::Builder::new()
         .prefix(".fluent-transfer-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in(&destination_path)
         .map_err(|e| e.to_string())?;
     let staged = stage.path().join("payload");
@@ -602,7 +603,24 @@ fn transfer_with_checkpoint(
         )
     })?;
     if moving {
-        retire_source(&source_path, &source_parent, source, &snapshot, &published)?;
+        retire_source(
+            &source_path,
+            &source_parent,
+            source,
+            &snapshot,
+            &published,
+            |_| Ok(()),
+            || {
+                let m = fs::symlink_metadata(anchored(&destination_parent).join(&published_name))?;
+                let actual = capture(
+                    &anchored(&destination_parent).join(&published_name),
+                    m.dev(),
+                    None,
+                    0,
+                )?;
+                verify_copy_with_policy(&snapshot, &actual, true)
+            },
+        )?;
     }
     let mut result = if number == 0 {
         json!({"ok":1,"action":if moving {"moved"} else {"copied"}})
@@ -697,6 +715,7 @@ pub(crate) fn transfer_named(
         progress,
         before_publish,
         None,
+        None,
     )
 }
 
@@ -710,27 +729,63 @@ pub(crate) fn transfer_checkpointed(
     progress: &mut ProgressCallback<'_>,
     before_publish: &mut dyn FnMut(bool) -> io::Result<()>,
     checkpoint: Option<&crate::partial_copy::Checkpoint>,
+    mut observer: Option<&mut crate::transfers::journal::Observer<'_>>,
 ) -> Result<Value, TransferFailure> {
     let failure = |error: io::Error| {
         TransferFailure::from(format!(
             "No se completó la transferencia; se conservó el origen: {error}"
         ))
     };
-    let source_parent =
-        directory(source.parent().ok_or_else(|| {
-            TransferFailure::from("El origen no tiene carpeta padre".to_string())
-        })?)
-        .map_err(failure)?;
-    let destination_parent = directory(destination).map_err(failure)?;
+    use crate::transfers::journal::{self, Event};
+    let journaled = observer.is_some();
+    macro_rules! observe {
+        ($event:expr) => {
+            match observer.as_deref_mut() {
+                Some(f) => f($event),
+                None => Ok(()),
+            }
+        };
+    }
+    let open = if journaled {
+        journal::folder
+    } else {
+        directory
+    };
+    let source_parent = open(
+        source
+            .parent()
+            .ok_or_else(|| failure(io::Error::other("Origen sin carpeta")))?,
+    )
+    .map_err(failure)?;
+    let destination_parent = open(destination).map_err(failure)?;
+    observe!(Event::Opened(&source_parent, &destination_parent)).map_err(failure)?;
     let source_name = source.file_name().ok_or_else(|| {
         TransferFailure::from("No se puede transferir la raíz del sistema".to_string())
     })?;
     let selected = anchored(&source_parent).join(source_name);
     let target = anchored(&destination_parent).join(name);
     if moving && !matches!(&choice, PublishChoice::Replace(_)) {
-        let metadata = fs::symlink_metadata(&selected).map_err(failure)?;
+        let pinned = File::from(
+            rustix::fs::openat(
+                &source_parent,
+                source_name,
+                rustix::fs::OFlags::PATH
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .map_err(|e| failure(e.into()))?,
+        );
+        let metadata = pinned.metadata().map_err(failure)?;
         progress(0, source).map_err(failure)?;
         before_publish(true).map_err(failure)?;
+        observe!(Event::Verified {
+            source: &metadata,
+            payload: None,
+            digest: None,
+            new_name: false
+        })
+        .map_err(failure)?;
         match rename_managed(
             &selected,
             &destination_parent,
@@ -739,7 +794,21 @@ pub(crate) fn transfer_checkpointed(
             matches!(&choice, PublishChoice::KeepBoth),
         ) {
             Ok(Some(published_name)) => {
-                let published_path = destination.join(published_name);
+                let published_path = destination.join(&published_name);
+                if !fs::symlink_metadata(anchored(&destination_parent).join(&published_name))
+                    .is_ok_and(|m| same_identity(&m, &metadata))
+                {
+                    return Err(TransferFailure {
+                        message: format!(
+                            "El nombre cambió durante el movimiento. Revisa {} y {}",
+                            source.display(),
+                            published_path.display()
+                        ),
+                        published: Some(
+                            json!({"source":source,"target":published_path,"action":"review"}),
+                        ),
+                    });
+                }
                 let result = json!({"ok":1,"source":source,"target":published_path,"action":"moved","sourceRetained":false});
                 if let Err(error) = destination_parent
                     .sync_all()
@@ -747,6 +816,12 @@ pub(crate) fn transfer_checkpointed(
                 {
                     return Err(TransferFailure { message:format!("El archivo ya se movió a {}, pero no se pudieron sincronizar las carpetas: {error}",published_path.display()), published:Some(result) });
                 }
+                observe!(Event::Published(&published_path))
+                    .and_then(|_| observe!(Event::Removed))
+                    .map_err(|e| TransferFailure {
+                        message: e.to_string(),
+                        published: Some(result.clone()),
+                    })?;
                 return Ok(result);
             }
             Ok(None) => before_publish(false).map_err(failure)?,
@@ -755,9 +830,11 @@ pub(crate) fn transfer_checkpointed(
     }
     let stage = tempfile::Builder::new()
         .prefix(".fluent-transfer-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in(anchored(&destination_parent))
         .map_err(failure)?;
     let staged = stage.path().join("payload");
+    observe!(Event::Stage(stage.path())).map_err(failure)?;
     let prepared = (|| -> io::Result<(Snapshot, bool)> {
         let metadata = fs::symlink_metadata(&selected)?;
         let resumed = match checkpoint {
@@ -795,6 +872,17 @@ pub(crate) fn transfer_checkpointed(
         Err(error) => return Err(cleanup_transfer_failure(stage, &staged, destination, error)),
     };
     let staged_identity = fs::symlink_metadata(&staged).map_err(failure)?;
+    let digest = match &snapshot.kind {
+        Kind::File(hash) => Some(*hash),
+        _ => None,
+    };
+    observe!(Event::Verified {
+        source: &snapshot.metadata,
+        payload: Some(&staged),
+        digest,
+        new_name: matches!(choice, PublishChoice::New)
+    })
+    .map_err(failure)?;
     let mut previous = None;
     let published = match choice {
         PublishChoice::KeepBoth => before_publish(true).and_then(|()| {
@@ -875,6 +963,7 @@ pub(crate) fn transfer_checkpointed(
         destination_parent.sync_all().map_err(|e| {
             format!("La copia existe, pero no se pudo sincronizar la carpeta de destino: {e}")
         })?;
+        observe!(Event::Published(&published_path)).map_err(|e| e.to_string())?;
         // Cancellation after publication keeps the original and records the
         // existing result so retry cannot publish this item a second time.
         progress(0, source)
@@ -886,7 +975,18 @@ pub(crate) fn transfer_checkpointed(
                 source,
                 &snapshot,
                 &published_path,
+                |path| observe!(Event::Retiring(path)),
+                || {
+                    let output = anchored(&destination_parent).join(&published_name);
+                    let metadata = fs::symlink_metadata(&output)?;
+                    if !same_identity(&metadata, &staged_identity) {
+                        return Err(changed());
+                    }
+                    let actual = capture(&output, metadata.dev(), None, 0)?;
+                    verify_copy_with_policy(&snapshot, &actual, true)
+                },
             )?;
+            observe!(Event::Removed).map_err(|e| e.to_string())?;
         }
         Ok(())
     })();
@@ -967,11 +1067,14 @@ fn retire_source(
     original: &Path,
     expected: &Snapshot,
     destination: &Path,
+    mut retirement_ready: impl FnMut(&Path) -> io::Result<()>,
+    verify_destination: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), String> {
     // Keep a changed or partially removed original in an explicit recovery path;
     // never let TempDir's destructor remove source data after a cleanup failure.
     let retirement = tempfile::Builder::new()
         .prefix(".fluent-retained-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in(anchored(parent))
         .map_err(|e| {
             format!(
@@ -980,6 +1083,10 @@ fn retire_source(
                 original.display()
             )
         })?;
+    parent
+        .sync_all()
+        .and_then(|()| retirement_ready(retirement.path()))
+        .map_err(|e| e.to_string())?;
     let retired = retirement.path().join("source");
     let recovery = original
         .parent()
@@ -1007,6 +1114,7 @@ fn retire_source(
             &capture(&retired, expected.metadata.dev(), None, 0)?,
             true,
         )?;
+        verify_destination()?;
         deletion_started = true;
         remove_snapshot(&retired, expected, true)?;
         original_removed = true;
@@ -1799,6 +1907,8 @@ mod tests {
             &source,
             &expected,
             &destination.join("file.txt"),
+            |_| Ok(()),
+            || Ok(()),
         )
         .unwrap_err();
         assert!(error.contains("Los datos cambiaron"), "{error}");
