@@ -884,6 +884,14 @@
       clickTool('Cerrar');
       await waitFor(()=>!document.querySelector('.file-tools-dialog'),'close productivity tool');
     };
+    await PowerTools.open(productDir);clickTool('Administrador de conexiones');
+    await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Crear perfil SFTP, NFS o WebDAV'),'connections dashboard');
+    clickTool('Crear perfil SFTP, NFS o WebDAV');
+    const setting=label=>[...document.querySelectorAll('.file-tools-fields label')].find(n=>n.firstChild.textContent.trim()===label)?.querySelector('input,select');
+    setting('Protocolo').value='davs';setting('Protocolo').dispatchEvent(new Event('change'));setting('Nombre').value='WebDAV sintético';setting('Servidor').value='qa.invalid';
+    clickTool('Guardar perfil');await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('WebDAV sintético'),'saved connection');
+    check('Connection manager saves chosen profiles without contacting the host',(await api.desktopTool('connectionList',productDir)).profiles.some(x=>x.profile.host==='qa.invalid'&&!x.mountPath));
+    await visualClose();
     const gitFixture=root+'/repositorio de prueba';
     if((await api.stat(gitFixture+'/.git')).ok===1){
       await nav(gitFixture);await PowerTools.open(gitFixture);clickTool('Panel Git');

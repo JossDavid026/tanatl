@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod automation;
 mod clipboard;
 mod cloud;
+pub mod connections;
 pub mod conversion;
 mod desktop_tools;
 mod devices;

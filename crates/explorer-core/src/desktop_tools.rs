@@ -54,13 +54,16 @@ fn preference(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
 fn run(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     let mode = string_arg(args, 0)?;
     if mode == "nfs" {
-        return mount_nfs(string_arg(args, 1)?);
+        return mount_system(string_arg(args, 1)?, "nfs", None);
     }
     let path = Path::new(string_arg(args, 1)?);
     if !path.is_absolute() {
         return Err("Selecciona una ruta absoluta".into());
     }
     match mode {
+        "connectionList" | "connectionSave" | "connectionRemove" | "connectionMount" => {
+            crate::connections::profile_call(core, mode, args.get(2).unwrap_or(&Value::Null))
+        }
         "git" => crate::git::short_status(path),
         "gitPanel" => crate::git::panel(
             core,
@@ -203,36 +206,57 @@ fn run(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     }
 }
 
-fn mount_nfs(address: &str) -> Result<Value, String> {
+pub(crate) fn mount_system(
+    address: &str,
+    scheme: &str,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Value, String> {
     let uri = url::Url::parse(address).map_err(|e| e.to_string())?;
-    if uri.scheme() != "nfs"
+    if !matches!(scheme, "nfs" | "sftp" | "davs")
+        || uri.scheme() != scheme
         || uri.host().is_none()
-        || !uri.username().is_empty()
+        || (scheme == "nfs" && !uri.username().is_empty())
         || uri.password().is_some()
         || uri.query().is_some()
         || uri.fragment().is_some()
     {
-        return Err("Usa nfs://servidor/exportación".into());
+        return Err("URI de montaje no válida".into());
     }
     let file = gio::File::for_uri(uri.as_str());
-    let mount = crate::network::gio_wait(Duration::from_secs(20), |cancel, done| {
-        file.mount_enclosing_volume(
-            gio::MountMountFlags::NONE,
-            gio::MountOperation::NONE,
-            Some(cancel),
-            done,
-        );
-    });
+    let mount =
+        crate::network::gio_wait_controlled(Duration::from_secs(20), stop, |cancel, done| {
+            file.mount_enclosing_volume(
+                gio::MountMountFlags::NONE,
+                gio::MountOperation::NONE,
+                Some(cancel),
+                done,
+            );
+        });
     if let Err(error) = mount {
+        if error.kind::<gio::IOErrorEnum>().is_some_and(|kind| {
+            matches!(
+                kind,
+                gio::IOErrorEnum::TimedOut
+                    | gio::IOErrorEnum::HostUnreachable
+                    | gio::IOErrorEnum::NetworkUnreachable
+                    | gio::IOErrorEnum::ConnectionRefused
+            )
+        }) {
+            return Ok(
+                json!({"ok":0,"code":"offline","error":"El servidor no respondió a la conexión."}),
+            );
+        }
         if !error.matches(gio::IOErrorEnum::AlreadyMounted) {
-            return Err(format!("No se pudo montar la exportación NFS: {error}. Comprueba que el backend NFS de GVfs esté instalado."));
+            return Err(format!(
+                "No se pudo montar el recurso {scheme} mediante GVfs: {error}"
+            ));
         }
     }
     let path = file
         .path()
         .filter(|p| p.is_dir())
-        .ok_or("GVfs no expuso la exportación como carpeta local")?;
-    Ok(json!({"path":path}))
+        .ok_or("GVfs no expuso el recurso como carpeta local")?;
+    Ok(json!({"ok":1,"path":path}))
 }
 
 #[cfg(test)]

@@ -89,6 +89,7 @@ const TOOLS: &[Tool] = &[
         "Configura los límites de la aplicación.",
         None,
     ),
+    tool("connections","Administrador de conexiones","Red","Consulta accesos, montajes, nube y dispositivos de Tailscale.",None),
     tool(
         "nfs",
         "Conectar NFS",

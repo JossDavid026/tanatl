@@ -16,10 +16,10 @@ pub(crate) fn call(
     if matches!(method, "loadCfg" | "saveCfg")
         && matches!(
             args.first().and_then(Value::as_str),
-            Some("automation-rules" | "automation-runs")
+            Some("automation-rules" | "automation-runs" | "connections-system")
         )
     {
-        return Some(Err("Utiliza el catálogo de reglas de automatización".into()));
+        return Some(Err("Utiliza el administrador de la herramienta".into()));
     }
     if matches!(method, "loadCfg" | "saveCfg")
         && args.first().and_then(Value::as_str) == Some("network-servers")

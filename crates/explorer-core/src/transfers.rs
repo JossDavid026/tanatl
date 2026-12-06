@@ -56,6 +56,7 @@ struct JobData {
     #[serde(skip)]
     mount_identity: String,
     rule_name: Option<String>,
+    rate_kib: u64,
     #[serde(skip)]
     ledger: Option<Ledger>,
     #[serde(skip)]
@@ -200,6 +201,7 @@ impl TransferManager {
                     {
                         let mut data = job.data.lock().unwrap();
                         data.recovering = true;
+                        data.rate_kib = record["rateKib"].as_u64().unwrap_or(0).min(1048576);
                         data.ledger = match record.get("version") {
                             Some(v) if v == 2 => serde_json::from_value(record["ledger"].clone())
                                 .map_err(|e| format!("Diario v2 inválido: {e}"))?,
@@ -423,6 +425,15 @@ impl TransferManager {
         );
         {
             let mut data = job.data.lock().unwrap();
+            if let Some(config) = self.shared.journal.as_ref().and_then(|p| p.parent()) {
+                data.rate_kib = crate::connections::rate(
+                    config,
+                    data.sources
+                        .iter()
+                        .cloned()
+                        .chain(std::iter::once(data.destination.clone())),
+                )?;
+            }
             data.ledger = match plan {
                 Some(plan) => {
                     if plan.items.len() != data.sources.len()
@@ -465,6 +476,7 @@ impl TransferManager {
                 id,
                 mount_identity,
                 rule_name: None,
+                rate_kib: 0,
                 ledger: None,
                 recovering: false,
                 journal_status: Phase::Prepared,
@@ -702,7 +714,7 @@ impl Job {
             json!(pending)
         };
         crate::storage::save(dir,&data.id,&json!({"version":2,"sources":sources,"finished":finished,"ledger":data.ledger,
-            "status":data.journal_status,"error":data.error,"action":data.action,"destination":data.destination,"networkMount":data.network_mount,"mountIdentity":data.mount_identity})).map(|_|())
+            "status":data.journal_status,"rateKib":data.rate_kib,"error":data.error,"action":data.action,"destination":data.destination,"networkMount":data.network_mount,"mountIdentity":data.mount_identity})).map(|_|())
     }
 }
 
@@ -1114,6 +1126,8 @@ fn run_job(job: &Job) -> Result<(), String> {
         data.phase = "copying";
         data.bytes_done
     });
+    let rate = job.data.lock().unwrap().rate_kib * 1024;
+    let mut next_byte = Instant::now();
     for source in sources {
         if job.data.lock().unwrap().completed.contains(&source) {
             continue;
@@ -1132,6 +1146,21 @@ fn run_job(job: &Job) -> Result<(), String> {
         let mut progress = |bytes: u64, path: &Path| -> io::Result<()> {
             if job.data.lock().unwrap().can_cancel {
                 pause_point(job)?;
+            }
+            if rate > 0 && bytes > 0 {
+                // Progress can include the already transferred checkpoint prefix.
+                // Limit each callback to the transfer buffer's worth of new IO.
+                let n = bytes.min(128 * 1024);
+                next_byte =
+                    next_byte.max(Instant::now()) + Duration::from_secs_f64(n as f64 / rate as f64);
+                while Instant::now() < next_byte {
+                    pause_point(job)?;
+                    thread::sleep(
+                        next_byte
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_millis(50)),
+                    );
+                }
             }
             pending = pending.saturating_add(bytes);
             if last_update.elapsed() >= Duration::from_millis(80) {

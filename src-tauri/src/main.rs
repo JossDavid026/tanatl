@@ -263,6 +263,8 @@ async fn backend_call(
                 | "visualCompare"
                 | "automationPreview"
                 | "gitOperation"
+                | "tailnet"
+                | "connectionMount"
         ) {
             return Err("Análisis desconocido".into());
         }
@@ -305,7 +307,16 @@ async fn backend_call(
                 .acquire(priority, &paths, Some(&run.cancel))
                 .and_then(|_permit| {
                     run.running();
-                    if mode == "gitOperation" {
+                    if mode == "connectionMount" {
+                        explorer_core::connections::profile_task(
+                            &core,
+                            "connectionMount",
+                            &git_options,
+                            Some(run.cancel.clone()),
+                        )
+                    } else if mode == "tailnet" {
+                        explorer_core::connections::task(&core, &git_options, &run.cancel)
+                    } else if mode == "gitOperation" {
                         explorer_core::git::operate(&core, &root, &git_options, &run.cancel)
                     } else if let Some(spec) = rule.as_ref() {
                         explorer_core::automation::simulate(

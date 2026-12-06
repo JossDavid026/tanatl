@@ -328,10 +328,10 @@ const NetworkView=(()=>{
   return {root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult,openLegacyFolder};
 })();
 
-async function showServerDialog(saved=null,onConnected=null,legacy=null){
+async function showServerDialog(saved=null,onConnected=null,legacy=null,seed=null){
   const pane=focusedPane(),tab=tabOfPane(pane);
-  showNetDlg(saved||legacy);
-  const context=serverDialog={saved,pane,tab,origin:tab.path,onConnected,legacy};
+  showNetDlg(saved||legacy||seed);
+  const context=serverDialog={saved,pane,tab,origin:tab.path,onConnected,legacy,seed};
   document.getElementById('network-title').lastChild.textContent=saved?' Editar acceso al equipo':' Conectar un equipo';
   document.querySelector('.network-modal > p').textContent=legacy
     ?'Conecta la carpeta «'+(legacy.share||legacy.name)+'». Puedes guardar su contraseña en el llavero.'
@@ -377,6 +377,7 @@ function connectServerDialog(){
       if(!valid())return;
       if(!result?.ok)return showNetFail(result);
       if(loc.wallet&&loc.pass)netMsg('Guardando la contraseña en el llavero del escritorio…');
+      if(context.seed?.tailnet)loc.tailnet=context.seed.tailnet;
       const r=await api.netServerSave(loc);if(!valid())return;if(!r?.ok)return showNetFail(r);
       if(!context.legacy)NetworkView.rememberResult(r.server,result);
       await NetworkView.reload();if(!valid())return;clsMod();

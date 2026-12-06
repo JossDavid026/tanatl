@@ -242,6 +242,13 @@ pub(crate) fn gio_wait<T: 'static>(
     timeout: Duration,
     start: impl FnOnce(&gio::Cancellable, Box<dyn FnOnce(Result<T, glib::Error>)>),
 ) -> Result<T, glib::Error> {
+    gio_wait_controlled(timeout, None, start)
+}
+pub(crate) fn gio_wait_controlled<T: 'static>(
+    timeout: Duration,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    start: impl FnOnce(&gio::Cancellable, Box<dyn FnOnce(Result<T, glib::Error>)>),
+) -> Result<T, glib::Error> {
     let context = glib::MainContext::new();
     context
         .with_thread_default(|| {
@@ -259,6 +266,24 @@ pub(crate) fn gio_wait<T: 'static>(
                 },
             );
             timer.attach(Some(&context));
+            let cancellation = stop.map(|flag| {
+                let token = cancellable.clone();
+                let source = glib::source::timeout_source_new(
+                    Duration::from_millis(100),
+                    None,
+                    glib::Priority::DEFAULT,
+                    move || {
+                        if flag.load(std::sync::atomic::Ordering::Acquire) {
+                            token.cancel();
+                            glib::ControlFlow::Break
+                        } else {
+                            glib::ControlFlow::Continue
+                        }
+                    },
+                );
+                source.attach(Some(&context));
+                source
+            });
             let finish_loop = main_loop.clone();
             let finish_result = result.clone();
             start(
@@ -272,6 +297,9 @@ pub(crate) fn gio_wait<T: 'static>(
                 main_loop.run();
             }
             timer.destroy();
+            if let Some(source) = cancellation {
+                source.destroy();
+            }
             let answer = result.borrow_mut().take().expect("GIO completion callback");
             answer
         })
@@ -600,10 +628,20 @@ fn gvfs_entry(name: &str, path: &Path) -> Option<Value> {
         .or_else(|| fields.get("host"))
         .cloned()
         .unwrap_or_default();
+    let tls = kind == "davs" || (kind == "dav" && fields.get("ssl").is_some_and(|s| s == "true"));
+    let default_port = match kind {
+        "sftp" => 22,
+        "nfs" => 2049,
+        "davs" => 443,
+        "dav" if tls => 443,
+        "dav" => 80,
+        "afp-volume" => 548,
+        _ => 445,
+    };
     let share = fields.get("share").cloned().unwrap_or_default();
     let user = fields.get("user").cloned().unwrap_or_default();
     Some(
-        json!({"name":name,"path":path,"mountPath":path,"type":if kind=="smb-share" {"smb"} else {kind},"host":host,"share":share,"user":user,"port":fields.get("port").and_then(|v|v.parse::<u16>().ok()).unwrap_or(445),"status":"mounted","canUnmount":kind=="smb-share"}),
+        json!({"name":name,"path":path,"mountPath":path,"type":if kind=="smb-share" {"smb"} else if tls {"davs"} else {kind},"host":host,"share":share,"user":user,"port":fields.get("port").and_then(|v|v.parse::<u16>().ok()).unwrap_or(default_port),"status":"mounted","canUnmount":kind=="smb-share"}),
     )
 }
 

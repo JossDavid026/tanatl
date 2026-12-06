@@ -36,6 +36,13 @@ struct Server {
     wallet: bool,
     policy: String,
     #[serde(default)]
+    favorite: bool,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    tailnet: Option<String>,
+
+    #[serde(default)]
     recent: Vec<String>,
     #[serde(default)]
     pins: Vec<FolderPin>,
@@ -137,6 +144,9 @@ fn profile(v: &Value) -> Result<Server, String> {
         identity: identity.into(),
         wallet: v["wallet"] == true,
         policy: policy(v["policy"].as_str().unwrap_or("open"))?,
+        favorite: false,
+        tags: vec![],
+        tailnet: None,
         recent: vec![],
         pins: vec![],
     })
@@ -317,6 +327,7 @@ pub(crate) fn call(
         method,
         "netServers"
             | "netServerSave"
+            | "netServerDetails"
             | "netServerOpen"
             | "netPinSet"
             | "netFolderOpen"
@@ -333,6 +344,8 @@ pub(crate) fn call(
         if method == "netServerSave" {
             let v = args.first().ok_or("Falta el servidor.")?;
             let mut s = profile(v)?;
+            let peer = crate::connections::node_id(&v["tailnet"])?;
+            s.tailnet = peer.clone();
             let pass = v["pass"].as_str().unwrap_or("");
             if pass.len() > 4096 || pass.chars().any(char::is_control) {
                 return Err("Contraseña inválida.".into());
@@ -358,6 +371,9 @@ pub(crate) fn call(
             }
             update(core, |all| {
                 if let Some(existing) = all.iter_mut().find(|p| p.id == s.id) {
+                    s.favorite = existing.favorite;
+                    s.tags = existing.tags.clone();
+                    s.tailnet = peer.clone().or_else(|| existing.tailnet.clone());
                     s.recent = existing.recent.clone();
                     s.pins = existing.pins.clone();
                     *existing = s.clone()
@@ -380,6 +396,25 @@ pub(crate) fn call(
         }
         let id = crate::string_arg(args, 0)?;
         let s = get(core, id)?;
+        if method == "netServerDetails" {
+            let options = args.get(1).ok_or("Faltan las preferencias del equipo")?;
+            let tags = crate::connections::tags(&options["tags"])?;
+            let favorite = options["favorite"]
+                .as_bool()
+                .ok_or("Preferencia de favorito inválida")?;
+            let node = crate::connections::node_id(&options["tailnet"])?;
+            update(core, |all| {
+                let server = all
+                    .iter_mut()
+                    .find(|s| s.id == id)
+                    .ok_or("El equipo ya no está guardado")?;
+                server.tags = tags;
+                server.favorite = favorite;
+                server.tailnet = node;
+                Ok(())
+            })?;
+            return Ok(json!({"ok":1}));
+        }
         if matches!(method, "netPinSet" | "netFolderOpen") {
             let pin = FolderPin::parse(&s, args.get(1).ok_or("Falta la carpeta.")?)?;
             if method == "netPinSet" {

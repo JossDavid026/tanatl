@@ -134,6 +134,10 @@
       convert,
       visualCompare: () => visualCompare(selection),
       git,
+      connections:async()=>{
+        const active=current(),panel=await import('./connections.js');
+        if(active())return panel.show(context,root);
+      },
       workspaces,
       performance,
       automation: async () => {
