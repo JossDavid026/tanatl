@@ -6,6 +6,12 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
+## Centro de tareas y herramientas
+
+Abre **Tareas** en la barra de estado para ver las copias, movimientos, búsquedas, cálculos SHA-256, análisis de carpetas e índices de todas las ventanas. Las búsquedas muestran entradas revisadas y coincidencias. Las huellas muestran los bytes leídos y el resultado. Puedes cancelar desde otra ventana. En las transferencias también puedes pausar, resolver conflictos y reanudar pendientes. **Ver tareas** permite consultar el centro desde un análisis abierto. Con **Continuar en segundo plano** puedes cerrar el diálogo de SHA-256 o de creación de índice y seguir navegando.
+
+En **Herramientas → Administrar herramientas** puedes consultar qué hace cada herramienta y elegir cuáles aparecen en el menú de carpeta y de selección. Los cambios se comparten entre ventanas y se conservan al reiniciar. El catálogo indica si están instalados Git, Forge Code, LocalSend y DVG Tools. **Rendimiento** siempre está disponible desde Ajustes.
+
 ## Herramientas de archivos
 
 Abre **Herramientas** en la barra de la carpeta o **Herramientas del archivo…** en el menú contextual.
@@ -41,7 +47,7 @@ El benchmark actual genera carpetas mixtas con imágenes, PDF, video y texto. Pa
 
 En **Red → Añadir equipo**, elige el NAS detectado o escribe su dirección y pulsa **Abrir equipo**. Tanatl guarda un acceso por servidor y cuenta. En SMB, la raíz muestra los recursos compartidos como carpetas. Un doble clic monta y abre la elegida, y **Subir** vuelve al NAS. En SSHFS, Tanatl abre la raíz remota y respeta los permisos de tu usuario.
 
-Dentro del NAS puedes hacer clic derecho sobre una subcarpeta y elegir **Anclar a Favoritos**. El botón **+** de Favoritos ancla la carpeta abierta. El acceso recuerda el equipo y la ruta. Arrastra archivos desde otro panel sobre una tarjeta de carpeta en Red o sobre una carpeta anclada para copiarlos. Tanatl conecta el recurso y muestra el progreso y los conflictos en **Transferencias**.
+Dentro del NAS puedes hacer clic derecho sobre una subcarpeta y elegir **Anclar a Favoritos**. El botón **+** de Favoritos ancla la carpeta abierta. El acceso recuerda el equipo y la ruta. Arrastra archivos desde otro panel sobre una tarjeta de carpeta en Red o sobre una carpeta anclada para copiarlos. Tanatl conecta el recurso y muestra el progreso y los conflictos en **Tareas**.
 
 **Recordar contraseña** usa el llavero del escritorio mediante `secret-tool` (Arch: `libsecret`). La opción **Al iniciar mi sesión** vuelve a conectar las carpetas SMB visitadas o la raíz SSHFS. En **Red → Llaves SSH** puedes crear una llave Ed25519, copiar su parte pública para autorizarla en tu servidor y desbloquearla en el agente. La creación requiere un diálogo de OpenSSH como `ksshaskpass`.
 

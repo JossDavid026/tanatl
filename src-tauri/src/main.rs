@@ -3,6 +3,7 @@
 mod desktop;
 mod folder_watch;
 mod native_drag;
+mod tasks;
 mod terminal;
 mod video;
 mod windows;
@@ -16,7 +17,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -27,7 +28,7 @@ const NEW_WINDOW_ARG: &str = "--new-window";
 struct Runtime {
     core: Arc<ExplorerCore>,
     videos: video::Videos,
-    searches: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    tasks: Arc<tasks::Tasks>,
     photos: Mutex<HashMap<String, Value>>,
     next_photo: AtomicU64,
     next_window: AtomicU64,
@@ -140,20 +141,52 @@ async fn backend_call(
         .await
         .map_err(|e| e.to_string())?;
     }
+    if method == "taskList" {
+        let runtime = runtime.inner().clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            let mut result = runtime.core.call("transferList", json!([]))?;
+            result["tasks"] = json!(runtime.tasks.list());
+            Ok(result)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    if method == "taskDetach" {
+        runtime.tasks.detach(
+            window.label(),
+            args[0].as_u64().ok_or("Falta el identificador")?,
+        )?;
+        let _ = window.app_handle().emit("fx:tasks-changed", ());
+        return Ok(json!({"ok":1}));
+    }
+    if method == "taskCancel" {
+        let id = args[0].as_u64().ok_or("Identificador de tarea inválido")?;
+        runtime.tasks.cancel(id);
+        return Ok(json!({"ok":1}));
+    }
     if method == "analyzeFiles" {
         let id = args[0].as_u64().ok_or("Falta el identificador")?;
         let mode = args[1].as_str().unwrap_or_default().to_owned();
-        let root = PathBuf::from(args[2].as_str().unwrap_or_default());
+        if !matches!(
+            mode.as_str(),
+            "hash"
+                | "storage"
+                | "compare"
+                | "duplicates"
+                | "indexSearch"
+                | "indexBuild"
+                | "indexRemove"
+                | "indexRefresh"
+        ) {
+            return Err("Análisis desconocido".into());
+        }
+        let root = PathBuf::from(args[2].as_str().ok_or("Falta la ruta")?);
         let other = args[3].as_str().map(str::to_owned);
         let core = runtime.core.clone();
-        let key = format!("{}:{id}", window.label());
-        let flag = Arc::new(AtomicBool::new(false));
-        {
-            let mut jobs = runtime.searches.lock().unwrap();
-            if jobs.len() >= 16 || jobs.contains_key(&key) {
-                return Err("Hay demasiadas operaciones en curso".into());
-            }
-            jobs.insert(key.clone(), flag.clone());
+        let run = runtime.tasks.start(window.label(), id, &mode, &root)?;
+        let notify = mode != "indexSearch";
+        if notify {
+            let _ = window.app_handle().emit("fx:tasks-changed", ());
         }
         let result = tauri::async_runtime::spawn_blocking(move || {
             use explorer_core::performance::Priority;
@@ -168,21 +201,50 @@ async fn backend_call(
             } else {
                 Priority::Active
             };
-            let _permit = core.resources.acquire(priority, &paths, Some(&flag))?;
-            if mode.starts_with("index") {
-                explorer_core::folder_index::run(
-                    &core,
-                    &mode,
-                    &root,
-                    other.as_deref().unwrap_or_default(),
-                    &flag,
-                )
-            } else {
-                explorer_core::analysis::run(&mode, &root, other.as_deref().map(Path::new), &flag)
-            }
+            let result = core
+                .resources
+                .acquire(priority, &paths, Some(&run.cancel))
+                .and_then(|_permit| {
+                    run.running();
+                    if mode.starts_with("index") {
+                        explorer_core::folder_index::run(
+                            &core,
+                            &mode,
+                            &root,
+                            other.as_deref().unwrap_or_default(),
+                            &run.cancel,
+                        )
+                    } else {
+                        explorer_core::analysis::run_with_progress(
+                            &mode,
+                            &root,
+                            other.as_deref().map(Path::new),
+                            &run.cancel,
+                            |done, total| run.hash_progress(done, total),
+                        )
+                    }
+                });
+            let cancelled = result.is_err() && run.cancel.load(Ordering::Relaxed);
+            let detail = result
+                .as_ref()
+                .ok()
+                .and_then(|v| v["hash"].as_str().map(String::from));
+            let skip = mode == "indexSearch"
+                || result
+                    .as_ref()
+                    .is_ok_and(|v| v["skipped"] == true && mode == "indexRefresh");
+            run.finish(
+                result.as_ref().map(|_| ()).map_err(String::as_str),
+                cancelled,
+                detail,
+                skip,
+            );
+            result
         })
         .await;
-        runtime.searches.lock().unwrap().remove(&key);
+        if notify {
+            let _ = window.app_handle().emit("fx:tasks-changed", ());
+        }
         return result.map_err(|e| e.to_string())?;
     }
     if method == "getSortedList" {
@@ -241,10 +303,7 @@ async fn backend_call(
 
 #[tauri::command]
 fn search_cancel(window: WebviewWindow, runtime: State<'_, Arc<Runtime>>, id: u64) {
-    let key = format!("{}:{id}", window.label());
-    if let Some(cancel) = runtime.searches.lock().unwrap().get(&key) {
-        cancel.store(true, Ordering::Relaxed);
-    }
+    runtime.tasks.cancel_owner(window.label(), Some(id));
 }
 
 #[tauri::command]
@@ -263,18 +322,11 @@ fn search_start(
     let opts = opts.unwrap_or(Value::Null);
     let filters = serde_json::from_value(opts.get("filters").cloned().unwrap_or_else(|| json!({})))
         .map_err(|e| e.to_string())?;
-    let key = format!("{}:{id}", window.label());
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut searches = runtime.searches.lock().unwrap();
-        if searches.len() >= 16 {
-            return Err("Hay demasiadas búsquedas en curso".into());
-        }
-        if searches.contains_key(&key) {
-            return Err("Ese identificador ya está en uso".into());
-        }
-        searches.insert(key.clone(), cancel.clone());
-    }
+    let run = runtime
+        .tasks
+        .start(window.label(), id, "search", Path::new(&root))?;
+    let cancel = run.cancel.clone();
+    let _ = window.app_handle().emit("fx:tasks-changed", ());
     let max_results = opts["maxResults"].as_u64().unwrap_or(5000).clamp(1, 5000) as usize;
     let max_depth = opts["maxDepth"].as_u64().unwrap_or(16).min(32) as usize;
     tauri::async_runtime::spawn_blocking(move || {
@@ -284,7 +336,9 @@ fn search_start(
             &[&root],
             Some(&cancel),
         );
+        let mut cancelled = false;
         let result = permit.and_then(|_permit| {
+            run.running();
             explorer_core::search::search_filtered(
                 &root,
                 &query,
@@ -293,25 +347,36 @@ fn search_start(
                 &filters,
                 &cancel,
                 |event, mut payload| {
+                    if event == "progress" || event == "done" {
+                        run.progress(&payload);
+                    }
+                    if event == "done" {
+                        cancelled = payload["cancelled"].as_bool().unwrap_or(false);
+                    }
                     payload["id"] = json!(id);
                     // Sólo a la ventana que buscó: cada ventana numera sus búsquedas desde cero.
                     let _ = window.emit_to(window.label(), &format!("search:{event}"), payload);
                 },
             )
         });
+        cancelled |= result.is_err() && cancel.load(Ordering::Relaxed);
+        run.finish(
+            result.as_ref().map(|_| ()).map_err(String::as_str),
+            cancelled,
+            None,
+            false,
+        );
+        let _ = window.app_handle().emit("fx:tasks-changed", ());
         if let Err(error) = result {
             let _ = window.emit_to(
                 window.label(),
                 "search:done",
-                json!({"id":id,"count":0,"scanned":0,"capped":false,"error":error}),
+                if cancelled {
+                    json!({"id":id,"count":0,"scanned":0,"capped":false,"cancelled":true})
+                } else {
+                    json!({"id":id,"count":0,"scanned":0,"capped":false,"error":error})
+                },
             );
-        }
-        let mut searches = runtime.searches.lock().unwrap();
-        if searches
-            .get(&key)
-            .is_some_and(|current| Arc::ptr_eq(current, &cancel))
-        {
-            searches.remove(&key);
         }
     });
     Ok(())
@@ -415,7 +480,7 @@ fn main() {
     let runtime = Arc::new(Runtime {
         core: Arc::new(core),
         videos: video::Videos::default(),
-        searches: Mutex::new(HashMap::new()),
+        tasks: Default::default(),
         photos: Mutex::new(HashMap::new()),
         next_photo: AtomicU64::new(1),
         next_window: AtomicU64::new(1),
@@ -506,15 +571,7 @@ fn main() {
                 let runtime = window.state::<Arc<Runtime>>();
                 runtime.photos.lock().unwrap().remove(window.label());
                 runtime.videos.release(window.label(), None);
-                let prefix = format!("{}:", window.label());
-                runtime.searches.lock().unwrap().retain(|key, cancel| {
-                    if key.starts_with(&prefix) {
-                        cancel.store(true, Ordering::Relaxed);
-                        false
-                    } else {
-                        true
-                    }
-                });
+                runtime.tasks.cancel_owner(window.label(), None);
             }
         });
     #[cfg(any(debug_assertions, feature = "qa"))]

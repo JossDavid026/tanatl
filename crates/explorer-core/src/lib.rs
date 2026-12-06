@@ -20,6 +20,7 @@ mod quick_preview;
 pub mod search;
 mod sshfs;
 mod storage;
+mod tool_registry;
 mod transfers;
 mod zip_photos;
 
@@ -110,6 +111,9 @@ impl ExplorerCore {
                     .map(Path::new)
                     .unwrap_or(&self.home_dir),
             ));
+        }
+        if let Some(result) = tool_registry::call(self, method, args) {
+            return result;
         }
         if let Some(result) = desktop_tools::call(self, method, args) {
             return result;

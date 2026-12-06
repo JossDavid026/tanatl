@@ -46,14 +46,14 @@ Al activar la actualización de índices en Alto rendimiento o Personalizado, ab
 
 ## Instalación y actualización
 
-Para probar los cambios locales, ejecuta `npm ci`, `npm run build` y `./src-tauri/target/release/tanatl` desde el checkout con las dependencias de compilación descritas en el README. Cierra otras instancias antes de probar el ejecutable. En DVG OS, ejecuta `sudo pacman -Syu tanatl` para instalar o actualizar el paquete a 0.8.1-1. Cierra las ventanas de la versión anterior y abre Tanatl. La configuración está en **Ajustes → Rendimiento**.
+Para probar los cambios locales, ejecuta `npm ci`, `npm run build` y `./src-tauri/target/release/tanatl` desde el checkout con las dependencias de compilación descritas en el README. Cierra otras instancias antes de probar el ejecutable. En DVG OS, ejecuta `sudo pacman -Syu tanatl` para instalar o actualizar el paquete. Para el centro de tareas se necesita 0.9.0-1 o posterior. Cierra las ventanas de la versión anterior y abre Tanatl. La configuración está en **Ajustes → Rendimiento**.
 
 ## Hoja de ruta
 
 | Bloque | Estado | Siguiente verificación o entrega |
 | --- | --- | --- |
 | Fundamentos | Implementado en la rama de desarrollo. Resultados y alcance en la sección de verificación. | Revisar mediciones en la Lenovo, en Plasma y en XFCE. Mantener los mismos escenarios para comparar nuevas revisiones. |
-| Productividad | Pendiente. Hay cola de transferencias, herramientas por diálogo, búsqueda avanzada, índices manuales y comparación de carpetas. | Compartir el estado de tareas con cancelación, incorporar registro de herramientas, actualización incremental de índices, conversión y comparación visual. Verificar publicación segura de salidas y conflictos. |
+| Productividad | Primera entrega en 0.9.0. Centro unificado de tareas y registro de herramientas integrados. | Ampliar la búsqueda avanzada, implementar actualización incremental de índices, conversión y comparación visual. Verificar publicación segura de salidas y conflictos. |
 | Administración avanzada | Pendiente. Existen acciones personalizadas, estado Git e integraciones de red y DVG. | Añadir simulación e historial de reglas, acciones Git locales y conexiones unificadas. Comprobar los permisos y la detección de herramientas opcionales. |
 | Funcionalidades inteligentes | Pendiente. La detección de duplicados exactos usa contenido y el índice SQLite busca nombres. | Separar similitud visual de igualdad exacta. Introducir búsqueda semántica solo con índice estable, modelos locales consentidos, exclusiones y borrado completo. |
 
@@ -101,3 +101,14 @@ taskset -c 0,1 npm run test:smoke
 ```
 
 El segundo comando supone que el sistema permite usar las CPU 0 y 1.
+
+
+## Primera entrega de productividad · 0.9.0
+
+El botón **Tareas** consulta la cola de transferencias existente y los trabajos de lectura admitidos por el gestor de recursos. La copia y el movimiento conservan su diario, verificación y recuperación. Una búsqueda, análisis o indexación conserva el vínculo con la ventana y la solicitud que lo inició. El centro asigna un identificador propio para que otra ventana pueda cancelar la operación correcta aunque ambas utilicen el mismo identificador local. La solicitud de cancelación pasa al trabajador y este confirma el estado final. Cerrar la vista del centro permite que la tarea siga ejecutándose. Cerrar el diálogo de análisis cancela su lectura. En SHA-256 y creación de índices, **Continuar en segundo plano** transfiere la operación al centro. Se puede cerrar la ventana de origen mientras quede otro explorador abierto. Al salir de la última ventana se pide confirmación para cancelar estas lecturas.
+
+Los cambios de estado despiertan a las ventanas. Durante un trabajo activo se actualizan los contadores y el tiempo transcurrido. Al terminar el trabajo se detiene el sondeo. Se conservan hasta 48 búsquedas y análisis terminados en memoria por sesión, además de las transferencias que conserva su propio motor. La consulta por cada pulsación en el índice de nombres se excluye de este historial. Los resultados extensos se presentan en la herramienta de origen.
+
+El registro de `crates/explorer-core/src/tool_registry.rs` define los identificadores, las categorías, las capacidades y los ejecutables opcionales. La interfaz carga `power-tools.js` al abrir por primera vez las herramientas. El registro comprueba los programas al consultar el catálogo y guarda las herramientas deshabilitadas en la configuración de Tanatl. Las aplicaciones externas se ejecutan a petición del usuario. Su ejecución posterior queda bajo el control de esas aplicaciones.
+
+La prueba nativa crea un archivo disperso de 4 GiB en un directorio temporal, inicia su SHA-256 desde Herramientas y lo deja en segundo plano. Una segunda ventana inicia una búsqueda y cancela la huella en el centro. Se comprueban el estado final, la continuación de la búsqueda y la separación de eventos por ventana. También se verifica el resultado de un hash pequeño, el número exacto de bytes y que una herramienta desactivada desaparezca del menú y pueda volver a habilitarse. Las pruebas del ciclo de vida cubren identificadores repetidos entre ventanas, cierre de la ventana de origen, historial acotado y persistencia de las preferencias.

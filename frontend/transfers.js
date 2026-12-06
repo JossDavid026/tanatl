@@ -3,6 +3,8 @@
   'use strict';
   const activeStates = new Set(['queued', 'planning', 'running', 'conflict']);
   const labels = {saved:'Pendiente de reanudar',queued:'En cola', planning:'Calculando tamaño', running:'Transfiriendo', conflict:'Elige qué hacer', completed:'Completada', failed:'No se pudo completar', cancelled:'Cancelada'};
+  const taskNames={search:'Búsqueda',hash:'SHA-256',compare:'Comparación de carpetas',storage:'Uso de almacenamiento',duplicates:'Archivos duplicados',indexBuild:'Crear índice',indexRefresh:'Actualizar índice',indexRemove:'Quitar índice'};
+  let tasks=[],refreshPending=false, panelHost=null;
   let recoveryErrors=[],jobs = [], timer = null, polling = null, panel = null, opened = false, closing = false;
   let callbacks = {}, pollFailures = 0, layoutSignature = '';
   const delivered = new Set(), applyToAll = new Map();
@@ -38,7 +40,7 @@
   function ensurePanel() {
     if (panel) return panel;
     panel = el('section', 'transfer-panel'); panel.id = 'transfer-panel';
-    panel.setAttribute('aria-label', 'Transferencias'); panel.hidden = true;
+    panel.setAttribute('aria-label', 'Centro de tareas'); panel.hidden = true;
     panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); hide(); } });
     document.body.append(panel);
     return panel;
@@ -90,21 +92,38 @@
     }
     box.append(actions); return box;
   }
+  function updateTask(card, task) {
+    const phase=task.state==='running'?'En curso':labels[task.state]||task.state;
+    const text=[activeStates.has(task.state)&&!task.canCancel?'Cancelando…':phase,task.elapsedSeconds+' s'];
+    if(task.bytesDone!=null)text.push(bytes(task.bytesDone)+' de '+bytes(task.bytesTotal));
+    if(task.scanned!=null)text.push(task.scanned+' revisados',task.matches+' coincidencias');
+    card.querySelector('.transfer-state').textContent=text.join(' · ');
+  }
+  function taskCard(task) {
+    const card=el('article','transfer-job task-operation');
+    card.dataset.taskId=String(task.id);
+    card.append(el('h3','',taskNames[task.kind]||task.kind),el('p','transfer-path',task.path),el('p','transfer-state'));
+    updateTask(card,task);
+    if(task.detail)card.append(el('p',task.state==='failed'?'transfer-error':'transfer-path',task.detail));
+    if(task.canCancel)card.append(button('Cancelar','task-cancel-'+task.id,()=>action('taskCancel',task.id)));
+    return card;
+  }
   function render() {
-    const active = jobs.filter(job => activeStates.has(job.state));
+    const active = [...jobs,...tasks].filter(job => activeStates.has(job.state));
     const toggle = document.getElementById('transfer-toggle');
     if (toggle) {
-      toggle.textContent = active.length ? `Transferencias (${active.length})` : 'Transferencias';
+      toggle.textContent = active.length ? `Tareas (${active.length})` : 'Tareas';
       toggle.setAttribute('aria-expanded', String(opened));
-      toggle.classList.toggle('needs-attention', jobs.some(job => job.state === 'conflict' || job.state === 'failed'));
+      toggle.classList.toggle('needs-attention', [...jobs,...tasks].some(job => job.state === 'conflict' || job.state === 'failed'));
     }
     if (!opened) return;
     ensurePanel();
-    const signature = JSON.stringify(jobs.map(({id,state,paused,canCancel,canRetry,action,sources,destination,error,conflict,results}) => ({id,state,paused,canCancel,canRetry,action,sources,destination,error,conflict,results})));
+    const signature = JSON.stringify([recoveryErrors,tasks.map(({id,state,canCancel,detail})=>[id,state,canCancel,detail]),jobs.map(({id,state,paused,canCancel,canRetry,action,sources,destination,error,conflict,results}) => ({id,state,paused,canCancel,canRetry,action,sources,destination,error,conflict,results}))]);
     if (signature === layoutSignature && panel.querySelector('.transfer-list')) {
       for (const card of panel.querySelectorAll('.transfer-job')) {
         const job = jobs.find(job => job.id === card.dataset.jobId);
         if (job) updateProgress(card, job);
+        else {const task=tasks.find(t=>String(t.id)===card.dataset.taskId);if(task)updateTask(card,task);}
       }
       return;
     }
@@ -113,12 +132,14 @@
     const scroll = panel.querySelector('.transfer-list')?.scrollTop || 0;
     panel.replaceChildren();
     const heading = el('div', 'transfer-heading');
-    heading.append(el('h2', '', 'Transferencias'), button('Ocultar', 'hide', hide)); panel.append(heading);
+    heading.append(el('h2', '', 'Centro de tareas'), button('Ocultar', 'hide', hide)); panel.append(heading);
     const list = el('div', 'transfer-list');
     for(const error of recoveryErrors)list.append(el('p','transfer-error','No se pudo leer la transferencia guardada · '+error));
-    if (!jobs.length) list.append(el('p', 'transfer-empty', 'Las copias y movimientos aparecerán aquí.'));
+    if (!jobs.length && !tasks.length) list.append(el('p', 'transfer-empty', 'Las copias y movimientos, búsquedas y análisis aparecerán aquí.'));
     const priority = job => job.state === 'conflict' ? 0 : activeStates.has(job.state) ? 1 : 2;
-    for (const job of [...jobs].reverse().sort((left, right) => priority(left) - priority(right))) {
+    const rows=[...jobs].reverse().concat(tasks).sort((left,right)=>priority(left)-priority(right));
+    for (const job of rows) {
+      if(job.kind && job.action===undefined){list.append(taskCard(job));continue;}
       const card = el('article', `transfer-job transfer-job-${job.state}`); card.dataset.jobId = job.id;
       const count = job.sources?.length || 1;
       card.append(el('h3', '', `${job.action === 'move' ? 'Mover' : 'Copiar'} ${count > 1 ? `${count} elementos` : basename(job.sources?.[0] || job.source || job.currentPath)}`));
@@ -140,8 +161,21 @@
     panel.append(list); list.scrollTop = scroll;
     if (focusKey) Array.from(panel.querySelectorAll('[data-transfer-key]')).find(node => node.dataset.transferKey === focusKey)?.focus({preventScroll:true});
   }
-  function show() { opened = true; ensurePanel().hidden = false; render(); }
-  function hide() { opened = false; if (panel) panel.hidden = true; render(); document.getElementById('transfer-toggle')?.focus(); }
+  function show(host) {
+    opened=true;
+    const section=ensurePanel();
+    if(host?.open && panelHost!==host){
+      panelHost=host;host.append(section);
+      host.addEventListener('close',hide,{once:true});
+    }
+    section.hidden=false;render();
+  }
+  function hide() {
+    opened=false;
+    if(panel)panel.hidden=true;
+    if(panelHost){panelHost.removeEventListener('close',hide);document.body.append(panel);panelHost=null;}
+    render();document.getElementById('transfer-toggle')?.focus();
+  }
   async function reconcile() {
     for (const job of jobs) for (const result of job.results || []) {
       const key = `${job.id}\0${result.source}\0${result.target}\0${result.action}`;
@@ -154,15 +188,22 @@
     for (const key of delivered) if (!ids.has(key.split('\0')[0])) delivered.delete(key);
     for (const id of applyToAll.keys()) if (!ids.has(String(id))) applyToAll.delete(id);
   }
+  function invalidate() {
+    if(polling)refreshPending=true;
+    else refresh().catch(reportPollingError);
+  }
   async function refresh() {
     if (polling) return polling;
     clearTimeout(timer); timer = null;
     polling = (async () => {
-      const result = await api.transferList();
-      if (!result?.ok || !Array.isArray(result.jobs)) throw new Error(result?.error || 'No se pudo consultar las transferencias.');
-      recoveryErrors=result.recoveryErrors||[];jobs = result.jobs; pollFailures = 0;
-      await reconcile(); render();
-      if (jobs.some(job => activeStates.has(job.state))) timer = setTimeout(() => refresh().catch(reportPollingError), document.hidden ? 1500 : 500);
+      do {
+        refreshPending=false;
+        const result=await api.taskList();
+        if(!result?.ok || !Array.isArray(result.jobs) || !Array.isArray(result.tasks))throw new Error(result?.error || 'No se pudo consultar el centro de tareas.');
+        recoveryErrors=result.recoveryErrors||[];jobs=result.jobs;tasks=result.tasks;pollFailures=0;
+        await reconcile();render();
+      } while(refreshPending);
+      if ([...jobs,...tasks].some(job => activeStates.has(job.state))) timer = setTimeout(() => refresh().catch(reportPollingError), document.hidden ? 1500 : 500);
       return jobs;
     })().finally(() => { polling = null; });
     return polling;
@@ -185,20 +226,26 @@
   }
   async function beforeClose() {
     await refresh();
-    if (!jobs.some(job => activeStates.has(job.state))) return true;
+    const transfersActive=()=>jobs.some(job=>activeStates.has(job.state));
+    const background=()=>tasks.filter(task=>task.detached&&activeStates.has(task.state));
+    if (!transfersActive() && !background().length) return true;
     show();
-    const accepted = await uiConfirm('Hay transferencias pendientes. Puedes guardarlas y reanudarlas desde Transferencias la próxima vez que abras Tanatl.', {title:'Transferencias en curso', acceptLabel:'Guardar pendientes y cerrar', cancelLabel:'Volver'});
+    const messages=[];
+    if(transfersActive())messages.push('Puedes guardar las transferencias pendientes y reanudarlas la próxima vez que abras Tanatl.');
+    if(background().length)messages.push('Al cerrar la última ventana se cancelarán los cálculos e índices que siguen en segundo plano.');
+    const accepted = await uiConfirm(messages.join(' '), {title:'Tareas en curso', acceptLabel:transfersActive()?'Guardar pendientes y cerrar':'Cancelar tareas y cerrar', cancelLabel:'Volver'});
     if (!accepted) return false;
     closing = true;
     try {
+      for(const task of background())await action('taskCancel',task.id);
       for (const job of jobs.filter(job => activeStates.has(job.state) && job.canCancel !== false)) await action('transferSave', job.id);
       const deadline = Date.now() + 20000;
-      while (jobs.some(job => activeStates.has(job.state))) {
-        if (Date.now() >= deadline) throw new Error('La transferencia sigue liberando sus archivos. Espera un momento y vuelve a cerrar.');
+      while (transfersActive() || background().length) {
+        if (Date.now() >= deadline) throw new Error('Hay tareas que siguen liberando sus archivos. Espera un momento y vuelve a cerrar.');
         await new Promise(resolve => setTimeout(resolve, 200)); await refresh();
       }
       return true;
     } finally { closing = false; }
   }
-  window.Transfers = {start, refresh, show, hide, beforeClose, configure(options) {callbacks = options || {};}, get jobs() {return jobs;}};
+  window.Transfers = {start, refresh, invalidate, show, hide, beforeClose, configure(options) {callbacks = options || {};}, get jobs() {return jobs;}};
 })();

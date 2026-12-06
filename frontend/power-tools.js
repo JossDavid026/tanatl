@@ -85,7 +85,7 @@
     await saveSession();
   }
 
-  function open(selected, initialPage) {
+  async function open(selected, initialPage) {
     const tab = ct(),
       root = tab.path,
       path = selected || selectedEntries(tab)[0]?.path || root;
@@ -101,12 +101,17 @@
         scanId = 0;
       }
     }
-    d.addEventListener('close', cancel, { once: true });
+    let catalogPage = null;
+    const unsubscribe = api.onCfgChanged(({key}) => {
+      if (key === 'tool-registry' && d.open && catalogPage) catalogPage().catch(showAppError);
+    });
+    d.addEventListener('close', () => { cancel(); unsubscribe(); }, { once: true });
     function screen(title) {
       cancel();
+      catalogPage=null;
       body.replaceChildren();
       const header = el('div', undefined, 'tools-controls');
-      header.append(button('‹ Herramientas', menu), el('h3', title));
+      header.append(button('‹ Herramientas', () => menu()), el('h3', title));
       body.append(header);
     }
     const status = (text) => {
@@ -116,51 +121,103 @@
       return p;
     };
     const action = (label, fn) => body.append(button(label, fn));
-    function menu() {
+    const handlers = {
+      compare,
+      storage: () => scan('storage', root),
+      duplicates: () => scan('duplicates', root),
+      search,
+      index,
+      git,
+      workspaces,
+      performance,
+      nfs,
+      custom,
+      hash: () => scan('hash', path),
+      tags,
+      access,
+      versions,
+      forge: () => tool('forge', selected || root),
+      music,
+      share: () => tool('share', path),
+      dvg: () => tool('dvg', path),
+    };
+    async function menu(manage = false) {
       cancel();
+      const token = generation;
+      catalogPage = () => menu(manage);
+      const { tools } = checked(await api.toolCatalog());
+      if (token !== generation || !d.open) return;
       body.replaceChildren();
-      status(path);
-      const sections = [
-        [
-          'Carpeta',
-          [
-            ['Comparar carpetas', compare],
-            ['Uso de almacenamiento', () => scan('storage', root)],
-            ['Archivos duplicados', () => scan('duplicates', root)],
-            ['Búsqueda avanzada', search],
-            ['Índice de nombres', index],
-            ['Estado de Git', git],
-          ],
-        ],
-        [
-          'Explorador',
-          [
-            ['Espacios de trabajo', workspaces],
-            ['Rendimiento', performance],
-            ['Conectar NFS', nfs],
-            ['Acciones personalizadas', custom],
-          ],
-        ],
-        [
-          'Selección',
-          [
-            ['SHA-256', () => scan('hash', path)],
-            ['Etiqueta', tags],
-            ['Permisos y ACL', access],
-            ['Versiones de Snapper', versions],
-            ['Abrir proyecto en Forge Code', () => tool('forge', selected || root)],
-            ['Enviar a la biblioteca de Disaylix', music],
-            ['Compartir con LocalSend', () => tool('share', path)],
-            ['Abrir DVG Tools', () => tool('dvg', path)],
-          ],
-        ],
-      ];
-      for (const [name, items] of sections) {
-        body.append(el('h3', name));
-        const grid = el('div', undefined, 'tools-grid');
-        for (const [label, fn] of items) grid.append(button(label, fn));
-        body.append(grid);
+      if (manage) {
+        const header = el('div', undefined, 'tools-controls');
+        header.append(
+          button('‹ Herramientas', () => menu()),
+          el('h3', 'Administrar herramientas'),
+        );
+        body.append(header);
+      } else {
+        status(path);
+        action('Administrar herramientas', () => menu(true));
       }
+      for (const section of new Set(tools.map((t) => t.section))) {
+        const items = tools.filter((t) => t.section === section && (manage || t.enabled));
+        if (!items.length) continue;
+        body.append(el('h3', section));
+        const group = el('div', undefined, manage ? 'tools-registry' : 'tools-grid');
+        for (const t of items) {
+          if (!handlers[t.id]) throw Error('Herramienta sin acción: ' + t.title);
+          const requirement = t.program
+            ? (t.available ? 'Disponible: ' : 'Falta el programa ') + t.program
+            : '';
+          if (manage) {
+            const row = el('label'),
+              input = el('input');
+            input.type = 'checkbox';
+            input.checked = t.enabled;
+            input.disabled = !t.configurable;
+            input.dataset.toolId = t.id;
+            input.setAttribute('aria-label', t.title);
+            input.onchange = async () => {
+              input.disabled = true;
+              try {
+                checked(await api.setToolEnabled(t.id, input.checked));
+              } catch (error) {
+                input.checked = !input.checked;
+                showAppError(error);
+              } finally {
+                input.disabled = !t.configurable;
+              }
+            };
+            const caption = el('span', t.title);
+            caption.append(el('small', [t.capability, requirement].filter(Boolean).join(' ')));
+            row.append(input, caption);
+            group.append(row);
+          } else {
+            const label = t.available ? t.title : t.title + ' · Falta ' + t.program;
+            const launch = button(label, handlers[t.id]);
+            launch.disabled = !t.available;
+            launch.title = t.capability;
+            launch.dataset.toolId = t.id;
+            group.append(launch);
+          }
+        }
+        body.append(group);
+      }
+    }
+    function backgroundButton(id) {
+      const token = generation;
+      const b = button('Continuar en segundo plano', async () => {
+        if (token !== generation || scanId !== id) return;
+        checked(await api.taskDetach(id));
+        if (token !== generation || !d.open) return;
+        scanId = 0;
+        // Invalidate the dialog callback while the native worker keeps its permit.
+        generation++;
+        d.addEventListener('close', () => Transfers.show(), { once: true });
+        d.close();
+      });
+      body.append(b);
+      return b;
     }
     async function scan(mode, folder, other) {
       const titles = {
@@ -175,6 +232,8 @@
         id = ++searchSeq,
         token = generation;
       scanId = id;
+      const background=mode==='hash'?backgroundButton(id):null;
+      action('Ver tareas',()=>Transfers.show(d));
       try {
         const result = checked(await api.analyzeFiles(id, mode, folder, other || null));
         if (token !== generation) return;
@@ -229,7 +288,8 @@
               button(size(f.size) + ' · ' + f.path, () => reveal(f.path)),
             );
           }
-          action('Buscar duplicados aquí', () => scan('duplicates', folder));
+          if(checked(await api.toolCatalog()).tools.some(t=>t.id==='duplicates'&&t.enabled) && token===generation)
+            action('Buscar duplicados aquí', () => scan('duplicates', folder));
         } else if (mode === 'duplicates') {
           status(result.groups.length + ' grupos con contenido idéntico (SHA-256).');
           pages(body, result.groups, (group) => {
@@ -247,6 +307,7 @@
       } catch (error) {
         if (token === generation) message.textContent = String(error.message || error);
       } finally {
+        background?.remove();
         if (scanId === id) scanId = 0;
       }
     }
@@ -405,12 +466,15 @@
         status(root);
         const current = generation,
           id = (scanId = ++searchSeq);
+        const background=backgroundButton(id);
+        action('Ver tareas',()=>Transfers.show(d));
         try {
           await api.analyzeFiles(id, 'indexBuild', root, null);
           if (current === generation) await index();
         } catch (error) {
           if (current === generation) status(String(error));
         } finally {
+          background.remove();
           if (scanId === id) scanId = 0;
         }
       });
@@ -649,7 +713,7 @@
         await music();
       });
     }
-    if(initialPage==='performance')performance();else menu();
+    if(initialPage==='performance')performance();else await menu();
   }
   window.PowerTools = { open, restoreWorkspace };
 })();

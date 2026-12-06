@@ -30,3 +30,5 @@
 .folder-section .lh{height:26px}
 .light-motion *{animation-duration:.01ms!important;transition-duration:.01ms!important}
 .tools-categories{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.tools-categories meter{display:block;width:100%}
+
+.tools-registry{display:grid;gap:6px}.tools-registry label{display:flex;gap:10px;align-items:start;padding:6px}.tools-registry input{accent-color:var(--ac)}.tools-registry small{display:block;color:var(--t2);margin-top:3px}

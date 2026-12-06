@@ -129,7 +129,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
   <div class="toolbar" id="toolbar"></div>
   <div class="abar" id="abar"></div>
   <div class="body"><div class="sidebar" id="sidebar"></div><div class="panes" id="panes"></div></div>
-  <div class="statusbar"><span id="status"></span><button id="transfer-toggle" aria-controls="transfer-panel" aria-expanded="false" onclick="Transfers.show()">Transferencias</button><button id="settings-open" aria-haspopup="dialog" aria-controls="app-settings" onclick="CloudSync.openSettings().catch(showAppError)">Ajustes</button><span style="margin-left:auto;display:flex;gap:12px" id="resmon"></span></div>
+  <div class="statusbar"><span id="status"></span><button id="transfer-toggle" aria-controls="transfer-panel" aria-expanded="false" onclick="Transfers.show()">Tareas</button><button id="settings-open" aria-haspopup="dialog" aria-controls="app-settings" onclick="CloudSync.openSettings().catch(showAppError)">Ajustes</button><span style="margin-left:auto;display:flex;gap:12px" id="resmon"></span></div>
 </div>
 <div class="ctx" id="ctx" style="display:none"></div>
 <div id="modals"></div>
@@ -157,9 +157,11 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <script src="network-view.js"></script>
 <script src="file-tools.js"></script>
 <script src="virtual-folders.js"></script>
-<script src="power-tools.js"></script>
+
 <script src="zip-photos.js"></script>
 <script>
+// Advanced tools are initialized only when opened from the toolbar, Settings or context menu.
+window.PowerTools={open(...args){return import('./power-tools.js').then(()=>window.PowerTools.open(...args));}};
 const nameCollator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 function natCmp(a,b){return nameCollator.compare(a,b);}
 
@@ -274,6 +276,7 @@ async function init(){
   renderTabs();renderTB();
   if(settings.previewPane??(resourceInfo?.effective!=='light')){syncPreviewSelection();QuickPreview.open();}
   await NetworkManagement.refresh();
+  api.onTasksChanged(Transfers.invalidate);
   await Transfers.refresh();
   await FileTools.init();
   // Carpetas pedidas al abrir (xdg-open, «Abrir carpeta») y las que lleguen después
@@ -483,7 +486,7 @@ function renderTB(){
   const network=NetworkView.isPage(t.path);document.body.classList.toggle('nr-context',network&&!splitOn);
   document.body.classList.toggle('nr-compact',settings.networkDensity==='compact');
   if(network){
-    document.getElementById('toolbar').innerHTML=`<button class="tb" onclick="toggleSplit()">${DvgIcons.action('split')} Dividir</button><button class="tb" onclick="refreshPane().catch(showAppError)">${DvgIcons.action('refresh')} Actualizar</button><button class="tb" onclick="Transfers.show()">Transferencias</button><div style="flex:1"></div><label for="nr-density">Densidad</label><select id="nr-density" onchange="setNetworkDensity(this.value).catch(showAppError)"><option value="normal">Cómoda</option><option value="compact"${settings.networkDensity==='compact'?' selected':''}>Compacta</option></select>`;
+    document.getElementById('toolbar').innerHTML=`<button class="tb" onclick="toggleSplit()">${DvgIcons.action('split')} Dividir</button><button class="tb" onclick="refreshPane().catch(showAppError)">${DvgIcons.action('refresh')} Actualizar</button><button class="tb" onclick="Transfers.show()">Tareas</button><div style="flex:1"></div><label for="nr-density">Densidad</label><select id="nr-density" onchange="setNetworkDensity(this.value).catch(showAppError)"><option value="normal">Cómoda</option><option value="compact"${settings.networkDensity==='compact'?' selected':''}>Compacta</option></select>`;
     return;
   }
   const ar=DvgIcons.action(t.sortAsc?'up':'down');

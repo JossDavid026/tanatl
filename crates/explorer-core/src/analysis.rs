@@ -105,11 +105,18 @@ fn fingerprint(meta: &Metadata) -> (u64, u64, u64, i64, i64) {
     )
 }
 
-fn hash(path: &Path, expected: &Metadata, cancel: &AtomicBool) -> Result<String, String> {
-    let calculate = || -> std::io::Result<String> {
+fn hash(
+    path: &Path,
+    expected: &Metadata,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<String, String> {
+    let mut calculate = || -> std::io::Result<String> {
         let mut file = regular_file(path)?;
         let mut digest = Sha256::new();
         let mut buf = [0u8; 65536];
+        let mut count = 0u64;
+        let mut next_update = std::time::Instant::now();
         loop {
             check(cancel).map_err(std::io::Error::other)?;
             let n = file.read(&mut buf)?;
@@ -117,6 +124,11 @@ fn hash(path: &Path, expected: &Metadata, cancel: &AtomicBool) -> Result<String,
                 break;
             }
             digest.update(&buf[..n]);
+            count += n as u64;
+            if std::time::Instant::now() >= next_update {
+                progress(count, expected.len());
+                next_update = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            }
         }
         if fingerprint(&file.metadata()?) != fingerprint(expected)
             || fingerprint(&fs::symlink_metadata(path)?) != fingerprint(expected)
@@ -125,17 +137,19 @@ fn hash(path: &Path, expected: &Metadata, cancel: &AtomicBool) -> Result<String,
                 "El archivo cambió durante la lectura",
             ));
         }
+        progress(count, expected.len());
         Ok(format!("{:x}", digest.finalize()))
     };
     calculate().map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn storage(root: &Path, entries: &Inventory) -> Value {
+fn storage(root: &Path, entries: &Inventory, cancel: &AtomicBool) -> Result<Value, String> {
     let mut children = BTreeMap::<PathBuf, u64>::new();
     let mut files = Vec::new();
     let mut categories = BTreeMap::<&str, u64>::new();
     let mut seen = HashSet::new();
     for (path, m) in entries {
+        check(cancel)?;
         let top = path.iter().next().unwrap();
         let size = children.entry(top.into()).or_default();
         if seen.insert((m.dev(), m.ino())) {
@@ -174,14 +188,18 @@ fn storage(root: &Path, entries: &Inventory) -> Value {
     files.sort_unstable_by(|a, b| b.cmp(a));
     let mut rows: Vec<_> = children.into_iter().collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1));
-    json!({"categories":categories,"children":rows.iter().map(|(p,size)|json!({"path":root.join(p),"size":size,"directory":entries[p].is_dir()})).collect::<Vec<_>>(),
-    "largest":files.iter().take(100).map(|(size,p)|json!({"path":root.join(p),"size":size})).collect::<Vec<_>>()})
+    check(cancel)?;
+    Ok(
+        json!({"categories":categories,"children":rows.iter().map(|(p,size)|json!({"path":root.join(p),"size":size,"directory":entries[p].is_dir()})).collect::<Vec<_>>(),
+    "largest":files.iter().take(100).map(|(size,p)|json!({"path":root.join(p),"size":size})).collect::<Vec<_>>()}),
+    )
 }
 
 fn duplicates(root: &Path, entries: &Inventory, cancel: &AtomicBool) -> Result<Value, String> {
     let mut sizes = BTreeMap::<u64, Vec<&PathBuf>>::new();
     let mut seen = HashSet::new();
     for (path, m) in entries {
+        check(cancel)?;
         if m.is_file() && seen.insert((m.dev(), m.ino())) {
             sizes.entry(m.len()).or_default().push(path);
         }
@@ -192,7 +210,7 @@ fn duplicates(root: &Path, entries: &Inventory, cancel: &AtomicBool) -> Result<V
         for p in paths {
             let path = root.join(p);
             hashes
-                .entry(hash(&path, &entries[p], cancel)?)
+                .entry(hash(&path, &entries[p], cancel, |_, _| {})?)
                 .or_default()
                 .push(path);
         }
@@ -217,7 +235,8 @@ fn compare(
             (Some(x), Some(y)) if x.is_dir() && y.is_dir() => continue,
             (Some(x), Some(y)) if x.is_file() && y.is_file() => {
                 if x.len() == y.len()
-                    && hash(&left.join(p), x, cancel)? == hash(&right.join(p), y, cancel)?
+                    && hash(&left.join(p), x, cancel, |_, _| {})?
+                        == hash(&right.join(p), y, cancel, |_, _| {})?
                 {
                     "equal"
                 } else {
@@ -248,12 +267,22 @@ pub fn run(
     other: Option<&Path>,
     cancel: &AtomicBool,
 ) -> Result<Value, String> {
+    run_with_progress(mode, root, other, cancel, |_, _| {})
+}
+
+pub fn run_with_progress(
+    mode: &str,
+    root: &Path,
+    other: Option<&Path>,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+) -> Result<Value, String> {
     if !root.is_absolute() {
         return Err("Selecciona una ruta absoluta".into());
     }
     if mode == "hash" {
         let m = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
-        return Ok(json!({"hash":hash(root,&m,cancel)?}));
+        return Ok(json!({"hash":hash(root,&m,cancel,progress)?}));
     }
     let mut skipped = 0;
     let entries = inventory(
@@ -263,7 +292,7 @@ pub fn run(
     )?;
     match mode {
         "storage" => {
-            let mut result = storage(root, &entries);
+            let mut result = storage(root, &entries, cancel)?;
             result["skipped"] = json!(skipped);
             Ok(result)
         }

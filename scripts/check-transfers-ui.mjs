@@ -42,10 +42,11 @@ function fixture() {
   document.body = new Element('body');
   document.getElementById = id => document.body.querySelectorAll('*').find(node => node.id === id);
   const toggle = new Element('button'); toggle.id = 'transfer-toggle'; document.body.append(toggle);
-  const calls = [], errors = [], timers = new Map(); let timerId = 0, jobs = [], accept = true;
+  const calls = [], errors = [], timers = new Map(); let timerId = 0, jobs = [], tasks = [], accept = true;
   const record = (method, args) => { calls.push({ method, args }); return { ok: 1 }; };
   const api = {
-    transferList: async () => { record('transferList', []); return { ok: 1, jobs: structuredClone(jobs) }; },
+    taskList: async () => { record('taskList', []); return { ok: 1, jobs: structuredClone(jobs), tasks: structuredClone(tasks) }; },
+    taskCancel: async (...args) => record('taskCancel', args),
     transferResolve: async (...args) => record('transferResolve', args),
     transferCancel: async (...args) => record('transferCancel', args),
     transferRetry: async (...args) => record('transferRetry', args),
@@ -59,7 +60,7 @@ function fixture() {
   context.window = context;
   vm.runInContext(code, context);
   return {
-    ui: context.Transfers, document, api, calls, errors, timers,
+    ui: context.Transfers, document, api, calls, errors, timers, set tasks(value){ tasks=value; },
     set jobs(value) { jobs = value; }, set accept(value) { accept = value; },
     find: key => document.body.querySelectorAll('[data-transfer-key]').find(node => node.dataset.transferKey === key),
     panel: () => document.getElementById('transfer-panel'),
@@ -94,6 +95,19 @@ assert.equal(view.timers.size, 0);
 assert(view.panel().textContent.includes('Las copias y movimientos'));
 view.ui.hide(); assert.equal(view.panel().hidden, true);
 assert.equal(view.document.activeElement.id, 'transfer-toggle');
+
+// One panel observes both engines but only offers operations each supports.
+const mixed=fixture();
+mixed.jobs=[base];mixed.tasks=[{id:1,kind:'search',state:'running',path:hostile,elapsedSeconds:2,scanned:7,matches:1,canCancel:true}];
+await mixed.ui.refresh();mixed.ui.show();
+assert(mixed.panel().textContent.includes('7 revisados'));
+assert(mixed.panel().textContent.includes(hostile));
+assert.equal(mixed.panel().querySelectorAll('img').length,0);
+await mixed.find('task-cancel-1').click();
+assert.equal(mixed.calls.find(c=>c.method==='taskCancel').args[0],1);
+mixed.tasks=[{state:'cancelled',id:1,kind:'search',elapsedSeconds:3,canCancel:false}];mixed.jobs=[];
+await mixed.ui.refresh();assert.equal(mixed.timers.size,0);
+assert(!mixed.find('task-cancel-1'));
 
 // Conflict controls carry the backend token and current apply-all choice.
 const conflict = fixture();

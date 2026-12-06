@@ -106,6 +106,9 @@ def main():
         files.mkdir()
         large = files / 'grande'
         large.mkdir()
+        # Sparse input keeps a real cancellable hash alive while a second window opens.
+        with (root / 'task-hash.bin').open('wb') as pending_hash:
+            pending_hash.truncate(4 * 1024**3)
         timing = files / 'medicion'
         timing.mkdir()
         (timing / 'salida').mkdir()

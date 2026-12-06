@@ -188,11 +188,9 @@ fn run(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
             Ok(json!({"ok":1}))
         }
         "forge" | "share" | "dvg" | "custom" => {
-            let program = match mode {
-                "forge" => "forge-code".to_string(),
-                "share" => "localsend".into(),
-                "dvg" => "dvg-software".into(),
-                _ => {
+            let program = match crate::tool_registry::program(mode) {
+                Some(command) => command.to_owned(),
+                None => {
                     let actions = storage::load(&core.config_dir, "custom-actions", json!({}))?;
                     let key = string_arg(args, 2)?;
                     actions

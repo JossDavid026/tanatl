@@ -78,7 +78,7 @@
   const methods = ['readdir','readdirPaged','listImages','scanImages','getThumb','getVideoThumb','getCachedThumbs','generateThumbBatch','cancelThumbBatch','newBatchId','imageUrl','displayImage','homedir','quickPaths','openFile','trash','rename','smartRename','copy','smartCopy','moveTo','copyFile','mkdir','stat','openTerminal','getAppsForFile','openWith','setDefaultApp','getSortedList','clipSet','clipGet','loadCfg','saveCfg','sessionSave','sessionLoad','memoryLoad','memorySave','memoryCacheFolder','memorySyncFolder','netListMounted','getResourceUsage','clearThumbQueue','logClient','reportViewer'];
   const thumbnailMethods = new Set(['getThumb','getVideoThumb']);
   methods.push('resourcePolicy','netMount','netProbe','netEnumShares','netScan','netTest','netTrustHost','netStatus','netUnmount','quickPreview','videoPrepare','videoRelease','transferStart','transferList','transferCancel','transferRetry','transferResolve','permanentDelete');
-  methods.push('analyzeFiles','desktopTool','toolPreference','transferPause','transferResume','transferSave');
+  methods.push('taskList','taskCancel','taskDetach','toolCatalog','setToolEnabled','analyzeFiles','desktopTool','toolPreference','transferPause','transferResume','transferSave');
   methods.push('folderEntries','zipPhotoList','zipPhotoPreview','zipPhotoExtract');
   methods.push('undo','undoStatus','bulkRenamePreview','bulkRename','trashList','trashRestore','trashEmpty','archive','deviceList','deviceMount','deviceUnmount');
   const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
@@ -87,6 +87,7 @@
   methods.push('netPinSet','netFolderOpen','netServers','netServerOpen','netServerSave','netServerPolicy','netServerForget','netServerRemove','netKeys','netKeyCreate','netKeyUnlock');
   methods.push('cloudSetEnabled','cloudAccounts','cloudSetupBegin','cloudSetupCancel','cloudSetup','cloudFolders','cloudPairs','cloudAdd','cloudRun','cloudAutomatic','cloudRemove');
   const sharedConfig = {
+    setToolEnabled: () => 'tool-registry',
     cloudSetup: () => 'cloud-accounts', cloudSetEnabled: () => 'cloud', cloudAdd: () => 'cloud', cloudRun: () => 'cloud', cloudAutomatic: () => 'cloud', cloudRemove: () => 'cloud',
     netPinSet: () => 'network-servers', netServerSave: () => 'network-servers', netServerRemove: () => 'network-servers',
     netServerPolicy: () => 'network-servers', netServerForget: () => 'network-servers',
@@ -95,6 +96,7 @@
   };
   for (const method of methods) api[method] = async (...args) => {
     const result = await call(method, ...args);
+    if (method.startsWith('transfer') && method !== 'transferList' && result?.ok === 1) tauri.event.emit('fx:tasks-changed', {}).catch(showError);
     const key = Object.hasOwn(sharedConfig,method) && sharedConfig[method](args);
     if (key && (result?.ok !== 0 || method==='cloudRun') && !result?.skipped) tauri.event.emit('fx:cfg-changed', { key, from: current.label }).catch(showError);
     if(result?.ok===1&&result.metadataWarnings?.length)showError('Copia completada. Algunos atributos no se pudieron conservar:\n'+result.metadataWarnings.slice(0,8).join('\n'),true);
@@ -126,6 +128,7 @@
     isSecondaryWindow: () => current.label !== 'main',
     openWindow: folder => invoke('open_window', { folder }),
     explorerWindowCount: async () => (await tauri.window.getAllWindows()).filter(w => w.label === 'main' || w.label.startsWith('explorer-')).length,
+    onTasksChanged: cb => subscribe('fx:tasks-changed', cb),
     onResourceWindows: cb => subscribe('fx:resource-windows', cb),
     onCfgChanged: cb => subscribe('fx:cfg-changed', message => { if (message?.from !== current.label) cb(message); }),
     searchStart: async (id, root, query, opts) => {
