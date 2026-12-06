@@ -193,7 +193,7 @@ fn storage(root: &Path, entries: &Inventory, cancel: &AtomicBool) -> Result<Valu
     }
     files.sort_unstable_by(|a, b| b.cmp(a));
     let mut rows: Vec<_> = children.into_iter().collect();
-    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.1));
     check(cancel)?;
     Ok(
         json!({"categories":categories,"children":rows.iter().map(|(p,size)|json!({"path":root.join(p),"size":size,"directory":entries[p].is_dir()})).collect::<Vec<_>>(),
@@ -201,7 +201,11 @@ fn storage(root: &Path, entries: &Inventory, cancel: &AtomicBool) -> Result<Valu
     )
 }
 
-fn duplicates(root: &Path, entries: &Inventory, cancel: &AtomicBool) -> Result<Value, String> {
+pub(crate) fn duplicates(
+    root: &Path,
+    entries: &Inventory,
+    cancel: &AtomicBool,
+) -> Result<Value, String> {
     let mut sizes = BTreeMap::<u64, Vec<&PathBuf>>::new();
     let mut seen = HashSet::new();
     for (path, m) in entries {

@@ -514,7 +514,7 @@ pub(crate) fn open_directory(path: &Path) -> std::io::Result<fs::File> {
         .open(path)
 }
 
-fn open_subdirectory(root: &fs::File, relative: &Path) -> std::io::Result<fs::File> {
+pub(crate) fn open_subdirectory(root: &fs::File, relative: &Path) -> std::io::Result<fs::File> {
     use rustix::fs::{openat, openat2, Mode, OFlags, ResolveFlags};
     use rustix::io::Errno;
 

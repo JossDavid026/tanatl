@@ -406,39 +406,77 @@ fn select_audio(request: &Request, command: &mut Command) -> Result<&'static str
     Ok(muxer)
 }
 
+fn probe_fields(
+    input: &File,
+    demuxer: &str,
+    cancel: &AtomicBool,
+    limits: Limits,
+    fields: &str,
+) -> Option<serde_json::Value> {
+    let mut command = Command::new(program("ffprobe")?);
+    let mut file = tempfile::tempfile().ok()?;
+    command.stdout(file.try_clone().ok()?);
+    media_input(&mut command, input, demuxer).ok()?;
+    command.args([
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        fields,
+        "-of",
+        "json",
+        "/proc/self/fd/0",
+    ]);
+    run(
+        &mut command,
+        cancel,
+        Duration::from_secs(4),
+        MIB,
+        limits,
+        || {},
+    )
+    .ok()?;
+    file.seek(SeekFrom::Start(0)).ok()?;
+    serde_json::from_reader(file.take(8192)).ok()
+}
+
+pub(crate) fn audio_tags(source: &Path, cancel: &AtomicBool) -> Option<(String, String)> {
+    let input = crate::analysis::regular_file(source).ok()?;
+    if input.metadata().ok()?.len() > 64_u64 << 30 {
+        return None;
+    }
+    let data = probe_fields(
+        &input,
+        media_demuxer(source).ok()?,
+        cancel,
+        Limits::PROBE,
+        "format_tags=artist,album",
+    )?;
+    let tags = data["format"]["tags"].as_object()?;
+    let read = |name: &str| {
+        tags.iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, value)| value.as_str())
+            .filter(|s| s.len() <= 256)
+            .unwrap_or("")
+            .to_owned()
+    };
+    Some((read("artist"), read("album")))
+}
+
 fn stream_info(
     input: &File,
     demuxer: &str,
     cancel: &AtomicBool,
     limits: Limits,
 ) -> (Option<u64>, Option<String>) {
-    let probe = || -> Option<serde_json::Value> {
-        let mut command = Command::new(program("ffprobe")?);
-        let mut file = tempfile::tempfile().ok()?;
-        command.stdout(file.try_clone().ok()?);
-        media_input(&mut command, input, demuxer).ok()?;
-        command.args([
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "format=duration:stream=codec_name,pix_fmt",
-            "-of",
-            "json",
-            "/proc/self/fd/0",
-        ]);
-        run(
-            &mut command,
-            cancel,
-            Duration::from_secs(4),
-            MIB,
-            limits,
-            || {},
-        )
-        .ok()?;
-        file.seek(SeekFrom::Start(0)).ok()?;
-        serde_json::from_reader(file.take(8192)).ok()
-    };
-    let info = probe().unwrap_or_default();
+    let info = probe_fields(
+        input,
+        demuxer,
+        cancel,
+        limits,
+        "format=duration:stream=codec_name,pix_fmt",
+    )
+    .unwrap_or_default();
     let duration = info["format"]["duration"]
         .as_str()
         .and_then(|s| s.parse::<f64>().ok())

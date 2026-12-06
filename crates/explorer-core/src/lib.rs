@@ -2,6 +2,7 @@
 //! Call from a worker thread; filesystem and desktop processes may block.
 mod actions;
 pub mod analysis;
+pub mod automation;
 mod clipboard;
 mod cloud;
 pub mod conversion;
@@ -46,6 +47,7 @@ pub struct ExplorerCore {
     settings_write: Mutex<()>,
     index_writes: Mutex<()>,
     tool_preferences: Mutex<()>,
+    automation_previews: Mutex<std::collections::VecDeque<automation::Preview>>,
     listings: Mutex<files::Listings>,
     clipboard: Mutex<Value>,
     servers: network_servers::State,
@@ -86,6 +88,7 @@ impl ExplorerCore {
             cache_dir: cache,
             index_writes: Default::default(),
             tool_preferences: Default::default(),
+            automation_previews: Default::default(),
             listings: Default::default(),
             clipboard: Mutex::new(json!({"paths":[],"action":"","scope":"app"})),
             servers: Default::default(),
@@ -113,6 +116,9 @@ impl ExplorerCore {
                     .map(Path::new)
                     .unwrap_or(&self.home_dir),
             ));
+        }
+        if let Some(result) = automation::call(self, method, args) {
+            return result;
         }
         if let Some(result) = tool_registry::call(self, method, args) {
             return result;

@@ -220,3 +220,9 @@ misbehaves it can be reverted on its own. Nothing here is committed yet; commit 
 Ejecuta `npm test` y `npm run build:debug && npm run test:smoke` desde la raíz. Para la prueba de dos CPU usa `taskset -c 0,1 npm run test:smoke` con afinidad disponible en esas CPU. Las pruebas de conversión crean sus propios archivos. Las de LibreOffice necesitan bubblewrap y una instalación que incluya Writer, Calc e Impress. Si utilizas una instalación portátil, añade su directorio `program` al PATH del proceso de prueba. La prueba de ausencia de conversores utiliza un proceso hijo con un PATH vacío.
 
 Para repetir la medición de FFmpeg ejecuta `python3 scripts/benchmark-conversion.py`. Los tiempos incluyen el arranque del proceso y la codificación de un clip sintético. Se verifica cada salida con ffprobe.
+
+### Documentos y simulación de reglas
+
+Para probar Writer, Calc e Impress con los mismos límites de Tanatl, añade el subdirectorio `program` de LibreOffice al principio del PATH. Ejecuta `cargo test --manifest-path crates/explorer-core/Cargo.toml --lib conversion::verification::real_office`. La prueba de Writer exporta PDF y comprueba la ida y vuelta entre ODT y DOCX. La de Calc e Impress exporta ODS, XLSX, ODP y PPTX. Hay dos entradas OOXML sintéticas en `crates/explorer-core/tests/fixtures/`. Los ensayos generan los paquetes OpenDocument en el directorio temporal. En la compilación alfa identificada en la hoja de ruta, la prueba comprueba el rechazo explícito de Calc y conserva las exportaciones de Impress.
+
+Ejecuta `cargo test --manifest-path crates/explorer-core/Cargo.toml --lib automation::tests` para verificar los borradores, las omisiones, los conflictos, las etiquetas, los enlaces, la cancelación y el historial. El smoke de escritorio abre el diálogo real, simula una copia y un cambio de nombre y comprueba los dos directorios. Usa `TANATL_SMOKE_ENTRIES=100000 npm run test:smoke` para la carpeta grande.

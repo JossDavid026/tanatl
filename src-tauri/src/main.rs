@@ -259,10 +259,19 @@ async fn backend_call(
                 | "indexRemove"
                 | "indexRefresh"
                 | "visualCompare"
+                | "automationPreview"
         ) {
             return Err("Análisis desconocido".into());
         }
         let root = PathBuf::from(args[2].as_str().ok_or("Falta la ruta")?);
+        let rule = if mode == "automationPreview" {
+            Some(
+                serde_json::from_value::<explorer_core::automation::Rule>(args[3].clone())
+                    .map_err(|e| format!("Regla inválida · {e}"))?,
+            )
+        } else {
+            None
+        };
         let other = args[3].as_str().map(str::to_owned);
         let page = args[4].as_u64().unwrap_or(1).clamp(1, u32::MAX as u64) as u32;
         let core = runtime.core.clone();
@@ -279,6 +288,9 @@ async fn backend_call(
                     paths.push(Path::new(p));
                 }
             }
+            if let Some(spec) = &rule {
+                paths.extend(spec.sources.iter().map(|p| p.as_path()));
+            }
             let priority = if mode == "indexRefresh" {
                 Priority::Background
             } else {
@@ -289,7 +301,14 @@ async fn backend_call(
                 .acquire(priority, &paths, Some(&run.cancel))
                 .and_then(|_permit| {
                     run.running();
-                    if mode.starts_with("index") {
+                    if let Some(spec) = rule.as_ref() {
+                        explorer_core::automation::simulate(
+                            &core,
+                            spec,
+                            &run.cancel,
+                            |scanned, matched| run.count_progress(scanned as u64, matched as u64),
+                        )
+                    } else if mode.starts_with("index") {
                         explorer_core::folder_index::run_with_progress(
                             &core,
                             &mode,

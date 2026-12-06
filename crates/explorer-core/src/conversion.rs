@@ -1,6 +1,7 @@
 //! Explicit conversions publish each finished file without overwriting. A
 //! batch keeps the outputs it already published if a later item fails.
 mod codecs;
+pub(crate) use codecs::audio_tags;
 mod documents;
 mod hardware;
 #[cfg(test)]

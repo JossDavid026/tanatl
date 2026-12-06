@@ -884,6 +884,32 @@
       clickTool('Cerrar');
       await waitFor(()=>!document.querySelector('.file-tools-dialog'),'close productivity tool');
     };
+    const autoDest=root+'/medicion/salida';
+    const draft={version:1,name:'Archivar PDF de prueba',description:'Regla del smoke',sources:[productDir],
+      destination:autoDest,kind:'file',any:false,conditions:[{type:'extension',value:'pdf'}],excluded:[],
+      action:'copy',limit:50,priority:5};
+    const savedRule=await api.automationSave(draft);
+    check('A new rule is saved disabled',savedRule.ok===1 && (await api.automationList()).rules.some(r=>r.id===savedRule.id&&!r.enabled));
+    await PowerTools.open(productDir);
+    clickTool('Reglas de archivos');
+    await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Archivar PDF de prueba · Desactivada'),'saved rule visible');
+    clickTool('Archivar PDF de prueba · Desactivada');
+    clickTool('Simular regla');
+    await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes(autoDest+'/documento.pdf'),'rule preview result');
+    check('A simulated copy shows the real destination without writing it',
+      (await api.stat(autoDest+'/documento.pdf')).ok!==1&&(await api.stat(productDir+'/documento.pdf')).ok===1);
+    check('The simulation appears in the task center',
+      (await api.taskList()).tasks.some(t=>t.kind==='automationPreview' && t.state==='completed'));
+    clickTool('Volver a la regla');
+    const ruleControl=name=>[...document.querySelectorAll('.file-tools-fields label')].find(n=>n.firstChild.textContent===name)?.querySelector('select,input');
+    const op=ruleControl('Acción prevista');
+    op.value='rename';op.dispatchEvent(new Event('change'));
+    ruleControl('Prefijo del nombre').value='archivado-';
+    clickTool('Simular regla');
+    await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes(productDir+'/archivado-documento.pdf'),'rename simulation');
+    check('Rename preview stays in its source folder and leaves both paths untouched',
+      (await api.stat(productDir+'/archivado-documento.pdf')).ok!==1 && (await api.stat(productDir+'/documento.pdf')).ok===1);
+    await visualClose();
     const textLeft=productDir+'/texto origen.txt',textRight=productDir+'/texto destino.txt';
     await pickPowerContext(textLeft,[textLeft,textRight],'Comparación visual…');
     await waitFor(()=>[...document.querySelectorAll('.file-tools-dialog button')].some(button=>button.textContent==='Comparar archivos'),'text pair controls');

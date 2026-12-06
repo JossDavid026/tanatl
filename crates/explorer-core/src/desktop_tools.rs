@@ -112,7 +112,7 @@ fn run(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
                     break;
                 }
             }
-            versions.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            versions.sort_unstable_by_key(|row| std::cmp::Reverse(row.0));
             Ok(json!({"versions":versions}))
         }
         "tagGet" | "tagSet" => {

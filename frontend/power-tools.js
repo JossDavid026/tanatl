@@ -136,6 +136,11 @@
       git,
       workspaces,
       performance,
+      automation: async () => {
+        const active = current();
+        const module = await import('./automation.js');
+        if (active()) return module.show(context);
+      },
       nfs,
       custom,
       hash: () => scan('hash', path),

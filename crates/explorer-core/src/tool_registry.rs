@@ -62,6 +62,13 @@ const TOOLS: &[Tool] = &[
         None,
     ),
     tool(
+        "automation",
+        "Reglas de archivos",
+        "Automatización",
+        "Guarda borradores y simula sus operaciones en carpetas seleccionadas.",
+        None,
+    ),
+    tool(
         "git",
         "Estado de Git",
         "Carpeta",
