@@ -3,9 +3,20 @@
 
 use crate::native_drag;
 use std::path::Path;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub(crate) const SECONDARY_PREFIX: &str = "explorer-";
+
+pub(crate) fn is_explorer(label: &str) -> bool {
+    label == "main" || label.starts_with(SECONDARY_PREFIX)
+}
+pub(crate) fn notify_budget_change(app: &AppHandle, excluded: Option<&str>) {
+    for (label, window) in app.webview_windows() {
+        if is_explorer(&label) && Some(label.as_str()) != excluded {
+            let _ = window.emit_to(label.as_str(), "fx:resource-windows", ());
+        }
+    }
+}
 
 /// La ventana que atiende peticiones externas (lanzador, xdg-open, D-Bus):
 /// la principal si sigue abierta, si no cualquier otra ventana del explorador.
@@ -86,6 +97,7 @@ pub(crate) fn open_secondary(app: &AppHandle, id: u64, folder: &str) -> Result<S
     .build()
     .map_err(|error| error.to_string())?;
     native_drag::install(&window).map_err(|error| error.to_string())?;
+    notify_budget_change(app, None);
     let _ = window.set_focus();
     Ok(label)
 }

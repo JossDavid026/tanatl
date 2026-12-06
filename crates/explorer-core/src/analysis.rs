@@ -23,14 +23,14 @@ fn check(cancel: &AtomicBool) -> Result<(), String> {
 
 pub(crate) fn inventory(
     root: &Path,
-    cancel: &AtomicBool,
+    mut checkpoint: impl FnMut() -> Result<(), String>,
     mut skipped: Option<&mut usize>,
 ) -> Result<Inventory, String> {
     let mut entries = Inventory::new();
     let mut pending = vec![PathBuf::new()];
     let mut visited = HashSet::new();
     while let Some(relative) = pending.pop() {
-        check(cancel)?;
+        checkpoint()?;
         let directory = root.join(&relative);
         let fd = OpenOptions::new()
             .read(true)
@@ -58,7 +58,7 @@ pub(crate) fn inventory(
         for entry in
             fs::read_dir(format!("/proc/self/fd/{}", fd.as_raw_fd())).map_err(|e| e.to_string())?
         {
-            check(cancel)?;
+            checkpoint()?;
             let entry = entry.map_err(|e| e.to_string())?;
             let key = relative.join(entry.file_name());
             if key.to_str().is_none() {
@@ -256,7 +256,11 @@ pub fn run(
         return Ok(json!({"hash":hash(root,&m,cancel)?}));
     }
     let mut skipped = 0;
-    let entries = inventory(root, cancel, (mode == "storage").then_some(&mut skipped))?;
+    let entries = inventory(
+        root,
+        || check(cancel),
+        (mode == "storage").then_some(&mut skipped),
+    )?;
     match mode {
         "storage" => {
             let mut result = storage(root, &entries);
@@ -272,7 +276,7 @@ pub fn run(
                 root,
                 right,
                 &entries,
-                &inventory(right, cancel, None)?,
+                &inventory(right, || check(cancel), None)?,
                 cancel,
             )
         }

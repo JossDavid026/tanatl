@@ -3,6 +3,7 @@
 mod subprocess;
 mod svg;
 
+use crate::performance::Priority;
 use crate::{search, ExplorerCore};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, Utc};
@@ -14,7 +15,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashSet, VecDeque},
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::{
@@ -34,10 +35,8 @@ const DISPLAY_SIDE: u32 = 2048;
 const THUMB_SIDE: u32 = 200;
 const MAX_BATCH: usize = 128;
 const MAX_SCAN: usize = 100_000;
-// All callers, including independent windows, share one decoder budget.
-static DECODE_LOCK: Mutex<()> = Mutex::new(());
+
 static BATCH_ID: AtomicU64 = AtomicU64::new(1);
-static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 static CACHE_STATS: Mutex<Option<CacheStats>> = Mutex::new(None);
 static CPU_SAMPLE: Mutex<Option<(Instant, u64, f64)>> = Mutex::new(None);
 
@@ -347,43 +346,32 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         *stats = prune_cache(dir, (bytes.len() + 32) as u64)?;
     }
     let previous_size = fs::metadata(path).ok().map(|m| m.len());
-    let temp = dir.join(format!(
-        ".{}-{}.tmp",
-        std::process::id(),
-        TEMP_ID.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp)
-            .map_err(|e| e.to_string())?;
-        file.write_all(&Sha256::digest(bytes))
-            .map_err(|e| e.to_string())?;
-        file.write_all(bytes).map_err(|e| e.to_string())?;
-        // The cache is disposable; atomic publication is sufficient. An fsync
-        // for every thumbnail would stall small machines and rotating disks.
-        drop(file);
-        fs::rename(&temp, path).map_err(|e| e.to_string())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    } else {
-        stats.bytes = stats
-            .bytes
-            .saturating_sub(previous_size.unwrap_or(0))
-            .saturating_add((bytes.len() + 32) as u64);
-        if previous_size.is_none() {
-            stats.files += 1;
-        }
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    temp.write_all(&Sha256::digest(bytes))
+        .and_then(|_| temp.write_all(bytes))
+        .map_err(|e| e.to_string())?;
+    // The cache is disposable. Atomic replacement suffices here.
+    temp.persist(path).map_err(|e| e.error.to_string())?;
+    stats.bytes = stats
+        .bytes
+        .saturating_sub(previous_size.unwrap_or(0))
+        .saturating_add((bytes.len() + 32) as u64);
+    if previous_size.is_none() {
+        stats.files += 1;
     }
-    result
+    Ok(())
 }
 
 fn image_bytes(core: &ExplorerCore, path: &Path, side: u32) -> Result<Vec<u8>, String> {
-    let _guard = DECODE_LOCK
-        .lock()
-        .map_err(|_| "El lector de imágenes no está disponible")?;
+    image_with_priority(core, path, side, Priority::Interactive)
+}
+fn image_with_priority(
+    core: &ExplorerCore,
+    path: &Path,
+    side: u32,
+    priority: Priority,
+) -> Result<Vec<u8>, String> {
+    let _permit = core.resources.acquire(priority, &[path], None)?;
     let (canonical, meta) = regular_image(path)?;
     let cached = cache_path(core, &canonical, &meta, side);
     if let Some(bytes) = read_cached(&cached) {
@@ -402,9 +390,6 @@ fn image_bytes(core: &ExplorerCore, path: &Path, side: u32) -> Result<Vec<u8>, S
 
 // Short-lived ZIP members have no stable cache key.
 pub(crate) fn preview_temporary(path: &Path) -> Result<Value, String> {
-    let _guard = DECODE_LOCK
-        .lock()
-        .map_err(|_| "El lector de imágenes no está disponible")?;
     Ok(data_url(&decode_jpeg(path, DISPLAY_SIDE)?))
 }
 
@@ -423,9 +408,6 @@ fn image_animation(path: &Path) -> Result<Value, String> {
     const MAX_ANIMATION_BYTES: u64 = 8 * 1024 * 1024;
     const MAX_ANIMATION_PIXELS: u64 = 8_000_000;
     const MAX_FRAMES: u64 = 120;
-    let _guard = DECODE_LOCK
-        .lock()
-        .map_err(|_| "El lector de imágenes no está disponible")?;
     if extension(path) != "gif" {
         return Err("La animación requiere un archivo GIF".into());
     }
@@ -590,9 +572,8 @@ fn list_images(root: &Path, depth_limit: usize) -> Result<Value, String> {
 }
 
 fn cached_thumbs(core: &ExplorerCore, paths: &[&str]) -> Result<Value, String> {
-    let _guard = DECODE_LOCK
-        .lock()
-        .map_err(|_| "El lector de imágenes no está disponible")?;
+    let roots: Vec<_> = paths.iter().map(Path::new).collect();
+    let _permit = core.resources.acquire(Priority::Active, &roots, None)?;
     let mut result = Map::new();
     for raw in paths {
         if let Ok((path, meta)) = regular_image(Path::new(raw)) {
@@ -617,7 +598,7 @@ fn generate_batch(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> 
         }
         // A failed member is explicitly null so the renderer can show its file
         // icon; a failure never becomes an empty successful JPEG.
-        let value = image_bytes(core, Path::new(raw), THUMB_SIDE)
+        let value = image_with_priority(core, Path::new(raw), THUMB_SIDE, Priority::Active)
             .map(|b| data_url(&b))
             .unwrap_or(Value::Null);
         result.insert(raw.into(), value);
@@ -649,13 +630,10 @@ fn cache_folder(core: &ExplorerCore, folder: &Path, sync_only: bool) -> Result<V
                 }
             }
         }
-        match image_bytes(core, path, THUMB_SIDE) {
+        match image_with_priority(core, path, THUMB_SIDE, Priority::Background) {
             Ok(_) => count += 1,
             Err(error) => failed.push(json!({"path":path,"error":error})),
         }
-        // Give foreground Photos/visible-thumbnail requests a chance to acquire
-        // the decoder before continuing this explicitly requested background job.
-        std::thread::sleep(std::time::Duration::from_millis(3));
     }
     Ok(if sync_only {
         json!({"ok":1,"newFiles":count,"failed":failed})
@@ -734,6 +712,12 @@ fn cpu_percent(ticks: u64, ticks_per_second: u64) -> f64 {
 }
 
 fn resource_usage(core: &ExplorerCore) -> Value {
+    let mut recent = core.monitor.lock().unwrap();
+    if let Some((at, data)) = recent.as_ref() {
+        if at.elapsed().as_secs() < 8 {
+            return data.clone();
+        }
+    }
     let mut total = 0;
     let mut free = 0;
     let (pages, ticks, process_count) = process_tree_usage(std::process::id());
@@ -774,8 +758,10 @@ fn resource_usage(core: &ExplorerCore) -> Value {
             state.as_ref().map(|s| s.files)
         })
         .unwrap_or(0);
-    json!({"rssMB":rss,"heapMB":0,"loadPct":cpu,"freeMB":free,"totalMB":total,"cached":cached,
-        "ramScope":"process-tree-rss","cpuScope":"process-tree","cpuUnit":"percent-of-one-core","processCount":process_count})
+    let snapshot = json!({"rssMB":rss,"heapMB":0,"loadPct":cpu,"freeMB":free,"totalMB":total,"cached":cached,
+        "ramScope":"process-tree-rss","cpuScope":"process-tree","cpuUnit":"percent-of-one-core","processCount":process_count});
+    *recent = Some((Instant::now(), snapshot.clone()));
+    snapshot
 }
 
 /// Synchronous core RPC. The desktop shell must run this on a blocking worker.
@@ -793,10 +779,10 @@ pub fn call(core: &ExplorerCore, method: &str, args: &[Value]) -> Option<Result<
             .and_then(|p| image_bytes(core, &p, THUMB_SIDE))
             .map(|b| data_url(&b)),
         "imageUrl" | "displayImage" => path_arg(args)
-            .and_then(|p| image_bytes(core, &p, DISPLAY_SIDE))
+            .and_then(|p| image_bytes(core, &p, core.resources.budget().preview_side))
             .map(|b| data_url(&b)),
         "imageBytes" => path_arg(args)
-            .and_then(|p| image_bytes(core, &p, DISPLAY_SIDE))
+            .and_then(|p| image_bytes(core, &p, core.resources.budget().preview_side))
             .map(|b| json!({"ok":1,"base64":STANDARD.encode(b),"mime":"image/jpeg","sized":true})),
         "getVideoThumb" => path_arg(args)
             .and_then(|p| {
@@ -807,7 +793,10 @@ pub fn call(core: &ExplorerCore, method: &str, args: &[Value]) -> Option<Result<
                 }
             })
             .map(|b| data_url(&b)),
-        "imageAnimation" => path_arg(args).and_then(|p| image_animation(&p)),
+        "imageAnimation" => path_arg(args).and_then(|p| {
+            let _permit = core.resources.acquire(Priority::Interactive, &[&p], None)?;
+            image_animation(&p)
+        }),
         "getCachedThumbs" => paths_arg(args).and_then(|p| cached_thumbs(core, &p)),
         "generateThumbBatch" => generate_batch(core, args),
         "cancelThumbBatch" | "newBatchId" => {

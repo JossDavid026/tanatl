@@ -8,6 +8,7 @@ import vm from 'node:vm';
 
 const root = new URL('../', import.meta.url);
 const read = name => readFileSync(new URL(name, root), 'utf8');
+for (const file of ['smoke', 'preview', 'drag']) new vm.Script(read(`tests/${file}.js`), {filename:`tests/${file}.js`});
 const scriptOf = name => [...read(`frontend/${name}`).matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].filter(match => !match[1].includes('src=')).map(match => match[2]).join('\n');
 for (const name of ['explorer.html', 'photos.html']) new vm.Script(scriptOf(name), { filename:name });
 new vm.Script(read('frontend/bridge.js'), { filename:'bridge.js' });
@@ -48,6 +49,10 @@ cache.tooLarge='0123456';
 assert.equal(cache.tooLarge,undefined,'Oversized URLs must not bypass the byte budget');
 delete cache.b;cache.d='dddd';
 assert.equal(cache.c,'cc');assert.equal(cache.d,'dddd');
+context.resizeUrlCache(cache,1,4);
+assert.equal(cache.c,undefined);assert.equal(cache.d,'dddd','Shrinking preserves the retained URL');
+context.resizeUrlCache(cache,4,12);cache.e='ee';
+assert.equal(cache.d,'dddd','Growing the budget does not evict decoded URLs');
 const preloadMethods = [...read('preload.js').matchAll(/^\s{2}(\w+):/gm)].map(match=>match[1]);
 for(const method of preloadMethods) assert.equal(typeof api[method], 'function', `Missing preload method: ${method}`);
 for(const name of ['explorer.html','photos.html']) {

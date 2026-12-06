@@ -2,18 +2,19 @@
 //! Call from a worker thread; filesystem and desktop processes may block.
 mod actions;
 pub mod analysis;
-pub mod folder_index;
 mod clipboard;
 mod cloud;
 mod desktop_tools;
 mod devices;
 mod files;
+pub mod folder_index;
 mod history;
 pub mod media;
 mod network;
 mod network_keys;
 mod network_servers;
 mod partial_copy;
+pub mod performance;
 pub mod portable;
 mod quick_preview;
 pub mod search;
@@ -37,6 +38,9 @@ pub struct ExplorerCore {
     pub home_dir: PathBuf,
     pub config_dir: PathBuf,
     pub cache_dir: PathBuf,
+    pub resources: performance::Resources,
+    monitor: Mutex<Option<(std::time::Instant, Value)>>,
+    settings_write: Mutex<()>,
     index_writes: Mutex<()>,
     tool_preferences: Mutex<()>,
     listings: Mutex<files::Listings>,
@@ -65,7 +69,15 @@ impl ExplorerCore {
         let history = Arc::new(history::History::default());
         let transfers =
             transfers::TransferManager::open(history.clone(), Some(config.join("transfers")))?;
+        let resources = performance::Resources::default();
+        resources.watch_transfer(transfers.activity());
+        if let Ok(settings) = storage::load(&config, "settings", Value::Null) {
+            resources.configure(&settings);
+        }
         Ok(Self {
+            resources,
+            settings_write: Default::default(),
+            monitor: Default::default(),
             home_dir: home,
             config_dir: config,
             cache_dir: cache,
@@ -91,6 +103,14 @@ impl ExplorerCore {
         let args = args
             .as_array()
             .ok_or("Los argumentos deben ser una lista")?;
+        if method == "resourcePolicy" {
+            return Ok(self.resources.describe(
+                args.first()
+                    .and_then(Value::as_str)
+                    .map(Path::new)
+                    .unwrap_or(&self.home_dir),
+            ));
+        }
         if let Some(result) = desktop_tools::call(self, method, args) {
             return result;
         }
@@ -110,6 +130,15 @@ impl ExplorerCore {
             return actions::rename_plan(args.first().ok_or("Faltan opciones")?);
         }
         if matches!(method, "zipPhotoList" | "zipPhotoPreview") {
+            let _permit = if method == "zipPhotoPreview" {
+                Some(self.resources.acquire(
+                    performance::Priority::Interactive,
+                    &[Path::new(string_arg(args, 0)?)],
+                    None,
+                )?)
+            } else {
+                None
+            };
             return zip_photos::call(method, args);
         }
         if method == "archive" {
@@ -374,12 +403,22 @@ mod tests {
         std::fs::write(old.join("prefs.json"), "{}").unwrap();
         let dir = migrate_app_dir(temp.path(), &|_| false, |a, b| std::fs::rename(a, b));
         assert_eq!(dir, temp.path().join(APP_DIR));
-        assert_eq!(std::fs::read_to_string(dir.join("prefs.json")).unwrap(), "{}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("prefs.json")).unwrap(),
+            "{}"
+        );
         assert!(old.is_symlink());
-        assert_eq!(std::fs::read_to_string(old.join("prefs.json")).unwrap(), "{}");
+        assert_eq!(
+            std::fs::read_to_string(old.join("prefs.json")).unwrap(),
+            "{}"
+        );
         // Una segunda vez ya no hay nada que mover.
         assert_eq!(
-            migrate_app_dir(temp.path(), &|_| panic!("no debe revisar montajes"), |_, _| panic!()),
+            migrate_app_dir(
+                temp.path(),
+                &|_| panic!("no debe revisar montajes"),
+                |_, _| panic!()
+            ),
             dir
         );
     }
@@ -389,7 +428,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let old = temp.path().join(LEGACY_APP_DIR);
         std::fs::create_dir(&old).unwrap();
-        assert_eq!(migrate_app_dir(temp.path(), &|_| true, |_, _| panic!()), old);
+        assert_eq!(
+            migrate_app_dir(temp.path(), &|_| true, |_, _| panic!()),
+            old
+        );
         let failed = migrate_app_dir(temp.path(), &|_| false, |_, _| {
             Err(std::io::Error::other("ocupado"))
         });
@@ -415,7 +457,10 @@ mod tests {
 
     #[test]
     fn mountinfo_fields_are_unescaped() {
-        assert_eq!(unescape_mountinfo("/home/a\\040b/x\\134y"), "/home/a b/x\\y");
+        assert_eq!(
+            unescape_mountinfo("/home/a\\040b/x\\134y"),
+            "/home/a b/x\\y"
+        );
         assert_eq!(unescape_mountinfo("/plain"), "/plain");
         assert_eq!(unescape_mountinfo("/end\\04"), "/end\\04");
     }

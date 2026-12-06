@@ -22,20 +22,27 @@
   };
   window.showAppError = showError;
   // Data URLs carry image bytes, so a count AND byte budget keeps folder browsing bounded.
+  const cacheLimits = new WeakMap();
+  window.resizeUrlCache = (cache, entries, bytes) => cacheLimits.get(cache)?.(entries, bytes);
   window.createUrlCache = (maxItems = 256, maxChars = 12 * 1024 * 1024) => {
     const target = Object.create(null), order = new Map();
     let chars = 0;
     const remove = key => { if (order.has(key)) { chars -= order.get(key); order.delete(key); delete target[key]; } };
-    return new Proxy(target, {
+    const trim = () => {
+      while (order.size > maxItems || chars > maxChars) remove(order.keys().next().value);
+    };
+    const cache = new Proxy(target, {
       set(_target, key, value) {
         remove(key);
         if (typeof value !== 'string' || value.length > maxChars) return true;
         target[key] = value; order.set(key, value.length); chars += value.length;
-        while (order.size > maxItems || chars > maxChars) remove(order.keys().next().value);
+        trim();
         return true;
       },
       deleteProperty(_target, key) { remove(key); return true; },
     });
+    cacheLimits.set(cache, (items, bytes) => { maxItems = Math.max(0, items); maxChars = Math.max(0, bytes); trim(); });
+    return cache;
   };
   addEventListener('error', event => showError(event.error || event.message));
   addEventListener('unhandledrejection', event => { showError(event.reason); event.preventDefault(); });
@@ -70,7 +77,7 @@
   const api = {};
   const methods = ['readdir','readdirPaged','listImages','scanImages','getThumb','getVideoThumb','getCachedThumbs','generateThumbBatch','cancelThumbBatch','newBatchId','imageUrl','displayImage','homedir','quickPaths','openFile','trash','rename','smartRename','copy','smartCopy','moveTo','copyFile','mkdir','stat','openTerminal','getAppsForFile','openWith','setDefaultApp','getSortedList','clipSet','clipGet','loadCfg','saveCfg','sessionSave','sessionLoad','memoryLoad','memorySave','memoryCacheFolder','memorySyncFolder','netListMounted','getResourceUsage','clearThumbQueue','logClient','reportViewer'];
   const thumbnailMethods = new Set(['getThumb','getVideoThumb']);
-  methods.push('netMount','netProbe','netEnumShares','netScan','netTest','netTrustHost','netStatus','netUnmount','quickPreview','videoPrepare','videoRelease','transferStart','transferList','transferCancel','transferRetry','transferResolve','permanentDelete');
+  methods.push('resourcePolicy','netMount','netProbe','netEnumShares','netScan','netTest','netTrustHost','netStatus','netUnmount','quickPreview','videoPrepare','videoRelease','transferStart','transferList','transferCancel','transferRetry','transferResolve','permanentDelete');
   methods.push('analyzeFiles','desktopTool','toolPreference','transferPause','transferResume','transferSave');
   methods.push('folderEntries','zipPhotoList','zipPhotoPreview','zipPhotoExtract');
   methods.push('undo','undoStatus','bulkRenamePreview','bulkRename','trashList','trashRestore','trashEmpty','archive','deviceList','deviceMount','deviceUnmount');
@@ -119,6 +126,7 @@
     isSecondaryWindow: () => current.label !== 'main',
     openWindow: folder => invoke('open_window', { folder }),
     explorerWindowCount: async () => (await tauri.window.getAllWindows()).filter(w => w.label === 'main' || w.label.startsWith('explorer-')).length,
+    onResourceWindows: cb => subscribe('fx:resource-windows', cb),
     onCfgChanged: cb => subscribe('fx:cfg-changed', message => { if (message?.from !== current.label) cb(message); }),
     searchStart: async (id, root, query, opts) => {
       await Promise.all([...listeners.values()]);

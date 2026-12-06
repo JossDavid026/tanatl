@@ -131,6 +131,9 @@ fn preview(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     let mut result = if crate::files::VIDEOS.contains(&extension.as_str()) {
         json!({"kind":"video"})
     } else if extension == "pdf" {
+        let _permit =
+            core.resources
+                .acquire(crate::performance::Priority::Interactive, &[&path], None)?;
         if metadata.len() > PDF_BYTES {
             return Err("El PDF supera el límite de vista previa (64 MiB). Ábrelo con la aplicación predeterminada.".into());
         }

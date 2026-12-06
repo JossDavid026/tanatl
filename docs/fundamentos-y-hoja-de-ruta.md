@@ -1,0 +1,103 @@
+# Fundamentos de rendimiento de Tanatl
+
+Este bloque parte de Tanatl 0.8.0. La etiqueta pública apunta a `5b1a3e0` y la base de desarrollo a `44df28a`. Sus fuentes de aplicación coinciden. La versión de la aplicación sigue en 0.8.0.
+
+## Auditoría inicial
+
+| Área | Comportamiento observado en 0.8.0 | Decisión |
+| --- | --- | --- |
+| Arranque y ventanas | Tauri empaqueta `frontend/`. Los HTML de la raíz, `main.js` y `preload.js` proceden de Electron. El verificador todavía usa el contrato de preload. La ventana principal guarda la sesión y las secundarias restauran su carpeta. | Conservar las referencias y el formato de sesión. Compartir la política en el único `ExplorerCore` del proceso. |
+| IPC y decodificación | El shell enviaba el trabajo bloqueante a trabajadores. Un mutex asíncrono y otro mutex estático serializaban decodificaciones incluso en ventanas independientes. El explorador consultaba primero las miniaturas en disco y luego pedía generar las ausentes, volviendo a comprobar la caché. | Admitir las lecturas pesadas con prioridades. Consultar la caché y decodificar cada miniatura en una sola llamada por lote. |
+| Listados y DOM | Rust comparte con `Arc` los nombres ordenados durante la paginación. El renderer virtualiza las tres vistas a partir de 1 000 entradas, aunque también retenía una copia por grupo y una tabla de posición para cada ruta, aun sin agrupar. | Conservar las páginas y la virtualización. Reutilizar la lista sin agrupar y calcular la posición cuando se pide revelar un elemento. |
+| Memoria multimedia | El coste incluye el proceso GTK/Tauri, WebKit y los decodificadores. El perfil de JavaScript usaba solo `hardwareConcurrency`. Cambiar de perfil descartaba toda la caché de URL de esa ventana. | Medir cada grupo de procesos y redimensionar la caché existente. Mantener los topes independientes para píxeles, entrada, GIF, PDF y subprocesos. |
+| Búsquedas, índices y análisis | Las búsquedas y los análisis tienen cancelación por ventana pero competían por los recursos de todas las ventanas. El índice SQLite se construye en un archivo temporal y se publica al completar. El inventario recursivo conserva metadatos en memoria. | Aplicar admisión y cancelación también durante la espera. Dar paso al trabajo explícito cuando hay una actualización automática del índice. Mantener el límite actual de inventario. |
+| Transferencias | `transfers.rs`, `file_operations.rs` y `partial_copy.rs` coordinan destino, conflictos, diario y reanudación. Un único trabajador ejecuta las mutaciones. | La cola informa de una transferencia en curso para reducir trabajo secundario. El paralelismo de lecturas se configura aparte de las mutaciones. |
+| Vigilancia, red y nube | Las vistas activas registran carpetas con `notify`. SMB, SSHFS, NFS, rclone y el llavero tienen ciclos de vida y garantías propios. Los avisos locales pueden omitir cambios remotos. | Mantener esos flujos. Clasificar montajes por `mountinfo` para limitar lecturas remotas. La actualización automática de índices se reserva a árboles locales identificados. |
+| Seguridad y ciclo de vida | Un lote de miniaturas podía seguir tras retirar un panel. La navegación de una ventana avanzaba la generación global de miniaturas de las demás. El nombre del temporal de caché se construía con PID y contador. | Invalidar el panel que se retira, liberar referencias y dejar de cancelar lotes ajenos. Publicar la miniatura usando un temporal exclusivo en la carpeta de caché. Conservar permisos de Tauri, CSP, llavero y comprobaciones de identidad SSH. |
+
+El binario incluye los recursos estáticos de `frontend/`. La compilación usa Node para la herramienta de Tauri. En ejecución, GTK y WebKit presentan la interfaz. El núcleo utiliza `rusqlite` y los decodificadores existentes. El shell vigila las carpetas con `notify`. El puente mantiene los argumentos estructurados y la configuración de contenido local bajo CSP. El cambio reutiliza la capacidad IPC del explorador y conserva el formato de favoritos, preferencias y sesión.
+
+## Política implementada
+
+**Ajustes → Rendimiento** y **Herramientas → Rendimiento** abren la misma configuración. El identificador anterior `power` sigue correspondiendo a alto rendimiento. Una configuración antigua sin perfil o con un identificador desconocido inicia en Automático. El backend lee `settings.json` al arrancar y actualiza su política después de guardar correctamente los ajustes.
+
+| Perfil | Trabajadores de CPU | Lecturas de almacenamiento | Lecturas remotas | Caché de URL entre ventanas del explorador | Precarga |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ligero | 1 | 1 | 1 | 8 MiB | 0 px |
+| Equilibrado | 3 | 2 | 2 | 24 MiB | 240 px |
+| Alto rendimiento | 6 | 4 | 3 | 64 MiB | 600 px |
+| Personalizado | 1–16 | 1–16 | 1–8 | 4–512 MiB | 0–1 500 px |
+
+Automático elige Ligero con hasta dos CPU lógicas utilizables o hasta 4 GiB de RAM. Elige Alto rendimiento a partir de ocho CPU y 8 GiB, y Equilibrado en los demás casos. En Ligero se piden miniaturas al entrar en el área visible y se reduce la frecuencia de esos lotes.
+
+Las cifras son techos. Cada lectura pesada ocupa un hueco de CPU y otro de almacenamiento. Una lectura en un montaje remoto también cuenta contra el límite de red. Esta versión observa la ocupación de sus propios cupos de red y la presión de E/S que informa Linux. La utilización total de la interfaz de red por otras aplicaciones queda fuera del cálculo. La cantidad de procesadores utilizables y la memoria disponible acotan el número efectivo de decodificadores. Una transferencia en curso reduce la concurrencia de lecturas y suspende la precarga. La cola de copias y movimientos conserva un escritor. Los controles de miniaturas automáticas y calidad de vista previa son independientes.
+
+`crates/explorer-core/src/performance/linux.rs` lee topología, afinidad, memoria disponible, carga, presión PSI, alimentación y límites jerárquicos de cgroup v2. Clasifica el almacenamiento físico cuando sysfs permite identificarlo y distingue montajes remotos. Si falta un contador, queda sin valor. El proceso toma como máximo una muestra cada diez segundos cuando recibe trabajo o cuando una ventana visible actualiza su indicador. El gestor carece de hilo de monitorización. Con batería, presión o carga alta reduce el trabajo y necesita 45 segundos de observaciones estables antes de recuperar los límites normales.
+
+`performance/mod.rs` administra permisos de ejecución mediante RAII. Entre solicitudes admisibles tienen preferencia las vistas previas explícitas, luego las búsquedas, análisis y miniaturas, y por último la precarga y el índice automático. Las solicitudes de igual prioridad conservan el orden de llegada. Cancelar una búsqueda en espera libera su posición. Una petición remota esperando su cupo permite avanzar a una lectura local. El listado de navegación, la cancelación y la resolución de conflictos siguen teniendo acceso independiente.
+
+Al activar la actualización de índices en Alto rendimiento o Personalizado, abrir una carpeta puede renovar su índice de nombres después de 24 horas. Hace falta que el usuario ya haya creado ese índice. El backend comprueba el árbol de montajes y el estado de recursos. Si se aplaza o cancela la reconstrucción, se conserva la última versión publicada. La búsqueda, la actualización y el borrado manual del índice continúan disponibles.
+
+## Código y dependencias
+
+- El núcleo integra la política en `lib.rs`, `storage.rs`, `media.rs`, `files.rs`, `analysis.rs`, `folder_index.rs`, `quick_preview.rs` y `transfers.rs`. `portable.rs` recibió cuatro ajustes de formato para la comprobación de rustfmt.
+- El shell coordina las ventanas, la admisión y la cancelación en `src-tauri/src/main.rs` y `windows.rs`. El frontend utiliza el puente existente en `bridge.js`, la configuración en `power-tools.js` y el ciclo de vida de paneles y miniaturas en `explorer.html` y `virtual-folders.js`.
+- `scripts/benchmark-folders.py` mide procesos en Wayland. `scripts/smoke.py`, `tests/smoke.js` y `scripts/check-frontend.mjs` verifican la ruta de usuario y las condiciones de regresión. Se reutilizan crates y dependencias de la aplicación. Para la comparativa hacen falta Hyprland, psutil y FFmpeg, que crea el video de prueba.
+
+## Instalación y actualización
+
+Para probar los cambios locales, ejecuta `npm ci`, `npm run build` y `./src-tauri/target/release/tanatl` desde el checkout con las dependencias de compilación descritas en el README. Cierra otras instancias antes de probar el ejecutable. La receta de pacman publicada anteriormente instala 0.8.0-1. Esta revisión se valida en el checkout de desarrollo.
+
+## Hoja de ruta
+
+| Bloque | Estado | Siguiente verificación o entrega |
+| --- | --- | --- |
+| Fundamentos | Implementado en la rama de desarrollo. Resultados y alcance en la sección de verificación. | Revisar mediciones en la Lenovo, en Plasma y en XFCE. Mantener los mismos escenarios para comparar nuevas revisiones. |
+| Productividad | Pendiente. Hay cola de transferencias, herramientas por diálogo, búsqueda avanzada, índices manuales y comparación de carpetas. | Compartir el estado de tareas con cancelación, incorporar registro de herramientas, actualización incremental de índices, conversión y comparación visual. Verificar publicación segura de salidas y conflictos. |
+| Administración avanzada | Pendiente. Existen acciones personalizadas, estado Git e integraciones de red y DVG. | Añadir simulación e historial de reglas, acciones Git locales y conexiones unificadas. Comprobar los permisos y la detección de herramientas opcionales. |
+| Funcionalidades inteligentes | Pendiente. La detección de duplicados exactos usa contenido y el índice SQLite busca nombres. | Separar similitud visual de igualdad exacta. Introducir búsqueda semántica solo con índice estable, modelos locales consentidos, exclusiones y borrado completo. |
+
+La comparativa se puede repetir con tres muestras por aplicación y tamaño.
+
+```sh
+python3 scripts/benchmark-folders.py --sizes 100 1000 10000 50000 100000 --runs 3 --json /tmp/tanatl-memoria.json
+```
+
+`--apps tanatl` permite medir en un entorno que tenga únicamente Tanatl. Se pueden indicar ejecutables con `--tanatl`, `--thunar` y `--dolphin`. Cada ejecución tiene HOME, rutas XDG y un bus de sesión temporales. El generador crea PNG, PDF, MP4 y archivos pequeños con contenido. Se alterna el orden de los programas entre repeticiones. El tiempo de apertura termina cuando Hyprland informa que la ventana está mapeada. El muestreo del árbol informa RSS, PSS y USS para el proceso principal, WebKit y los auxiliares que observa. El pico RSS es el máximo de las muestras. Se registra CPU durante los cuatro primeros segundos tras aparecer la ventana y durante los dos siguientes. Los contadores inaccesibles dejan PSS o USS sin valor. Las mediciones de interfaz y operaciones se registran por separado en `.artifacts/smoke.json`, dentro de `timings`.
+
+## Verificación y mediciones
+
+En un Dell Pro 14 PC14255 con Ryzen 5 PRO 230 (6 núcleos, 12 hilos), 14,8 GiB de RAM y corriente eléctrica, se ejecutaron 45 aperturas en Hyprland/Wayland. Cada aplicación abrió cada tamaño tres veces. Se usó Linux 7.3.7-2-cachyos, WebKitGTK 2.54.4, Dolphin 26.08.3 y Thunar 4.20.10. Los archivos estaban en tmpfs. La mediana de tres ejecuciones describe este equipo y esta carga.
+
+| Entradas | Tanatl, ventana (s) | Tanatl, RSS (MiB) | Tanatl, PSS (MiB) | Tanatl, USS (MiB) | Dolphin, PSS (MiB) | Thunar, PSS (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 0,316 | 499,2 | 237,4 | 179,7 | 57,5 | 37,7 |
+| 1 000 | 0,316 | 508,7 | 246,8 | 189,1 | 61,6 | 40,6 |
+| 10 000 | 0,321 | 514,4 | 252,7 | 194,8 | 71,6 | 69,7 |
+| 50 000 | 0,322 | 533,5 | 270,2 | 210,8 | 118,1 | 193,8 |
+| 100 000 | 0,316 | 558,8 | 295,7 | 236,3 | 175,9 | 347,9 |
+
+Con 100 000 entradas, las medianas del proceso principal y de WebKit fueron 96,8 y 198,7 MiB de PSS. RSS cuenta páginas compartidas en cada proceso, PSS las distribuye proporcionalmente y USS cuenta las privadas. El pico de RSS observado fue de 563,4 MiB. La CPU del árbol promedió 52,4 % durante la primera ventana de cuatro segundos y 12,4 % durante los últimos dos. En esta escala un núcleo ocupado equivale al 100 %. El listado puede seguir cargándose al tomar la muestra final. La tabla permite comparar el coste a cada tamaño y separar la memoria de las bibliotecas compartidas.
+
+En dos aperturas adicionales, tras 15 segundos de estabilización sin interacción, la CPU de Tanatl promedió 1,5 % (100 entradas) y 1,0 % (100 000) durante dos segundos. Puede repetirse con `--apps tanatl --sizes 100 100000 --runs 1 --settle-seconds 15`.
+
+El benchmark comprueba en la sesión guardada que Tanatl abrió la carpeta prevista. Esto reveló una referencia obsoleta al antiguo perfil de JavaScript que interrumpía el arranque con preferencias nuevas. Se corrigió la inicialización y se descartaron los ensayos que solo habían abierto la carpeta personal. Cada muestra válida, los contadores por grupo y una referencia independiente del paquete publicado 0.8.0-1 se conservan en el [registro JSON](mediciones-recursos.json). La referencia tiene una sola ejecución por tamaño y aplicación (Tanatl y Dolphin). El árbol de procesos permite atribuir memoria al renderer y al principal. Dentro de WebKit, la medición agrega JavaScript, DOM, píxeles y bibliotecas.
+
+### Pruebas de interfaz
+
+En una ejecución con símbolos de depuración, el primer listado inicial se observó a los 321 ms desde el inicio del documento. Al navegar después a una carpeta de 100 000 entradas de prueba, la primera página llegó en 120 ms y el listado completo en 3083 ms. Las tres vistas permitieron llegar al último elemento con menos de 700 elementos de archivo en el DOM. La búsqueda de contenido de prueba tardó 452 ms, generar una miniatura de PNG tomó 21 ms y publicar una copia de 8 MiB tomó 421 ms, incluida la espera de la interfaz hasta ver el estado final. Estos tiempos corresponden a operaciones individuales en tmpfs.
+
+En ese mismo recorrido el PSS del árbol pasó de 453,4 MiB a 514,5 MiB al abrir la segunda ventana. Al cerrarla fue 513,0 MiB y cinco segundos después, 508,5 MiB. La diferencia respecto del valor previo fue de 55,1 MiB. El núcleo conserva hasta 16 instantáneas acotadas de nombres y retira las vencidas al insertar otra. Para distinguir caché reutilizable de crecimiento sostenido hacen falta ciclos repetidos con el mismo contenido.
+
+Con afinidad limitada a dos CPU lógicas, Automático eligió Ligero. La primera página de 12 000 entradas llegó en 67 ms y el listado completo en 470 ms. Ambas ejecuciones del smoke superaron 168 comprobaciones, incluida la persistencia de los límites personalizados, la vista previa manual y el reparto entre ventanas.
+
+Pasaron 150 pruebas Rust del núcleo, 5 del shell Tauri, las comprobaciones del frontend, el formato Rust y las compilaciones de depuración y optimizada. Clippy informó dos sugerencias de ordenación ya presentes en la base. Seis pruebas de integración quedaron omitidas por requerir entornos aislados de SMB, SSHFS, OAuth o WebDAV. Quedan por medir el almacenamiento físico de la Lenovo, un NAS y los escritorios Plasma y XFCE. También queda por caracterizar qué memoria se conserva después de varios ciclos de apertura y cierre.
+
+Para repetir las comprobaciones de interfaz desde la raíz, con una compilación de depuración y una sesión Wayland activa, ejecuta
+
+```sh
+TANATL_SMOKE_ENTRIES=100000 TANATL_SMOKE_MEMORY=1 npm run test:smoke
+taskset -c 0,1 npm run test:smoke
+```
+
+El segundo comando supone que el sistema permite usar las CPU 0 y 1.

@@ -24,6 +24,7 @@ pub(crate) struct TransferManager {
     shared: Arc<Shared>,
 }
 struct Shared {
+    busy_io: Arc<AtomicBool>,
     recovery_errors: Vec<String>,
     journal: Option<PathBuf>,
     history: Arc<crate::history::History>,
@@ -163,6 +164,7 @@ impl TransferManager {
             }
         }
         let shared = Arc::new(Shared {
+            busy_io: Default::default(),
             recovery_errors,
             history,
             journal,
@@ -192,6 +194,10 @@ impl TransferManager {
             _ => return None,
         })
     }
+    pub(crate) fn activity(&self) -> Arc<AtomicBool> {
+        self.shared.busy_io.clone()
+    }
+
     pub(crate) fn uses_path(&self, path: &Path) -> bool {
         self.shared.queue.lock().unwrap().jobs.iter().any(|job| {
             let data = job.data.lock().unwrap();
@@ -594,7 +600,10 @@ fn worker_loop(shared: Arc<Shared>) {
                 queue = shared.changed.wait(queue).unwrap();
             }
         };
-        if let Err(error) = run_job(&job) {
+        shared.busy_io.store(true, Ordering::Release);
+        let result = run_job(&job);
+        shared.busy_io.store(false, Ordering::Release);
+        if let Err(error) = result {
             let mut data = job.data.lock().unwrap();
             data.state = if job.save_on_stop.load(Ordering::Acquire) {
                 "saved"

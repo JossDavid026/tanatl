@@ -1,6 +1,16 @@
 // Actual WebKit/Tauri integration checks, injected only in an opted-in debug build.
 (async () => {
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function measureWindow(phase){
+    if(!await api.loadCfg('measure-windows',false))return;
+    if(phase==='closed5s')await sleep(5000);
+    await api.saveCfg('window-sample',phase);
+    for(let i=0;i<100;i++){
+      if(await api.loadCfg('window-sampled','')===phase)return;
+      await sleep(50);
+    }
+    throw Error('No se recibió la muestra de memoria: '+phase);
+  }
   const windowLabel = window.__TAURI__.window.getCurrentWindow().label;
   if (windowLabel.startsWith('explorer-')) {
     // Window opened from the sidebar menu: its own folder, its own search events, no session writes.
@@ -16,7 +26,9 @@
         api.searchStart(987, folder, 'desktop', {maxResults:10,maxDepth:2});
       });
       await nav(folder + '/..');
-      await report({ok:true, path:folder});
+      await measureWindow('open');
+      const budget=await api.resourcePolicy(folder);
+      await report({ok:true, path:folder, windows:budget.windows, cache:perf.cache, totalCache:budget.budget.cache});
       document.querySelector('.titlebar .wb .cl').click();
     } catch (error) { await report({ok:false, error:String(error)}); }
     return;
@@ -44,10 +56,15 @@
     return;
   }
   const results = [];
+  const timings = {};
   try {
     for (let i = 0; i < 100 && (!window.api || typeof ct !== 'function' || !ct()?.entries?.length); i++) await sleep(100);
+    timings.firstObservedListingMs=Math.round(window.performance.now());
+    await explorerReady;
     const root = await api.homedir();
     function check(name, ok) { if (!ok) throw Error(name); results.push(name); }
+    check('Explorer initialization finishes with the effective native profile',
+      ['light','balanced','power','custom'].includes(resourceInfo?.effective));
     const reopen=await api.loadCfg('smoke-reopen-pin',null);
     if(reopen){
       const link=[...document.querySelectorAll('#nr-pins .nr-shortcut')].find(b=>b.querySelector('strong').textContent===reopen.name);
@@ -128,7 +145,7 @@
     await api.mkdir(root+'/moved');
     check('Atomic move succeeds', (await api.moveTo(root+'/created/'+both.newName,root+'/moved')).ok === 1);
     check('Move relocates rather than duplicates', (await api.stat(root+'/created/'+both.newName)).ok===0 && (await api.stat(root+'/moved/'+both.newName)).ok===1);
-    const waitFor=async(test,label)=>{for(let i=0;i<150;i++){if(await test())return;await sleep(50);}throw Error('Timed out: '+label);};
+    const waitFor=async(test,label,attempts=150)=>{for(let i=0;i<attempts;i++){if(await test())return;await sleep(50);}throw Error('Timed out: '+label);};
     const originalPath=ct().path;
     const terminalPath=root+'/nested/Terminal con espacios';
     const terminalButton=()=>document.getElementById('terminal-here');
@@ -811,14 +828,21 @@
     clickTool('Búsqueda avanzada');
     const advancedFields=document.querySelectorAll('.tools-field input');
     advancedFields[0].value='*.txt';advancedFields[1].value='txt';advancedFields[6].value='recursive match';
+    const searchAt=window.performance.now();
     clickTool('Buscar');
     await waitFor(()=>!ct().searching && ct().filtered.length===1,'advanced search result');
+    timings.contentSearchMs=Math.round(window.performance.now()-searchAt);
     check('Advanced text and metadata filters exclude local nonmatches',ct().filtered[0].path===root+'/nested/needle.txt');
+    const listSize=await api.loadCfg('smoke-list-size',12000);
+    timings.listingEntries=listSize;
+    const navigationAt=window.performance.now();
     await nav(root+'/grande');
-    await waitFor(()=>!focusedPane().paging&&ct().filtered.length===12000,'virtual folder enumeration');
+    timings.firstPageMs=Math.round(window.performance.now()-navigationAt);
+    await waitFor(()=>!focusedPane().paging&&ct().filtered.length===listSize,'virtual folder enumeration',600);
+    timings.completeListingMs=Math.round(window.performance.now()-navigationAt);
     for(const view of ['grid','list','tiles']){
       setVM(view);moveCursor('end',false);
-      check('Virtual '+view+' reveals End with bounded DOM',ct().cursor.endsWith('11999.item')&&!!tileForPath(focusedPane(),ct().cursor)&&focusedPane().el.querySelectorAll('[data-path]').length<700);
+      check('Virtual '+view+' reveals End with bounded DOM',ct().cursor.endsWith(String(listSize-1).padStart(5,'0')+'.item')&&!!tileForPath(focusedPane(),ct().cursor)&&focusedPane().el.querySelectorAll('[data-path]').length<700);
       moveCursor('home',false);
     }
     await nav(root);
@@ -828,6 +852,34 @@
     document.querySelector('.file-tools-dialog').close();await sleep(30);
     const closeTools=async()=>{document.querySelector('.file-tools-dialog')?.close();await waitFor(()=>!document.querySelector('.file-tools-dialog'),'tools dialog closed');};
     const hasToolText=text=>document.querySelector('.file-tools-body')?.textContent.includes(text);
+    document.getElementById('settings-open').click();
+    await waitFor(()=>document.getElementById('app-settings').open,'settings open for performance');
+    [...document.querySelectorAll('#app-settings button')].find(b=>b.textContent==='Rendimiento…').click();
+    clickTool('Personalizado');
+    await waitFor(()=>hasToolText('Trabajadores de CPU'),'custom resource fields');
+    const customFields=[...document.querySelectorAll('.file-tools-dialog input')];
+    customFields[0].value='1';customFields[3].value='4';customFields[7].checked=false;
+    clickTool('Guardar límites');
+    await waitFor(()=>perf.thumbnails===false&&perf.cpu===1,'native shared budget applied');
+    const policy=await api.resourcePolicy(root);
+    check('Settings apply a persisted custom memory and worker budget to the native process',
+      policy.profile==='custom'&&policy.budget.cache===4&&policy.budget.cpu===1&&
+      (await api.loadCfg('settings',{})).performanceCustom.thumbnails===false);
+    check('Disabling automatic thumbnails retains manual image preview',
+      !!(await api.displayImage(root+'/vector.svg'))&&!focusedPane().el.querySelector('img[data-fpath]'));
+    clickTool('Automático');
+    await waitFor(()=>resourceInfo.profile==='auto'&&perf.thumbnails,'restore automatic profile');
+    check('Automatic mode reports Linux observations',resourceInfo.hardware.logical>=1&&resourceInfo.hardware.totalMib>0);
+    await closeTools();
+    const thumbAt=window.performance.now();
+    const measuredThumbnail=await api.getThumb(root+'/medicion/miniatura.png');
+    timings.firstThumbnailMs=Math.round(window.performance.now()-thumbAt);
+    check('Timed thumbnail returns actual pixels',typeof measuredThumbnail==='string' && measuredThumbnail.startsWith('data:image/'));
+    const copyAt=window.performance.now();
+    const benchCopy=await api.transferStart({sources:[root+'/medicion/copia.bin'],destination:root+'/medicion/salida',action:'copy'});
+    await waitJob(benchCopy.id,'completed');
+    timings.copy8MiBMs=Math.round(window.performance.now()-copyAt);
+    check('Timed transfer publishes the 8 MiB fixture',(await api.stat(root+'/medicion/salida/copia.bin')).stats.size===8*1024*1024);
     const sourceDir=root+'/comparar/origen',targetDir=root+'/comparar/destino';
     await nav(sourceDir);toggleSplit();await nav(targetDir);setFocus(0);
     PowerTools.open();clickTool('Comparar carpetas');
@@ -940,6 +992,7 @@
     for(let i=0;i<50&&(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-'));i++)await sleep(100);
     check('Photos close button actually destroys its window',!(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-')));
     clearTimeout(_sessTmr);await queueSessionSave(sessionData());
+    await measureWindow('before');
     const sessionBeforeWindow=JSON.stringify(await api.sessionLoad());
     let leakedSearch=false;api.onSearchDone(m=>{if(m.id===987)leakedSearch=true;});
     const windowReport=new Promise(async (resolve, reject) => {
@@ -953,9 +1006,13 @@
     const sidebarItems=[...document.querySelectorAll('#ctx .ci')].map(element=>element.textContent.trim());
     check('Sidebar menu offers window, split, path and favourite actions',['Abrir en nueva ventana','Abrir en panel dividido','Copiar ruta','Agregar a Favoritos'].every(label=>sidebarItems.includes(label)));
     [...document.querySelectorAll('#ctx .ci')].find(element=>element.textContent.trim()==='Abrir en nueva ventana').click();
-    check('Sidebar new window opens the real folder', (await windowReport).path===root+'/Escritorio');
+    const secondary=await windowReport;
+    check('Sidebar new window opens the real folder',secondary.path===root+'/Escritorio');
+    check('A second explorer receives its share of the memory budget',secondary.windows===2 && secondary.cache===Math.floor(secondary.totalCache/2));
     for(let i=0;i<50&&(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('explorer-'));i++)await sleep(100);
     check('Explorer window closes on its own',!(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('explorer-')));
+    await measureWindow('closed');
+    await measureWindow('closed5s');
     check('Explorer window events stay in that window',!leakedSearch);
     check('Explorer window leaves the main session untouched',JSON.stringify(await api.sessionLoad())===sessionBeforeWindow&&tabs.length>=1);
     await openInOtherPane(root+'/Escritorio');
@@ -966,7 +1023,7 @@
     const expectedSession=sessionData();
     // Store an intentionally stale snapshot. The real close handler must replace it.
     await queueSessionSave({tabs:[],panes:[]});
-    await window.__TAURI__.core.invoke('smoke_report', {report:{ok:true,results,expectClose:true,expectedSession}});
+    await window.__TAURI__.core.invoke('smoke_report', {report:{ok:true,results,timings,automaticProfile:resourceInfo.effective,logicalCpus:resourceInfo.hardware.logical,expectClose:true,expectedSession}});
     document.querySelector('.titlebar .wb .cl').click();
   } catch (error) {
     await window.__TAURI__.core.invoke('smoke_report', {report:{ok:false,results,error:String(error),stack:error.stack}});

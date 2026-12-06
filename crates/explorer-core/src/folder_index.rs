@@ -64,7 +64,19 @@ pub fn run(
         }
         return Ok(json!({"ok":1}));
     }
-    if mode != "indexBuild" {
+    if mode == "indexRefresh" {
+        // Refresh only a previously selected local index, at most once a day.
+        if !path.is_file()
+            || !fs::metadata(&path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() >= 86400)
+            || !core.resources.may_refresh_index(root)
+        {
+            return Ok(json!({"ok":1,"skipped":true}));
+        }
+    } else if mode != "indexBuild" {
         return Err("Acción de índice desconocida".into());
     }
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -78,7 +90,20 @@ pub fn run(
     {
         return Err("Ya hay 16 índices. Quita uno antes de crear otro.".into());
     }
-    let entries = crate::analysis::inventory(root, cancel, None)?;
+    let mut next_check = std::time::Instant::now();
+    let mut checkpoint = || {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Índice cancelado".into());
+        }
+        if mode == "indexRefresh" && std::time::Instant::now() >= next_check {
+            next_check = std::time::Instant::now() + std::time::Duration::from_millis(150);
+            if core.resources.defer_refresh() {
+                return Err("Actualización del índice aplazada".into());
+            }
+        }
+        Ok(())
+    };
+    let entries = crate::analysis::inventory(root, &mut checkpoint, None)?;
     let temporary = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     {
         let mut db = Connection::open(temporary.path()).map_err(err)?;
@@ -87,9 +112,7 @@ pub fn run(
         {
             let mut insert = tx.prepare("INSERT INTO names VALUES(?1,?2)").map_err(err)?;
             for p in entries.keys() {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("Índice cancelado".into());
-                }
+                checkpoint()?;
                 let name = p.file_name().unwrap().to_string_lossy().to_lowercase();
                 insert
                     .execute(params![name, p.to_str().ok_or("Ruta UTF-8 inválida")?])
@@ -105,9 +128,7 @@ pub fn run(
         .map_err(err)?;
         tx.commit().map_err(err)?;
     }
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Índice cancelado".into());
-    }
+    checkpoint()?;
     temporary.persist(path).map_err(|e| e.to_string())?;
     Ok(json!({"ok":1,"total":entries.len()}))
 }
@@ -115,6 +136,50 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_refresh_respects_consent_age_and_existing_indexes() {
+        use std::time::{Duration, SystemTime};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let core = ExplorerCore::with_dirs(
+            home.clone(),
+            tmp.path().join("config"),
+            tmp.path().join("cache"),
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let invoke = |mode| run(&core, mode, &home, "", &cancel).unwrap();
+        assert_eq!(invoke("indexRefresh")["skipped"], true);
+        assert!(!core.cache_dir.join("name-indexes").exists());
+        fs::write(home.join("uno"), "1").unwrap();
+        assert_eq!(invoke("indexBuild")["total"], 1);
+        fs::write(home.join("dos"), "2").unwrap();
+        let opt_in = json!({"performance":"custom","performanceCustom":{"refreshIndexes":true}});
+        core.resources.configure(&opt_in);
+        assert_eq!(invoke("indexRefresh")["skipped"], true);
+        let db = fs::read_dir(core.cache_dir.join("name-indexes"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::File::open(&db)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(90000))
+            .unwrap();
+        core.resources.configure(&json!({}));
+        assert_eq!(invoke("indexRefresh")["skipped"], true);
+        assert_eq!(invoke("indexSearch")["total"], 1);
+        core.resources.configure(&opt_in);
+        if core.resources.may_refresh_index(&home) {
+            assert_eq!(invoke("indexRefresh")["total"], 2);
+            assert_eq!(invoke("indexSearch")["total"], 2);
+        } else {
+            assert_eq!(invoke("indexRefresh")["skipped"], true);
+        }
+    }
+
     #[test]
     fn name_index_is_literal_and_only_replaced_by_completed_scans() {
         let temp = tempfile::tempdir().unwrap();

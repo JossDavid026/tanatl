@@ -142,7 +142,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
     <p id="cloud-frequency"></p><div id="cloud-schedule-list"></div>
   </fieldset>
   <p id="settings-error" role="alert"></p>
-  <form method="dialog" class="ui-dialog-actions"><button class="ui-dialog-accept">Cerrar</button></form>
+  <form method="dialog" class="ui-dialog-actions"><button class="ui-dialog-accept">Cerrar</button><button type="button" onclick="this.closest('dialog').close();PowerTools.open(null,'performance')">Rendimiento…</button></form>
 </dialog>
 <div id="rubberband"></div>
 <div id="dragGhost" aria-hidden="true"></div>
@@ -170,13 +170,20 @@ let iconSize='md';
 let memory={version:1,favourites:[],bookmarks:[],pinnedFolders:[],cachedFolders:[],recentPaths:[]};
 // Renderer-side thumb cache (URL strings). Persists within session. Shared across panes.
 let thumbCache=createUrlCache();
-const profiles={light:{cache:6,margin:80,batch:6},balanced:{cache:12,margin:300,batch:18},power:{cache:24,margin:600,batch:30}};
-let perf=profiles.balanced;
-function applyPerformance(){
-  const auto=navigator.hardwareConcurrency<=2?'light':navigator.hardwareConcurrency>=8?'power':'balanced';
-  const next=profiles[settings.performance]||profiles[auto];
-  if(next!==perf){perf=next;thumbCache=createUrlCache(perf.cache*22,perf.cache*1024*1024);}
-  document.body.classList.toggle('light-motion',perf===profiles.light);
+let perf={cache:8,margin:0,batch:6,cpu:1,storage:1,thumbnails:true,refreshIndexes:false};
+let resourceInfo=null, policyRequest=0;
+async function applyPerformance(path=ct()?.path||qp.home){
+  const request=++policyRequest;
+  const policy=await api.resourcePolicy(path);
+  if(request!==policyRequest || !policy?.budget)return;
+  const next={...policy.budget};
+  next.cache=Math.floor(next.cache*1048576/Math.max(1,policy.windows))/1048576;
+  const repaint=perf.margin!==next.margin || perf.thumbnails!==next.thumbnails;
+  perf=next;resourceInfo=policy;
+  if(!perf.refreshIndexes)for(const pane of panes)cancelIndexRefresh(pane);
+  resizeUrlCache(thumbCache,perf.cache*22,perf.cache*1024*1024);
+  document.body.classList.toggle('light-motion',policy.limited || policy.effective==='light');
+  if(repaint)for(const pane of panes)if(!pane.loading)buildContent(pane);
 }
 
 // ══════════════ SPLIT VIEW — 1 or 2 panes sharing the tab pool ══════════════
@@ -187,6 +194,16 @@ let focusedPaneIdx=0;
 let terminalVisible=false;
 let splitOn=false;
 function focusedPane(){return panes[focusedPaneIdx]||panes[0]}
+function cancelIndexRefresh(pane){
+  if(pane.indexRefreshId){api.searchCancel(pane.indexRefreshId).catch(showAppError);pane.indexRefreshId=0;}
+}
+function disposePane(pane){
+  pane.disposed=true;pane.loadVersion=(pane.loadVersion||0)+1;
+  cancelIndexRefresh(pane);
+  clearTimeout(pane.watchTimer);clearTimeout(pane.flushTmr);
+  pane.resize?.disconnect();pane.io?.disconnect();
+  pane.pending.clear();pane.imgMap.clear();pane.layout=null;pane.wrap.remove();
+}
 function tabOfPane(pane){return pane?tabs.find(t=>t.id===pane.tabId):undefined}
 function paneOfEl(el){return panes.find(p=>el&&p.wrap.contains(el))}
 function paneIndexOfEl(el){return panes.findIndex(p=>el&&p.wrap.contains(el))}
@@ -195,10 +212,12 @@ function fmt(b){if(!b)return'—';if(b<1024)return b+' B';if(b<1048576)return(b/
 function ct(){return tabOfPane(focusedPane())}
 function escAttr(s){return String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\r/g,'&#13;').replace(/\n/g,'&#10;')}
 function esc(s){return escAttr(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'))}
-function fileCategory(e){if(e.isDirectory)return'Carpetas';if(e.isImage)return'Imágenes';if(e.isVideo)return'Videos';const d=new Set(['txt','pdf','doc','docx','xls','xlsx','csv','md','json','xml','yaml','yml','html','css']);if(d.has(e.ext))return'Documentos';return'Otros'}
+const documentExtensions=new Set(['txt','pdf','doc','docx','xls','xlsx','csv','md','json','xml','yaml','yml','html','css']);
+function fileCategory(e){if(e.isDirectory)return'Carpetas';if(e.isImage)return'Imágenes';if(e.isVideo)return'Videos';if(documentExtensions.has(e.ext))return'Documentos';return'Otros'}
 
 async function init(){
   api.onFolderChanged(folderChanged);
+  api.onResourceWindows(()=>applyPerformance().catch(showAppError));
   api.onTerminalState(state=>{
     terminalVisible=state.visible;
     document.getElementById('terminal-here')?.setAttribute('aria-pressed',String(terminalVisible));
@@ -207,7 +226,7 @@ async function init(){
   wireSearch(); // install the streaming-search IPC listeners once
   qp=await api.quickPaths();
   settings=await api.loadCfg('settings',{theme:'dvg'});
-  applyPerformance();
+  await applyPerformance();
   bm=await api.loadCfg('bookmarks',{favourites:[],bookmarks:[]});
   sortPrefs=await api.loadCfg('sortprefs',{});
   netLoc=await api.loadCfg('networks',{locations:[]});
@@ -253,7 +272,7 @@ async function init(){
     await loadPane(1);
   }
   renderTabs();renderTB();
-  if(settings.previewPane??(perf!==profiles.light)){syncPreviewSelection();QuickPreview.open();}
+  if(settings.previewPane??(resourceInfo?.effective!=='light')){syncPreviewSelection();QuickPreview.open();}
   await NetworkManagement.refresh();
   await Transfers.refresh();
   await FileTools.init();
@@ -270,7 +289,7 @@ async function init(){
 }
 // Another Explorer window saved shared preferences: reload them so this window never writes back a stale copy.
 async function reloadSharedConfig({key}={}){
-  if(key==='settings'){await settingsSaves;settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();applyPerformance();renderTB();}
+  if(key==='settings'){await settingsSaves;settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();await applyPerformance();renderTB();}
   else if(key==='bookmarks'){bm=await api.loadCfg('bookmarks',{favourites:[],bookmarks:[]});if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];renderSB();}
   else if(key==='cloud-accounts'){await CloudSync.load();}
   else if(key==='cloud'){await CloudSync.refresh();}
@@ -354,7 +373,7 @@ async function clearSession(){
   if(!await uiConfirm('¿Limpiar el historial de la sesión?\nSe cerrarán las pestañas y se abrirá tu carpeta personal.',{title:'Limpiar sesión',acceptLabel:'Limpiar sesión'}))return;
   await queueSessionSave(null);
   for(const tab of tabs)cancelSearch(tab);
-  for(const p of panes){p.resize?.disconnect();if(p.io)p.io.disconnect();p.wrap.remove();}
+  for(const p of panes)disposePane(p);
   tabs=[];tc=0;panes=[];focusedPaneIdx=0;splitOn=false;
   document.getElementById('panes').classList.remove('split');
   const id=newTab(qp.home);createPane(id);setFocus(0);await loadPane(0);renderTabs();renderTB();
@@ -443,7 +462,7 @@ async function assignTabToPane(paneIdx,tabId){
 function toggleSplit(){
   if(splitOn){
     const rm=panes.pop();
-    if(rm){rm.resize?.disconnect();if(rm.io)rm.io.disconnect();rm.wrap.remove();}
+    if(rm)disposePane(rm);
     splitOn=false;focusedPaneIdx=0;
     syncFolderWatches();
     document.getElementById('panes').classList.remove('split');
@@ -649,6 +668,7 @@ async function loadPane(paneIdx){
 function loadDir(){return loadDirInto(focusedPane());}
 async function loadDirInto(pane){
   const t=tabOfPane(pane);if(!t)return;const el=pane.el;
+  cancelIndexRefresh(pane);
   const dir=t.path,version=pane.loadVersion=(pane.loadVersion||0)+1;
   const stale=()=>!panes.includes(pane)||pane.loadVersion!==version||tabOfPane(pane)!==t||t.path!==dir;
   if(NetworkView.isPage(dir)){
@@ -661,7 +681,7 @@ async function loadDirInto(pane){
   el.innerHTML='<div class="loading">Cargando…</div>';
   let r;
   try{
-    await Promise.all([syncFolderWatches(),api.cancelThumbBatch()]);
+    await syncFolderWatches();
     if(stale())return;
     r=await api.readdirPaged(dir,0,500,!!NetworkView.mountOrigin(t));
   }finally{
@@ -678,6 +698,13 @@ async function loadDirInto(pane){
   }
 
   t.entries=r.entries;
+  if(pane===focusedPane())applyPerformance(dir).then(()=>{
+    if(stale()||!perf.refreshIndexes)return;
+    const id=pane.indexRefreshId=++searchSeq;
+    api.analyzeFiles(id,'indexRefresh',dir,null).catch(error=>{
+      if(!stale())console.warn('Actualización del índice:',error);
+    }).finally(()=>{if(pane.indexRefreshId===id)pane.indexRefreshId=0;});
+  }).catch(showAppError);
 
   if(r.hasMore){
     let offset=500;
@@ -702,8 +729,8 @@ async function loadDirInto(pane){
     sortEnt(t); filterEnt(pane);
   }
 
-  if(memory.cachedFolders&&memory.cachedFolders.includes(t.path)){
-    api.memorySyncFolder(t.path);
+  if(perf.thumbnails&&memory.cachedFolders&&memory.cachedFolders.includes(t.path)){
+    api.memorySyncFolder(t.path).catch(showAppError);
   }
 }
 // Only the folders currently displayed in this window need kernel watches.
@@ -1009,7 +1036,7 @@ function buildContent(pane,scrollOnly=false){
       // External drops (from Nemo/desktop) onto a folder tile still use HTML5 DnD.
       const dropAttr=e.isDirectory?`ondragover="dov(event)" ondragleave="dlv(event)" ondrop="drp(event,'${p}')"`:''
       const click=`onclick="event.stopPropagation();sel(event,'${p}')" ondblclick="openItem('${p}',${!!e.isDirectory})" oncontextmenu="showCtx(event,'${p}',${!!e.isDirectory},${!!e.isImage},${!!e.isVideo})"${e.isDirectory?` onauxclick="if(event.button===1){event.preventDefault();addTab('${p}')}"`:''}`;
-      const hasThumb=e.isImage||e.isVideo;
+      const hasThumb=perf.thumbnails&&(e.isImage||e.isVideo);
       const cachedUrl=hasThumb?thumbCache[e.path]:null;
       // NOTE: no loading="lazy" — we lazy-load via IntersectionObserver already, and lazy + the
       // localthumb:// protocol + content-visibility caused the browser to never fetch the thumb.
@@ -1070,7 +1097,7 @@ function observeThumbs(pane){
       if(fp && !thumbCache[fp]) pane.pending.add(fp);
       else if(fp && thumbCache[fp]) img.src=thumbCache[fp];
     }
-    clearTimeout(pane.flushTmr); pane.flushTmr=setTimeout(()=>flushThumbs(pane), 80);
+    clearTimeout(pane.flushTmr); pane.flushTmr=setTimeout(()=>flushThumbs(pane), perf.cpu===1?140:60);
   },{root:pane.el, rootMargin:perf.margin+'px 0px'}); // start loading ~400px before they enter view
 
   // Keep observing after load: release offscreen image references and re-request on return.
@@ -1084,39 +1111,39 @@ function observeThumbs(pane){
 async function flushThumbs(pane){
   if(pane.flushing){ pane.flushAgain=true; return; }
   const tab=tabOfPane(pane),version=pane.loadVersion,dir=tab?.path;
-  const stale=()=>pane.loadVersion!==version||tabOfPane(pane)!==tab||tab?.path!==dir;
+  const stale=()=>pane.disposed||!perf.thumbnails||pane.loadVersion!==version||tabOfPane(pane)!==tab||tab?.path!==dir;
   pane.flushing=true;
   try{
     do{
       if(stale())return;
       pane.flushAgain=false;
       if(!pane.pending.size) continue;
-      const paths=[...pane.pending]; pane.pending.clear();
-
-      // Cheap pass: whatever the main process already has cached in memory.
-      let mainCached={};
-      try{ mainCached=await api.getCachedThumbs(paths); }catch{}
-      if(stale())return;
-      const need=[];
-      for(const p of paths){
-        const url=mainCached[p];
-        if(url){ thumbCache[p]=url; const el=pane.imgMap.get(p); if(el&&el.dataset.near==='1')el.src=url; }
-        else need.push(p);
-      }
-      // Generate the rest in chunks of 30 (main caps concurrency + memory internally).
-      const batch=perf.batch;
-      for(let i=0;i<need.length;i+=batch){
-        if(stale())return;
-        const chunk=need.slice(i,i+batch);
-        let results=null;
-        try{ results=await api.generateThumbBatch(chunk, 0); }catch{} // no per-chunk batch id → no abort churn
-        if(stale())return;
-        if(!results) continue;
-        for(const[p,url]of Object.entries(results)){
-          if(url){ thumbCache[p]=url; const el=pane.imgMap.get(p); if(el&&el.dataset.near==='1')el.src=url; dbg({event:'thumb_assign_ok',path:p}); }
+      const workers=Math.min(perf.cpu,perf.storage,pane.pending.size);
+      const batch=Math.min(perf.batch,Math.ceil(pane.pending.size/workers));
+      const processBatch=async()=>{
+        while(pane.pending.size&&!stale()){
+          const chunk=[];
+          for(const path of pane.pending){
+            pane.pending.delete(path);chunk.push(path);
+            if(chunk.length===batch)break;
+          }
+          // The core checks its disk cache before decoding. One bounded response
+          // replaces a second IPC pass with the same paths and metadata reads.
+          const results=await api.generateThumbBatch(chunk,0);
+          if(stale())return;
+          for(const path of chunk){
+            const url=results?.[path];
+            if(typeof url!=='string')continue;
+            thumbCache[path]=url;
+            const img=pane.imgMap.get(path);
+            if(img?.dataset.near==='1')img.src=url;
+          }
         }
-      }
+      };
+      await Promise.all(Array.from({length:workers},processBatch));
     } while(pane.flushAgain || pane.pending.size);
+  } catch(error){
+    if(!stale())console.warn('Miniaturas:',error);
   } finally {
     pane.flushing=false;
     // A new folder may have queued work while the cancelled request was finishing.
@@ -1133,7 +1160,7 @@ function tileForPath(pane,path){
 }
 function visibleTile(pane,path){
   let tile=tileForPath(pane,path);
-  const pos=pane.layout?.positions.get(path);
+  const pos=pane.layout?VirtualFolders.position(pane.layout,path):undefined;
   if(!tile && pos!==undefined){
     pane.el.scrollTop=pos;buildContent(pane,true);tile=tileForPath(pane,path);
   }
@@ -1240,7 +1267,7 @@ function updStat(){
 setInterval(async()=>{
   if(document.hidden)return;
   try{
-    const r=await api.getResourceUsage();
+    const [r]=await Promise.all([api.getResourceUsage(),applyPerformance()]);
     const el=document.getElementById('resmon');
     if(el){
       const ramColor=r.rssMB>800?'#e81123':r.rssMB>500?'#f0ad4e':'var(--t3)';
@@ -1984,7 +2011,8 @@ async function handleNativeDrop(data){
   await Transfers.start(data.paths,dest);
 }
 api.onNativeDrop(data=>handleNativeDrop(data).catch(showAppError)).catch(showAppError);
-init().catch(showAppError);
+const explorerReady=init();
+explorerReady.catch(showAppError);
 
 </script>
 </body>

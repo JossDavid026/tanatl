@@ -71,12 +71,7 @@
       restored.push(item);
     }
     tabs.forEach(cancelSearch);
-    for (const pane of panes) {
-      pane.io?.disconnect();
-      pane.resize?.disconnect();
-      clearTimeout(pane.watchTimer);
-      pane.wrap.remove();
-    }
+    for (const pane of panes) disposePane(pane);
     panes = [];
     tabs = [];
     focusedPaneIdx = 0;
@@ -90,7 +85,7 @@
     await saveSession();
   }
 
-  function open(selected) {
+  function open(selected, initialPage) {
     const tab = ct(),
       root = tab.path,
       path = selected || selectedEntries(tab)[0]?.path || root;
@@ -503,25 +498,67 @@
     function performance() {
       screen('Perfil de rendimiento');
       const active = settings.performance || 'auto';
-      for (const [id, label] of Object.entries({
-        auto: 'Automático',
-        light: 'Ligero',
-        balanced: 'Equilibrado',
-        power: 'Potente',
-      })) {
-        const b = button(label, async () => {
-          settings.performance = id;
-          applyPerformance();
-          checked(await saveSettings());
-          for (const pane of panes) buildContent(pane);
-          performance();
-        });
-        b.setAttribute('aria-pressed', String(id === active));
-        body.append(b);
+      const labels = {auto:'Automático', light:'Ligero', balanced:'Equilibrado', power:'Alto rendimiento', custom:'Personalizado'};
+      const save = async (id, custom) => {
+        const revision=generation;
+        if (custom) settings.performanceCustom = custom;
+        settings.performance = id;
+        checked(await saveSettings());
+        await applyPerformance(root);
+        if(d.open && revision===generation)performance();
+      };
+      for(const [id,label] of Object.entries(labels)){
+        const b=button(label,()=>save(id)); b.setAttribute('aria-pressed',String(id===active));body.append(b);
       }
-      status(
-        'Caché de miniaturas por ventana · ' + perf.cache + ' MiB. Precarga · ' + perf.margin + ' px.',
-      );
+      if(resourceInfo){
+        const h=resourceInfo.hardware;
+        status('Perfil efectivo · '+labels[resourceInfo.effective]+(resourceInfo.limited?' (ahorro temporal)':'')+
+          ' · '+h.logical+' procesadores lógicos · '+perf.cpu+' trabajadores · '+perf.cache.toLocaleString('es',{maximumFractionDigits:2})+' MiB de caché en esta ventana.');
+      }
+      if (resourceInfo) {
+        const h = resourceInfo.hardware;
+        const details = el('details');
+        details.append(el('summary', 'Hardware y límites detectados'));
+        const kinds = {unknown:'Desconocido',remote:'Remoto',ssd:'SSD',nvme:'NVMe',hdd:'Disco mecánico'};
+        const facts = [
+          ['Núcleos físicos', h.physical], ['RAM total (MiB)', h.totalMib],
+          ['RAM disponible (MiB)', h.availableMib], ['Límite de RAM del cgroup (MiB)', h.memoryLimitMib],
+          ['Cuota de CPU del cgroup', h.cpuQuota], ['Carga media (1 min)', h.load],
+          ['Presión de memoria (%, 10 s)', h.memoryPressure], ['Presión de E/S (%, 10 s)', h.ioPressure],
+          ['Almacenamiento', kinds[resourceInfo.storageType]], ['Batería (%)', h.batteryPercent],
+          ['Corriente externa', h.acOnline===null?null:h.acOnline?'Sí':'No'],
+        ];
+        for(const [label,value] of facts) if(value!=null)details.append(el('div',label+' · '+value));
+        body.append(details);
+      }
+      if(active==='power'){
+        const refresh=field('Actualizar índices locales existentes al abrir la carpeta (cada 24 h)','checkbox');
+        refresh.checked=settings.performanceIndexRefresh===true;
+        refresh.onchange=()=>{settings.performanceIndexRefresh=refresh.checked;save(active).catch(showAppError);};
+      }
+      if(active!=='custom')return;
+      const values=settings.performanceCustom||{};
+      const inputs={};
+      for(const [key,label,min,max,initial] of [
+        ['cpu','Trabajadores de CPU',1,16,3], ['storage','Lecturas de almacenamiento simultáneas',1,16,2],
+        ['network','Lecturas remotas simultáneas',1,8,2], ['cache','Caché de miniaturas compartida (MiB)',4,512,24],
+        ['queue','Lecturas en espera',1,96,24], ['margin','Precarga alrededor de la vista (px)',0,1500,240],
+        ['previewSide','Lado máximo de la vista previa (px)',800,3200,2400]
+      ]){
+        const input=field(label,'number',values[key]??initial);
+        input.min=min;input.max=max;input.step=1;input.required=true;inputs[key]=input;
+      }
+      const thumbs=field('Miniaturas en carpetas','checkbox');thumbs.checked=values.thumbnails!==false;
+      const indexes=field('Actualizar índices locales existentes al abrir la carpeta (cada 24 h)','checkbox');
+      indexes.checked=values.refreshIndexes===true;
+      action('Guardar límites',async()=>{
+        const options={thumbnails:thumbs.checked,refreshIndexes:indexes.checked};
+        for(const [key,input] of Object.entries(inputs)){
+          if(!input.reportValidity())return;
+          options[key]=input.valueAsNumber;
+        }
+        await save('custom',options);
+      });
     }
     async function workspaces() {
       screen('Espacios de trabajo');
@@ -612,7 +649,7 @@
         await music();
       });
     }
-    menu();
+    if(initialPage==='performance')performance();else menu();
   }
   window.PowerTools = { open, restoreWorkspace };
 })();

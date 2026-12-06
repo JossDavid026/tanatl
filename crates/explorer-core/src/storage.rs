@@ -27,11 +27,16 @@ pub(crate) fn call(
             )
         })(),
         "saveCfg" => (|| {
-            save(
-                &core.config_dir,
-                string_arg(args, 0)?,
-                args.get(1).ok_or("Faltan los datos de configuración")?,
-            )
+            let name = string_arg(args, 0)?;
+            let value = args.get(1).ok_or("Faltan los datos de configuración")?;
+            if name == "settings" {
+                let _guard = core.settings_write.lock().unwrap();
+                let result = save(&core.config_dir, name, value)?;
+                core.resources.configure(value);
+                Ok(result)
+            } else {
+                save(&core.config_dir, name, value)
+            }
         })(),
         "sessionLoad" => load(&core.config_dir, "session", Value::Null),
         "sessionSave" | "sessionSaveSync" => args

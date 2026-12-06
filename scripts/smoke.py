@@ -9,6 +9,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 import zipfile
 import zlib
 from contextlib import contextmanager
@@ -63,6 +64,36 @@ def pdf():
     content.extend(f'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode())
     return content
 
+def run_window_samples(binary, env, log, config, memory):
+    """Collect rollups only when an opted-in test window signals it is ready."""
+    import psutil
+    from process_memory import sample_tree, mib
+    (config / 'measure-windows.json').write_text('true')
+    request = config / 'window-sample.json'
+    acknowledgment = config / 'window-sampled.json'
+    with subprocess.Popen([str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT) as proc:
+        try:
+            app = psutil.Process(proc.pid)
+            deadline = time.monotonic() + 90
+            while proc.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(str(binary), 90)
+                if request.exists():
+                    phase = json.loads(request.read_text())
+                    if phase in ('before', 'open', 'closed', 'closed5s') and phase not in memory:
+                        totals, _, _ = sample_tree(app)
+                        memory[phase] = {key: mib(value) for key, value in totals.items()}
+                        pending = acknowledgment.with_suffix('.tmp')
+                        pending.write_text(json.dumps(phase))
+                        pending.replace(acknowledgment)
+                time.sleep(0.05)
+            return proc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
 def main():
     binary = Path(os.environ.get('FLUENT_BINARY', REPO / 'src-tauri/target/debug/tanatl'))
     if not binary.is_file():
@@ -75,7 +106,17 @@ def main():
         files.mkdir()
         large = files / 'grande'
         large.mkdir()
-        for index in range(12000):
+        timing = files / 'medicion'
+        timing.mkdir()
+        (timing / 'salida').mkdir()
+        (timing / 'miniatura.png').write_bytes(png(257, 192))
+        (timing / 'copia.bin').write_bytes(bytes(range(256)) * 32768)
+        count = int(os.environ.get('TANATL_SMOKE_ENTRIES', '12000'))
+        if not 1000 <= count <= 100000:
+            raise ValueError('TANATL_SMOKE_ENTRIES debe estar entre 1 000 y 100 000')
+        (root / 'config').mkdir(exist_ok=True)
+        (root / 'config/smoke-list-size.json').write_text(str(count))
+        for index in range(count):
             (large / f'elemento-{index:05}.item').touch()
         for side in ("origen", "destino"):
             folder = files / "comparar" / side
@@ -189,10 +230,15 @@ def main():
                 cloud_fixture.update(local=str(local), remote=remote)
             (root / 'config/smoke-cloud.json').write_text(json.dumps(cloud_fixture))
         # WebKit's display connection is real; all files/configuration remain temporary.
+        window_memory = {}
         with (artifacts / 'smoke-runtime.log').open('w') as log:
             writer.start()
             try:
-                process = subprocess.run([str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=90)
+                if os.environ.get('TANATL_SMOKE_MEMORY') == '1':
+                    (root / 'config').mkdir(exist_ok=True)
+                    process = run_window_samples(binary, env, log, root / 'config', window_memory)
+                else:
+                    process = subprocess.run([str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=90)
             except subprocess.TimeoutExpired:
                 raise SystemExit('Native smoke test timed out; see .artifacts/smoke-runtime.log')
             finally:
@@ -201,6 +247,8 @@ def main():
         if not report.exists():
             raise SystemExit('No native report; see .artifacts/smoke-runtime.log')
         data = json.loads(report.read_text())
+        if window_memory:
+            data["explorerWindowsMiB"] = window_memory
         if data.get('ok'):
             if (files / 'vigilar/foto.png').read_bytes() != png(72, 36):
                 data.update(ok=False, error='The extracted ZIP member differs from the selected original')

@@ -15,18 +15,21 @@ window.VirtualFolders = (() => {
         ? 74
         : ({ sm: 100, md: 118, lg: 152, xl: 208 }[iconSize] || 118) + (t.search ? 18 : 0);
     const groups = new Map(),
-      positions = new Map(),
       names = new Set(),
       duplicates = new Set();
-    for (const entry of t.filtered) {
+    const grouped = t.groupBy === 'type' || t.groupBy === 'date';
+    if (!grouped) groups.set('', t.filtered);
+    if (grouped || (t.search && t.vm === 'grid')) for (const entry of t.filtered) {
       const name =
         t.groupBy === 'type'
           ? fileCategory(entry)
           : t.groupBy === 'date'
             ? entry.modified || 'Desconocida'
             : '';
-      if (!groups.has(name)) groups.set(name, []);
-      groups.get(name).push(entry);
+      if (grouped) {
+        if (!groups.has(name)) groups.set(name, []);
+        groups.get(name).push(entry);
+      }
       if (t.search && t.vm === 'grid') {
         if (names.has(entry.name)) duplicates.add(entry.name);
         names.add(entry.name);
@@ -40,7 +43,6 @@ window.VirtualFolders = (() => {
         start = top + head;
       total = start + Math.ceil(items.length / cols) * height;
       sections.push({ name, items, top, start, end: total });
-      items.forEach((e, i) => positions.set(e.path, start + Math.floor(i / cols) * height));
     }
     return (pane.layout = {
       entries: t.filtered,
@@ -50,7 +52,6 @@ window.VirtualFolders = (() => {
       height,
       gap,
       total,
-      positions,
       duplicates,
     });
   }
@@ -67,5 +68,12 @@ window.VirtualFolders = (() => {
     }
     return groups;
   }
-  return { layout, visible };
+  // Keyboard reveal is occasional. Normal scrolling needs no per-path position map.
+  function position(layout, path) {
+    for (const section of layout.sections) {
+      const i = section.items.findIndex(item => item.path === path);
+      if (i >= 0) return section.start + Math.floor(i / layout.cols) * layout.height;
+    }
+  }
+  return { layout, visible, position };
 })();

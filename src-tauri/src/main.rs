@@ -31,8 +31,6 @@ struct Runtime {
     photos: Mutex<HashMap<String, Value>>,
     next_photo: AtomicU64,
     next_window: AtomicU64,
-    // Decode at most one media batch at a time, even across Photos windows.
-    media_gate: Arc<tauri::async_runtime::Mutex<()>>,
     cache_gate: Arc<tauri::async_runtime::Mutex<()>>,
 }
 
@@ -125,6 +123,23 @@ async fn backend_call(
     method: String,
     args: Value,
 ) -> Result<Value, String> {
+    if method == "resourcePolicy" {
+        let core = runtime.core.clone();
+        let windows = window
+            .app_handle()
+            .webview_windows()
+            .keys()
+            .filter(|l| windows::is_explorer(l))
+            .count()
+            .max(1);
+        return tauri::async_runtime::spawn_blocking(move || {
+            let mut data = core.call("resourcePolicy", args)?;
+            data["windows"] = json!(windows);
+            Ok(data)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     if method == "analyzeFiles" {
         let id = args[0].as_u64().ok_or("Falta el identificador")?;
         let mode = args[1].as_str().unwrap_or_default().to_owned();
@@ -141,6 +156,19 @@ async fn backend_call(
             jobs.insert(key.clone(), flag.clone());
         }
         let result = tauri::async_runtime::spawn_blocking(move || {
+            use explorer_core::performance::Priority;
+            let mut paths = vec![root.as_path()];
+            if mode == "compare" {
+                if let Some(p) = other.as_deref() {
+                    paths.push(Path::new(p));
+                }
+            }
+            let priority = if mode == "indexRefresh" {
+                Priority::Background
+            } else {
+                Priority::Active
+            };
+            let _permit = core.resources.acquire(priority, &paths, Some(&flag))?;
             if mode.starts_with("index") {
                 explorer_core::folder_index::run(
                     &core,
@@ -189,21 +217,8 @@ async fn backend_call(
         return Ok(json!({"ok":1}));
     }
     let core = runtime.core.clone();
-    let media = matches!(
-        method.as_str(),
-        "getThumb"
-            | "getVideoThumb"
-            | "generateThumbBatch"
-            | "imageUrl"
-            | "displayImage"
-            | "zipPhotoPreview"
-            | "imageBytes"
-            | "imageAnimation"
-    );
     let precache = matches!(method.as_str(), "memoryCacheFolder" | "memorySyncFolder");
-    let guard = if media {
-        Some(runtime.media_gate.clone().lock_owned().await)
-    } else if precache {
+    let guard = if precache {
         // Background pre-caching releases the core decoder between images.
         // A separate queue lets Photos render without waiting for the whole folder.
         Some(runtime.cache_gate.clone().lock_owned().await)
@@ -227,7 +242,7 @@ async fn backend_call(
 #[tauri::command]
 fn search_cancel(window: WebviewWindow, runtime: State<'_, Arc<Runtime>>, id: u64) {
     let key = format!("{}:{id}", window.label());
-    if let Some(cancel) = runtime.searches.lock().unwrap().remove(&key) {
+    if let Some(cancel) = runtime.searches.lock().unwrap().get(&key) {
         cancel.store(true, Ordering::Relaxed);
     }
 }
@@ -255,26 +270,35 @@ fn search_start(
         if searches.len() >= 16 {
             return Err("Hay demasiadas búsquedas en curso".into());
         }
-        if let Some(previous) = searches.insert(key.clone(), cancel.clone()) {
-            previous.store(true, Ordering::Relaxed);
+        if searches.contains_key(&key) {
+            return Err("Ese identificador ya está en uso".into());
         }
+        searches.insert(key.clone(), cancel.clone());
     }
     let max_results = opts["maxResults"].as_u64().unwrap_or(5000).clamp(1, 5000) as usize;
     let max_depth = opts["maxDepth"].as_u64().unwrap_or(16).min(32) as usize;
     tauri::async_runtime::spawn_blocking(move || {
-        let result = explorer_core::search::search_filtered(
-            &PathBuf::from(root),
-            &query,
-            max_results,
-            max_depth,
-            &filters,
-            &cancel,
-            |event, mut payload| {
-                payload["id"] = json!(id);
-                // Sólo a la ventana que buscó: cada ventana numera sus búsquedas desde cero.
-                let _ = window.emit_to(window.label(), &format!("search:{event}"), payload);
-            },
+        let root = PathBuf::from(root);
+        let permit = runtime.core.resources.acquire(
+            explorer_core::performance::Priority::Active,
+            &[&root],
+            Some(&cancel),
         );
+        let result = permit.and_then(|_permit| {
+            explorer_core::search::search_filtered(
+                &root,
+                &query,
+                max_results,
+                max_depth,
+                &filters,
+                &cancel,
+                |event, mut payload| {
+                    payload["id"] = json!(id);
+                    // Sólo a la ventana que buscó: cada ventana numera sus búsquedas desde cero.
+                    let _ = window.emit_to(window.label(), &format!("search:{event}"), payload);
+                },
+            )
+        });
         if let Err(error) = result {
             let _ = window.emit_to(
                 window.label(),
@@ -395,7 +419,6 @@ fn main() {
         photos: Mutex::new(HashMap::new()),
         next_photo: AtomicU64::new(1),
         next_window: AtomicU64::new(1),
-        media_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
         cache_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
     });
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -471,6 +494,9 @@ fn main() {
         )
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                if windows::is_explorer(window.label()) {
+                    windows::notify_budget_change(window.app_handle(), Some(window.label()));
+                }
                 window
                     .state::<native_drag::Registry>()
                     .forget(window.label());

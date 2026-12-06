@@ -272,19 +272,19 @@ impl Listings {
         &mut self,
         path: &Path,
         names: std::sync::Arc<Vec<std::ffi::OsString>>,
+        budget: usize,
     ) -> Option<u64> {
-        const BUDGET: usize = 32 * 1024 * 1024;
         let cost = names
             .iter()
             .map(|n| n.len() + std::mem::size_of::<std::ffi::OsString>())
             .sum::<usize>();
-        if cost > BUDGET {
+        if cost > budget {
             return None;
         }
         self.snapshots
             .retain(|item| item.accessed.elapsed().as_secs() < 120);
         while self.snapshots.len() >= 16
-            || self.snapshots.iter().map(|s| s.cost).sum::<usize>() + cost > BUDGET
+            || self.snapshots.iter().map(|s| s.cost).sum::<usize>() + cost > budget
         {
             self.snapshots.pop_front();
         }
@@ -326,7 +326,13 @@ fn read_dir(
         names.sort_unstable();
         let names = std::sync::Arc::new(names);
         let id = if page.is_some_and(|(_, limit)| names.len() > limit) {
-            core.listings.lock().unwrap().remember(path, names.clone())
+            // Keep the existing snapshot capacity on small hardware. Evicting an
+            // active long listing can force another full read and sort.
+            let budget = core.resources.budget().cache.clamp(32, 64) * 1024 * 1024;
+            core.listings
+                .lock()
+                .unwrap()
+                .remember(path, names.clone(), budget)
         } else {
             None
         };

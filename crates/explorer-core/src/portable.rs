@@ -37,7 +37,10 @@ enum Target {
 /// Esquema reconocido y el resto de la dirección después de `esquema:`.
 fn split(arg: &str) -> Option<(&'static str, &str)> {
     let (scheme, rest) = arg.split_once(':')?;
-    let scheme = SCHEMES.iter().copied().find(|s| s.eq_ignore_ascii_case(scheme))?;
+    let scheme = SCHEMES
+        .iter()
+        .copied()
+        .find(|s| s.eq_ignore_ascii_case(scheme))?;
     Some((scheme, rest))
 }
 
@@ -85,7 +88,11 @@ fn usb_node(udi: &str, sys: &Path) -> Result<String, String> {
     }
     let dir = sys.join("devices").join(relative);
     let number = |name: &str| -> Option<u16> {
-        std::fs::read_to_string(dir.join(name)).ok()?.trim().parse().ok()
+        std::fs::read_to_string(dir.join(name))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     };
     let (bus, device) = number("busnum")
         .zip(number("devnum"))
@@ -177,7 +184,9 @@ fn mount_error(name: &str, mtp: bool, error: &glib::Error) -> String {
 }
 
 fn no_folder(name: &str) -> String {
-    format!("GVfs montó «{name}», pero no publicó su carpeta local. Revisa que gvfsd-fuse esté activo.")
+    format!(
+        "GVfs montó «{name}», pero no publicó su carpeta local. Revisa que gvfsd-fuse esté activo."
+    )
 }
 
 fn mount_volume(volume: &gio::Volume) -> Result<PathBuf, String> {
@@ -291,7 +300,8 @@ fn unmount(uri: &str) -> Result<Value, String> {
                 "El dispositivo ya estaba desmontado. Actualiza la lista.".into()
             }
             Some(gio::IOErrorEnum::Busy) => {
-                "El dispositivo está en uso. Cierra sus archivos abiertos y vuelve a intentar.".into()
+                "El dispositivo está en uso. Cierra sus archivos abiertos y vuelve a intentar."
+                    .into()
             }
             _ => format!("No se pudo desmontar el dispositivo ({}).", error.message()),
         }),
