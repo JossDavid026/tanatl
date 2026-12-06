@@ -67,7 +67,7 @@ pub(crate) fn call(
                 .unwrap_or(200)
                 .min(10_000) as usize;
             let page = (method == "readdirPaged").then_some((offset, limit));
-            let mut listing = read_dir(path, page);
+            let mut listing = read_dir(core, path, page, args.get(4).and_then(Value::as_u64));
             // GVfs may publish the FUSE path before it can enumerate a freshly
             // reconnected subdirectory. Retry only that transient first page.
             if page.is_some() && offset == 0 && args.get(3).and_then(Value::as_bool) == Some(true) {
@@ -81,7 +81,7 @@ pub(crate) fn call(
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                    listing = read_dir(path, page);
+                    listing = read_dir(core, path, page, args.get(4).and_then(Value::as_u64));
                 }
             }
             listing.map_err(|e| e.to_string())
@@ -237,20 +237,112 @@ fn read_entry(path: &Path) -> std::io::Result<Option<Value>> {
     }
 }
 
-fn read_dir(path: &Path, page: Option<(usize, usize)>) -> std::io::Result<Value> {
-    let mut entries = fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries.retain(|e| !e.file_name().to_string_lossy().starts_with('.'));
-    entries.sort_by_key(|e| e.file_name());
-    let total = entries.len();
+// Keep only sorted names; page metadata is read on demand. The first page
+// always takes a fresh snapshot, including on remote filesystems with coarse times.
+#[derive(Default)]
+pub(super) struct Listings {
+    next_id: u64,
+    snapshots: std::collections::VecDeque<ListSnapshot>,
+}
+struct ListSnapshot {
+    id: u64,
+    path: PathBuf,
+    names: std::sync::Arc<Vec<std::ffi::OsString>>,
+    cost: usize,
+    accessed: std::time::Instant,
+}
+impl Listings {
+    fn page(
+        &mut self,
+        path: &Path,
+        id: Option<u64>,
+    ) -> Option<(u64, std::sync::Arc<Vec<std::ffi::OsString>>)> {
+        let index = self.snapshots.iter().rposition(|item| {
+            item.path == path
+                && id.is_none_or(|id| id == item.id)
+                && item.accessed.elapsed().as_secs() < 120
+        })?;
+        let mut hit = self.snapshots.remove(index)?;
+        hit.accessed = std::time::Instant::now();
+        let result = (hit.id, hit.names.clone());
+        self.snapshots.push_back(hit);
+        Some(result)
+    }
+    fn remember(
+        &mut self,
+        path: &Path,
+        names: std::sync::Arc<Vec<std::ffi::OsString>>,
+    ) -> Option<u64> {
+        const BUDGET: usize = 32 * 1024 * 1024;
+        let cost = names
+            .iter()
+            .map(|n| n.len() + std::mem::size_of::<std::ffi::OsString>())
+            .sum::<usize>();
+        if cost > BUDGET {
+            return None;
+        }
+        self.snapshots
+            .retain(|item| item.accessed.elapsed().as_secs() < 120);
+        while self.snapshots.len() >= 16
+            || self.snapshots.iter().map(|s| s.cost).sum::<usize>() + cost > BUDGET
+        {
+            self.snapshots.pop_front();
+        }
+        self.next_id += 1;
+        self.snapshots.push_back(ListSnapshot {
+            id: self.next_id,
+            path: path.to_owned(),
+            names,
+            cost,
+            accessed: std::time::Instant::now(),
+        });
+        Some(self.next_id)
+    }
+}
+fn read_dir(
+    core: &ExplorerCore,
+    path: &Path,
+    page: Option<(usize, usize)>,
+    id: Option<u64>,
+) -> std::io::Result<Value> {
+    let cached = if page.is_some_and(|(offset, _)| offset > 0) {
+        core.listings.lock().unwrap().page(path, id)
+    } else {
+        None
+    };
+    let (snapshot, names) = if let Some((id, names)) = cached {
+        (Some(id), names)
+    } else {
+        if id.is_some() {
+            return Ok(json!({"ok":0,"expired":true,"error":"El listado caducó."}));
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let name = entry?.file_name();
+            if !name.as_encoded_bytes().starts_with(b".") {
+                names.push(name)
+            }
+        }
+        names.sort_unstable();
+        let names = std::sync::Arc::new(names);
+        let id = if page.is_some_and(|(_, limit)| names.len() > limit) {
+            core.listings.lock().unwrap().remember(path, names.clone())
+        } else {
+            None
+        };
+        (id, names)
+    };
+    let total = names.len();
     let (offset, limit) = page.unwrap_or((0, total));
-    let entries = entries
-        .into_iter()
+    let entries = names
+        .iter()
         .skip(offset)
         .take(limit)
-        .filter_map(|e| read_entry(&e.path()).transpose())
+        .filter_map(|name| read_entry(&path.join(name)).transpose())
         .collect::<std::io::Result<Vec<_>>>()?;
     let mut result = json!({"ok":1,"entries":entries});
     if page.is_some() {
+        result["snapshot"] = json!(snapshot);
         result["total"] = json!(total);
         result["hasMore"] = json!(offset.saturating_add(limit) < total);
     }
@@ -535,6 +627,23 @@ mod tests {
         ExplorerCore::with_dirs(root.join("home"), root.join("config"), root.join("cache")).unwrap()
     }
     #[test]
+    fn concurrent_pagers_keep_their_own_sorted_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = core(temp.path());
+        let dir = temp.path().join("list");
+        fs::create_dir(&dir).unwrap();
+        for name in ["b", "c", "d"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let first = read_dir(&app, &dir, Some((0, 1)), None).unwrap();
+        fs::write(dir.join("a"), "new").unwrap();
+        let second = read_dir(&app, &dir, Some((0, 1)), None).unwrap();
+        for (snapshot, name) in [(first, "c"), (second, "b")] {
+            let page = read_dir(&app, &dir, Some((1, 1)), snapshot["snapshot"].as_u64()).unwrap();
+            assert_eq!(page["entries"][0]["name"], name);
+        }
+    }
+    #[test]
     fn metadata_and_pagination_keep_the_renderer_contract() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -686,7 +795,7 @@ mod tests {
         let app = core(root);
         let link = root.join("broken");
         std::os::unix::fs::symlink("/missing", &link).unwrap();
-        let entries = read_dir(root, None).unwrap();
+        let entries = read_dir(&app, root, None, None).unwrap();
         let value = entries["entries"]
             .as_array()
             .unwrap()

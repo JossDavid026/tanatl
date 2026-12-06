@@ -24,6 +24,8 @@ pub(crate) struct TransferManager {
     shared: Arc<Shared>,
 }
 struct Shared {
+    recovery_errors: Vec<String>,
+    journal: Option<PathBuf>,
     history: Arc<crate::history::History>,
     queue: Mutex<Queue>,
     changed: Condvar,
@@ -34,6 +36,9 @@ struct Queue {
     jobs: VecDeque<Arc<Job>>,
 }
 struct Job {
+    journal: Option<PathBuf>,
+    suspended: AtomicBool,
+    save_on_stop: AtomicBool,
     history: Arc<crate::history::History>,
     data: Mutex<JobData>,
     changed: Condvar,
@@ -42,6 +47,8 @@ struct Job {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct JobData {
+    #[serde(skip)]
+    mount_identity: String,
     id: String,
     state: &'static str,
     phase: &'static str,
@@ -85,22 +92,91 @@ impl TransferManager {
     pub(crate) fn new() -> Self {
         Self::with_history(Arc::new(crate::history::History::default()))
     }
+    #[cfg(test)]
     pub(crate) fn with_history(history: Arc<crate::history::History>) -> Self {
+        Self::open(history, None).expect("Cola temporal")
+    }
+
+    pub(crate) fn open(
+        history: Arc<crate::history::History>,
+        journal: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let mut jobs = VecDeque::new();
+        let mut next = 1;
+        let mut recovery_errors = Vec::new();
+        if let Some(dir) = &journal {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let Some(number) = id
+                    .strip_prefix("transfer-")
+                    .and_then(|s| s.parse::<u64>().ok())
+                else {
+                    continue;
+                };
+                if path.extension() != Some("json".as_ref()) {
+                    continue;
+                }
+                let restore = || -> Result<Arc<Job>, String> {
+                    let record = crate::storage::load(dir, id, Value::Null)?;
+                    let sources = record["sources"]
+                        .as_array()
+                        .ok_or("Registro de transferencia inválido")?
+                        .iter()
+                        .map(absolute_path)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if sources.is_empty() {
+                        return Err("Registro vacío".into());
+                    }
+                    let destination = absolute_path(&record["destination"])?;
+                    let network = record
+                        .get("networkMount")
+                        .filter(|v| !v.is_null())
+                        .map(absolute_path)
+                        .transpose()?;
+                    let job = Self::make_job(
+                        history.clone(),
+                        journal.clone(),
+                        id.to_string(),
+                        sources,
+                        destination,
+                        network,
+                        record["action"] == "move",
+                        record["mountIdentity"].as_str().unwrap_or("").to_string(),
+                    );
+                    {
+                        let mut data = job.data.lock().unwrap();
+                        data.state = "saved";
+                        data.phase = "saved";
+                        data.can_retry = true;
+                    }
+                    Ok(job)
+                };
+                match restore() {
+                    Ok(job) => jobs.push_back(job),
+                    Err(error) => recovery_errors.push(format!("{id}: {error}")),
+                }
+                next = next.max(number.saturating_add(1));
+            }
+        }
         let shared = Arc::new(Shared {
+            recovery_errors,
             history,
-            queue: Mutex::new(Queue {
-                jobs: VecDeque::new(),
-            }),
+            journal,
+            queue: Mutex::new(Queue { jobs }),
             changed: Condvar::new(),
             stopped: AtomicBool::new(false),
-            next_id: AtomicU64::new(1),
+            next_id: AtomicU64::new(next),
         });
         let worker = Arc::clone(&shared);
         thread::Builder::new()
             .name("fluent-transfers".into())
             .spawn(move || worker_loop(worker))
             .expect("No se pudo iniciar la cola de transferencias");
-        Self { shared }
+        Ok(Self { shared })
     }
     pub(crate) fn call(&self, method: &str, args: &[Value]) -> Option<Result<Value, String>> {
         Some(match method {
@@ -108,10 +184,11 @@ impl TransferManager {
             "transferList" => {
                 let queue = self.shared.queue.lock().unwrap();
                 Ok(
-                    json!({"ok":1,"jobs":queue.jobs.iter().map(|job| serde_json::to_value(&*job.data.lock().unwrap()).unwrap()).collect::<Vec<_>>()}),
+                    json!({"ok":1,"recoveryErrors":self.shared.recovery_errors,"jobs":queue.jobs.iter().map(|job| {let mut v=serde_json::to_value(&*job.data.lock().unwrap()).unwrap();v["paused"]=json!(job.suspended.load(Ordering::Acquire));v}).collect::<Vec<_>>()}),
                 )
             }
-            "transferCancel" | "transferRetry" | "transferResolve" => self.update(method, args),
+            "transferCancel" | "transferSave" | "transferPause" | "transferResume"
+            | "transferRetry" | "transferResolve" => self.update(method, args),
             _ => return None,
         })
     }
@@ -187,18 +264,53 @@ impl TransferManager {
             let position = queue
                 .jobs
                 .iter()
-                .position(|job| terminal(job.data.lock().unwrap().state))
+                .position(|job| matches!(job.data.lock().unwrap().state, "completed" | "cancelled"))
                 .ok_or("El historial está lleno")?;
+            if let Some(job) = queue.jobs.get(position) {
+                let data = job.data.lock().unwrap();
+                job.forget(&data)?;
+            }
             queue.jobs.remove(position);
         }
         let id = format!(
             "transfer-{}",
             self.shared.next_id.fetch_add(1, Ordering::Relaxed)
         );
-        queue.jobs.push_back(Arc::new(Job {
-            history: self.shared.history.clone(),
+        let mount_identity = destination_mount(&destination)?;
+        let job = Self::make_job(
+            self.shared.history.clone(),
+            self.shared.journal.clone(),
+            id.clone(),
+            sources,
+            destination,
+            network_mount,
+            moving,
+            mount_identity,
+        );
+        job.persist(&job.data.lock().unwrap())?;
+        queue.jobs.push_back(job);
+        self.shared.changed.notify_one();
+        Ok(json!({"ok":1,"id":id}))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn make_job(
+        history: Arc<crate::history::History>,
+        journal: Option<PathBuf>,
+        id: String,
+        sources: Vec<PathBuf>,
+        destination: PathBuf,
+        network_mount: Option<PathBuf>,
+        moving: bool,
+        mount_identity: String,
+    ) -> Arc<Job> {
+        Arc::new(Job {
+            history,
+            journal,
+            suspended: AtomicBool::new(false),
+            save_on_stop: AtomicBool::new(false),
             data: Mutex::new(JobData {
-                id: id.clone(),
+                id,
+                mount_identity,
                 state: "queued",
                 phase: "queued",
                 can_cancel: true,
@@ -226,9 +338,7 @@ impl TransferManager {
             }),
             changed: Condvar::new(),
             cancelled: AtomicBool::new(false),
-        }));
-        self.shared.changed.notify_one();
-        Ok(json!({"ok":1,"id":id}))
+        })
     }
     fn update(&self, method: &str, args: &[Value]) -> Result<Value, String> {
         let options = args.first().unwrap_or(&Value::Null);
@@ -244,15 +354,36 @@ impl TransferManager {
             .ok_or("La transferencia ya no está en el historial")?;
         let mut data = job.data.lock().unwrap();
         match method {
-            "transferCancel" => {
+            "transferPause" => {
+                if !data.can_cancel || !matches!(data.state, "queued" | "running" | "planning") {
+                    return Err("Esta fase no se puede pausar".into());
+                }
+                job.suspended.store(true, Ordering::Release);
+            }
+            "transferResume" => {
+                job.suspended.store(false, Ordering::Release);
+                job.changed.notify_all();
+                self.shared.changed.notify_one();
+            }
+            "transferCancel" | "transferSave" => {
+                if method == "transferCancel" && terminal(data.state) {
+                    job.forget(&data)?;
+                    data.state = "cancelled";
+                    data.phase = "cancelled";
+                }
                 if !terminal(data.state) {
                     if !data.can_cancel {
                         return Err("La transferencia ya está confirmando el resultado; espera a que termine".into());
                     }
+                    let save = method == "transferSave";
+                    job.save_on_stop.store(save, Ordering::Release);
+                    if !save && data.state == "queued" {
+                        job.forget(&data)?
+                    }
                     job.cancelled.store(true, Ordering::Release);
                     if data.state == "queued" {
-                        data.state = "cancelled";
-                        data.phase = "cancelled";
+                        data.state = if save { "saved" } else { "cancelled" };
+                        data.phase = data.state;
                         data.can_cancel = false;
                         data.can_retry = true;
                     }
@@ -260,7 +391,7 @@ impl TransferManager {
                 }
             }
             "transferRetry" => {
-                if !matches!(data.state, "failed" | "cancelled") {
+                if !matches!(data.state, "failed" | "cancelled" | "saved") {
                     return Err(
                         "Solo se pueden reintentar transferencias fallidas o canceladas".into(),
                     );
@@ -279,6 +410,12 @@ impl TransferManager {
                 if data.completed.len() == data.sources.len() {
                     return Err("Todos los archivos ya tienen un resultado publicado; revisa las ubicaciones y el aviso antes de continuar".into());
                 }
+                if destination_mount(&data.destination)? != data.mount_identity {
+                    return Err("Vuelve a montar el destino original antes de reanudar".into());
+                }
+                job.persist(&data)?;
+                job.suspended.store(false, Ordering::Release);
+                job.save_on_stop.store(false, Ordering::Release);
                 job.cancelled.store(false, Ordering::Release);
                 data.state = "queued";
                 data.phase = "queued";
@@ -346,10 +483,73 @@ impl TransferManager {
         Ok(json!({"ok":1,"id":id}))
     }
 }
+impl Job {
+    fn forget(&self, data: &JobData) -> Result<(), String> {
+        let Some(dir) = &self.journal else {
+            return Ok(());
+        };
+        crate::partial_copy::Checkpoint { dir, id: &data.id }
+            .discard(&data.destination)
+            .map_err(|e| e.to_string())?;
+        match fs::remove_file(dir.join(format!("{}.json", data.id))) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn persist(&self, data: &JobData) -> Result<(), String> {
+        let Some(dir) = &self.journal else {
+            return Ok(());
+        };
+        let pending: Vec<_> = data
+            .sources
+            .iter()
+            .filter(|p| !data.completed.contains(*p))
+            .collect();
+        if pending.is_empty() {
+            return self.forget(data);
+        }
+        crate::storage::save(dir,&data.id,&json!({"sources":pending,"action":data.action,"destination":data.destination,"networkMount":data.network_mount,"mountIdentity":data.mount_identity})).map(|_|())
+    }
+}
+
+fn destination_mount(path: &Path) -> Result<String, String> {
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    let mut best = None;
+    for line in mountinfo.lines() {
+        let Some((before, after)) = line.split_once(" - ") else {
+            continue;
+        };
+        let fields: Vec<_> = before.split_whitespace().collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        let mount = crate::unescape_mountinfo(fields[4]);
+        if path.starts_with(&mount) && best.as_ref().is_none_or(|(len, _)| *len <= mount.len()) {
+            let mut parts = after.split_whitespace();
+            best = Some((
+                mount.len(),
+                format!(
+                    "{} {} {} {}",
+                    mount,
+                    fields[3],
+                    parts.next().unwrap_or(""),
+                    parts.next().unwrap_or("")
+                ),
+            ));
+        }
+    }
+    best.map(|(_, id)| id)
+        .ok_or("Montaje de destino desconocido".into())
+}
 impl Drop for TransferManager {
     fn drop(&mut self) {
         self.shared.stopped.store(true, Ordering::Release);
         for job in &self.shared.queue.lock().unwrap().jobs {
+            let _data = job.data.lock().unwrap();
+            if !job.cancelled.load(Ordering::Acquire) {
+                job.save_on_stop.store(true, Ordering::Release);
+            }
             job.cancelled.store(true, Ordering::Release);
             job.changed.notify_all();
         }
@@ -357,7 +557,7 @@ impl Drop for TransferManager {
     }
 }
 fn terminal(state: &str) -> bool {
-    matches!(state, "completed" | "failed" | "cancelled")
+    matches!(state, "completed" | "failed" | "cancelled" | "saved")
 }
 fn absolute_path(value: &Value) -> Result<PathBuf, String> {
     let text = value.as_str().ok_or("La ruta debe ser texto")?;
@@ -378,7 +578,10 @@ fn worker_loop(shared: Arc<Shared>) {
                 if let Some(job) = queue
                     .jobs
                     .iter()
-                    .find(|job| job.data.lock().unwrap().state == "queued")
+                    .find(|job| {
+                        !job.suspended.load(Ordering::Acquire)
+                            && job.data.lock().unwrap().state == "queued"
+                    })
                     .cloned()
                 {
                     {
@@ -393,7 +596,9 @@ fn worker_loop(shared: Arc<Shared>) {
         };
         if let Err(error) = run_job(&job) {
             let mut data = job.data.lock().unwrap();
-            data.state = if job.cancelled.load(Ordering::Acquire) {
+            data.state = if job.save_on_stop.load(Ordering::Acquire) {
+                "saved"
+            } else if job.cancelled.load(Ordering::Acquire) {
                 "cancelled"
             } else {
                 "failed"
@@ -405,6 +610,11 @@ fn worker_loop(shared: Arc<Shared>) {
             data.conflict = None;
             data.speed_bytes_per_second = 0.0;
             data.eta_seconds = None;
+            if data.state == "cancelled" {
+                if let Err(e) = job.forget(&data) {
+                    data.error = Some(e);
+                }
+            }
         }
     }
 }
@@ -418,6 +628,15 @@ fn check_cancel(job: &Job) -> io::Result<()> {
         Ok(())
     }
 }
+fn pause_point(job: &Job) -> io::Result<()> {
+    if job.suspended.load(Ordering::Acquire) {
+        let mut data = job.data.lock().unwrap();
+        while job.suspended.load(Ordering::Acquire) && !job.cancelled.load(Ordering::Acquire) {
+            data = job.changed.wait(data).unwrap();
+        }
+    }
+    check_cancel(job)
+}
 fn run_job(job: &Job) -> Result<(), String> {
     let (sources, destination, moving) = {
         let data = job.data.lock().unwrap();
@@ -428,7 +647,7 @@ fn run_job(job: &Job) -> Result<(), String> {
         )
     };
     for source in &sources {
-        check_cancel(job).map_err(|e| e.to_string())?;
+        pause_point(job).map_err(|e| e.to_string())?;
         if job.data.lock().unwrap().completed.contains(source) {
             continue;
         }
@@ -459,11 +678,14 @@ fn run_job(job: &Job) -> Result<(), String> {
             data.source = Some(source.clone());
             data.current_path = Some(source.clone());
         }
+        if destination_mount(&destination)? != job.data.lock().unwrap().mount_identity {
+            return Err("El destino ya no está montado en su ubicación original".into());
+        }
         let mut last_update = Instant::now() - Duration::from_secs(1);
         let mut pending = 0u64;
         let mut progress = |bytes: u64, path: &Path| -> io::Result<()> {
             if job.data.lock().unwrap().can_cancel {
-                check_cancel(job)?;
+                pause_point(job)?;
             }
             pending = pending.saturating_add(bytes);
             if last_update.elapsed() >= Duration::from_millis(80) {
@@ -501,7 +723,7 @@ fn run_job(job: &Job) -> Result<(), String> {
                 job,
                 &source,
                 json!({"ok":1,"source":source,"target":target,"action":"skipped","sourceRetained":true}),
-            );
+            )?;
             continue;
         }
         let choice = match fs::symlink_metadata(&target) {
@@ -515,7 +737,7 @@ fn run_job(job: &Job) -> Result<(), String> {
                             job,
                             &source,
                             json!({"ok":1,"source":source,"target":target,"action":"skipped","sourceRetained":true}),
-                        );
+                        )?;
                         continue;
                     }
                     Choice::KeepBoth => PublishChoice::KeepBoth,
@@ -539,19 +761,26 @@ fn run_job(job: &Job) -> Result<(), String> {
             Ok(())
         };
         let replaced = matches!(&choice, PublishChoice::Replace(_));
-        match operations::transfer_managed(
+        let id = job.data.lock().unwrap().id.clone();
+        let checkpoint = job
+            .journal
+            .as_ref()
+            .map(|dir| crate::partial_copy::Checkpoint { dir, id: &id });
+        match operations::transfer_checkpointed(
             &source,
             &destination,
+            source.file_name().unwrap(),
             moving,
             choice,
             &mut progress,
             &mut before_publish,
+            checkpoint.as_ref(),
         ) {
             Ok(mut result) => {
                 if replaced {
                     result["undoUnavailable"] = json!(true);
                 }
-                mark_done(job, &source, result);
+                mark_done(job, &source, result)?;
                 job.data.lock().unwrap().can_cancel = true;
             }
             Err(failure) => {
@@ -559,13 +788,14 @@ fn run_job(job: &Job) -> Result<(), String> {
                     if replaced {
                         result["undoUnavailable"] = json!(true);
                     }
-                    mark_done(job, &source, result);
+                    mark_done(job, &source, result)?;
                 }
                 return Err(failure.message);
             }
         }
     }
     let mut data = job.data.lock().unwrap();
+    job.forget(&data)?;
     data.state = "completed";
     data.phase = "completed";
     data.can_cancel = false;
@@ -607,7 +837,7 @@ fn progress_path(path: &Path, source: &Path) -> (PathBuf, bool) {
     (expanded, false)
 }
 
-fn mark_done(job: &Job, source: &Path, result: Value) {
+fn mark_done(job: &Job, source: &Path, result: Value) -> Result<(), String> {
     let mut result = result;
     if result["undoUnavailable"] == true {
         job.history.barrier();
@@ -641,6 +871,10 @@ fn mark_done(job: &Job, source: &Path, result: Value) {
         .filter_map(|p| data.sizes.get(p))
         .map(|s| s.1)
         .sum();
+    if !job.cancelled.load(Ordering::Acquire) || job.save_on_stop.load(Ordering::Acquire) {
+        job.persist(&data)?;
+    }
+    Ok(())
 }
 fn resolve_conflict(job: &Job, source: &Path, target: &Path) -> Result<Choice, String> {
     let source_info = metadata_value(source)?;
@@ -685,7 +919,7 @@ fn metadata_value(path: &Path) -> Result<Value, String> {
     )
 }
 fn plan(path: &Path, depth: usize, job: &Job) -> io::Result<(u64, u64)> {
-    check_cancel(job)?;
+    pause_point(job)?;
     if depth > 256 {
         return Err(io::Error::other(
             "La carpeta supera el límite de profundidad",
@@ -765,6 +999,73 @@ mod tests {
             )
             .unwrap()
             .unwrap();
+    }
+    #[test]
+    fn paused_queue_holds_a_large_copy_then_verifies_and_removes_the_checkpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let large = tmp.path().join("large");
+        let bytes = vec![51; 8 * 1024 * 1024];
+        fs::write(&large, &bytes).unwrap();
+        let blocker = tmp.path().join("block");
+        fs::write(&blocker, "x").unwrap();
+        let dest = tmp.path().join("out");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("block"), "y").unwrap();
+        let journal = tmp.path().join("journal");
+        let queue = TransferManager::open(Default::default(), Some(journal.clone())).unwrap();
+        let start = |p: &Path| {
+            queue
+                .start(&json!({"sources":[p],"destination":dest,"action":"copy"}))
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let old = start(&blocker);
+        wait_state(&queue, &old, "conflict");
+        let id = start(&large);
+        queue.update("transferPause", &[json!(id)]).unwrap();
+        queue.update("transferCancel", &[json!(old)]).unwrap();
+        wait_state(&queue, &old, "cancelled");
+        assert!(!dest.join("large").exists());
+        assert_eq!(wait_state(&queue, &id, "queued")["paused"], true);
+        queue.update("transferResume", &[json!(id)]).unwrap();
+        wait_state(&queue, &id, "completed");
+        assert_eq!(fs::read(dest.join("large")).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(journal).unwrap().count(), 0);
+    }
+    #[test]
+    fn reopening_restores_only_unpublished_sources_and_rechecks_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("dest");
+        let journal = dir.path().join("journal");
+        fs::create_dir(&dest).unwrap();
+        let first = dir.path().join("first");
+        let next = dir.path().join("next");
+        fs::write(&first, "one").unwrap();
+        fs::write(&next, "two").unwrap();
+        fs::write(dest.join("next"), "old").unwrap();
+        let manager = TransferManager::open(Default::default(), Some(journal.clone())).unwrap();
+        let id = manager
+            .start(&json!({"action":"copy","sources":[first,next],"destination":dest}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        wait_state(&manager, &id, "conflict");
+        manager.update("transferSave", &[json!(id)]).unwrap();
+        wait_state(&manager, &id, "saved");
+        drop(manager);
+        let restored = TransferManager::open(Default::default(), Some(journal.clone())).unwrap();
+        let saved = wait_state(&restored, &id, "saved");
+        assert_eq!(saved["sources"], json!([next]));
+        restored.update("transferRetry", &[json!(id)]).unwrap();
+        let conflict = wait_state(&restored, &id, "conflict");
+        resolve(&restored, &id, &conflict, "replace");
+        wait_state(&restored, &id, "completed");
+        assert_eq!(fs::read_to_string(dest.join("next")).unwrap(), "two");
+        assert_eq!(fs::read_dir(journal).unwrap().count(), 0);
     }
     #[test]
     fn copy_queue_reports_results_and_rejects_overlapping_selection() {

@@ -140,12 +140,12 @@ assert.equal(decline.calls.filter(call => call.method === 'transferCancel').leng
 // permits the caller to save the final session. It must never cancel a commit.
 const close = fixture();
 close.jobs = [base, { ...base, id: 'committing', canCancel: false, phase: 'publishing' }];
-close.api.transferCancel = async id => { close.calls.push({ method: 'transferCancel', args: [id] }); return { ok: 1 }; };
+close.api.transferSave = async id => { close.calls.push({ method: 'transferSave', args: [id] }); return { ok: 1 }; };
 let saved = false;
 const closing = close.ui.beforeClose().then(accepted => { if (accepted) saved = true; return accepted; });
 await settle();
 assert.equal(saved, false, 'Session saving must wait for transfer cleanup');
-assert.deepEqual(close.calls.filter(call => call.method === 'transferCancel').map(call => call.args[0]), ['job-1']);
+assert.deepEqual(close.calls.filter(call => call.method === 'transferSave').map(call => call.args[0]), ['job-1']);
 await assert.rejects(close.ui.start(['/new'], '/destination'), /cierre de transferencias/);
 close.jobs = [{ ...base, state: 'cancelled' }, { ...base, id: 'committing', state: 'completed', canCancel: false }];
 close.runTimer(200); await settle();

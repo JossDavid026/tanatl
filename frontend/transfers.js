@@ -2,8 +2,8 @@
 (() => {
   'use strict';
   const activeStates = new Set(['queued', 'planning', 'running', 'conflict']);
-  const labels = {queued:'En cola', planning:'Calculando tamaño', running:'Transfiriendo', conflict:'Elige qué hacer', completed:'Completada', failed:'No se pudo completar', cancelled:'Cancelada'};
-  let jobs = [], timer = null, polling = null, panel = null, opened = false, closing = false;
+  const labels = {saved:'Pendiente de reanudar',queued:'En cola', planning:'Calculando tamaño', running:'Transfiriendo', conflict:'Elige qué hacer', completed:'Completada', failed:'No se pudo completar', cancelled:'Cancelada'};
+  let recoveryErrors=[],jobs = [], timer = null, polling = null, panel = null, opened = false, closing = false;
   let callbacks = {}, pollFailures = 0, layoutSignature = '';
   const delivered = new Set(), applyToAll = new Map();
   const el = (tag, className, value) => {
@@ -44,6 +44,7 @@
     return panel;
   }
   function summary(job) {
+    if(job.paused && activeStates.has(job.state))return 'Pausada';
     const state = labels[job.state] || job.state;
     if (job.state !== 'running') return state;
     const phase = job.phase === 'verifying' ? 'Verificando' : job.phase === 'publishing' ? 'Confirmando archivos' : 'Transfiriendo';
@@ -99,7 +100,7 @@
     }
     if (!opened) return;
     ensurePanel();
-    const signature = JSON.stringify(jobs.map(({id,state,canCancel,canRetry,action,sources,destination,error,conflict,results}) => ({id,state,canCancel,canRetry,action,sources,destination,error,conflict,results})));
+    const signature = JSON.stringify(jobs.map(({id,state,paused,canCancel,canRetry,action,sources,destination,error,conflict,results}) => ({id,state,paused,canCancel,canRetry,action,sources,destination,error,conflict,results})));
     if (signature === layoutSignature && panel.querySelector('.transfer-list')) {
       for (const card of panel.querySelectorAll('.transfer-job')) {
         const job = jobs.find(job => job.id === card.dataset.jobId);
@@ -114,6 +115,7 @@
     const heading = el('div', 'transfer-heading');
     heading.append(el('h2', '', 'Transferencias'), button('Ocultar', 'hide', hide)); panel.append(heading);
     const list = el('div', 'transfer-list');
+    for(const error of recoveryErrors)list.append(el('p','transfer-error','No se pudo leer la transferencia guardada · '+error));
     if (!jobs.length) list.append(el('p', 'transfer-empty', 'Las copias y movimientos aparecerán aquí.'));
     const priority = job => job.state === 'conflict' ? 0 : activeStates.has(job.state) ? 1 : 2;
     for (const job of [...jobs].reverse().sort((left, right) => priority(left) - priority(right))) {
@@ -128,7 +130,10 @@
       if (warnings.length) card.append(el('p', 'transfer-muted', `Algunos atributos no se pudieron conservar: ${warnings.slice(0, 4).join('; ')}`));
       if (job.conflict && job.state === 'conflict') card.append(conflictView(job));
       const actions = el('div', 'transfer-actions');
+      if (['planning','running','queued'].includes(job.state)&&job.canCancel!==false)actions.append(button(job.paused?'Reanudar':'Pausar', 'pause-'+job.id,()=>action(job.paused?'transferResume':'transferPause',job.id)));
+      if(job.state==='saved')actions.append(button('Reanudar pendientes','retry-'+job.id,()=>action('transferRetry',job.id)),button('Descartar','discard-'+job.id,()=>action('transferCancel',job.id)));
       if (activeStates.has(job.state)) {const cancel = button('Cancelar', `cancel-${job.id}`, () => action('transferCancel', job.id));cancel.disabled = job.canCancel === false;actions.append(cancel);}
+      if(job.state==='failed')actions.append(button('Descartar pendientes','discard-'+job.id,()=>action('transferCancel',job.id)));
       if ((job.state === 'failed' || job.state === 'cancelled') && job.canRetry !== false) actions.append(button('Reintentar pendientes', `retry-${job.id}`, () => action('transferRetry', job.id)));
       card.append(actions); list.append(card);
     }
@@ -155,7 +160,7 @@
     polling = (async () => {
       const result = await api.transferList();
       if (!result?.ok || !Array.isArray(result.jobs)) throw new Error(result?.error || 'No se pudo consultar las transferencias.');
-      jobs = result.jobs; pollFailures = 0;
+      recoveryErrors=result.recoveryErrors||[];jobs = result.jobs; pollFailures = 0;
       await reconcile(); render();
       if (jobs.some(job => activeStates.has(job.state))) timer = setTimeout(() => refresh().catch(reportPollingError), document.hidden ? 1500 : 500);
       return jobs;
@@ -182,11 +187,11 @@
     await refresh();
     if (!jobs.some(job => activeStates.has(job.state))) return true;
     show();
-    const accepted = await uiConfirm('Hay transferencias pendientes. Para cerrar se cancelarán los elementos que aún no han terminado. Los archivos ya completados se conservarán.', {title:'Transferencias en curso', acceptLabel:'Cancelar transferencias y cerrar', cancelLabel:'Volver'});
+    const accepted = await uiConfirm('Hay transferencias pendientes. Puedes guardarlas y reanudarlas desde Transferencias la próxima vez que abras Tanatl.', {title:'Transferencias en curso', acceptLabel:'Guardar pendientes y cerrar', cancelLabel:'Volver'});
     if (!accepted) return false;
     closing = true;
     try {
-      for (const job of jobs.filter(job => activeStates.has(job.state) && job.canCancel !== false)) await action('transferCancel', job.id);
+      for (const job of jobs.filter(job => activeStates.has(job.state) && job.canCancel !== false)) await action('transferSave', job.id);
       const deadline = Date.now() + 20000;
       while (jobs.some(job => activeStates.has(job.state))) {
         if (Date.now() >= deadline) throw new Error('La transferencia sigue liberando sus archivos. Espera un momento y vuelve a cerrar.');

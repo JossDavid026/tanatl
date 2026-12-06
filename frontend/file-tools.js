@@ -4,7 +4,13 @@
   const api=window.api;
   let devices=[],refreshing=false,undoing=false,activeDialog=null;
   function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
-  function button(text,action){const b=el('button',text,'mbtn s');b.type='button';b.onclick=()=>Promise.resolve(action()).catch(showAppError);return b;}
+  function button(text,action){const b=el('button',text,'mbtn s');b.type='button';b.onclick=async()=>{try{await action();}catch(error){
+    const body=b.closest('dialog[open]')?.querySelector('.file-tools-body');
+    if(!body){showAppError(error);return;}
+    let message=body.querySelector('[role=alert]');
+    if(!message){message=el('p',undefined,'file-tools-status');message.setAttribute('role','alert');body.prepend(message);}
+    message.textContent=error?.message||String(error);message.scrollIntoView({block:'nearest'});
+  }};return b;}
   function checked(r){if(!r?.ok)throw new Error(r?.error||'No se pudo completar la operación');return r;}
   function dialog(title){
     if(activeDialog){activeDialog.focus();return null;}
@@ -61,7 +67,7 @@
   function context(menu,path){
     const selection=selectedEntries(ct()),paths=selection.some(e=>e.path===path)?selection.map(e=>e.path):[path];menu.append(el('div',undefined,'csp'));
     function item(label,fn){const b=button(label,()=>{hideCtx();return fn();});b.className='ci';menu.append(b);}
-    item('Comprimir… (ZIP, 7z)',()=>archive('create',paths));if(/\.(zip|7z|rar|tar|gz|bz2|xz|zst|tgz)$/i.test(path))item('Extraer… (ZIP, 7z, RAR)',()=>archive('extract',[path]));if(paths.length>1)item('Renombrar selección…',()=>bulkRename(paths));item('Deshacer · Ctrl+Z',undo);
+    item('Comprimir… (ZIP, 7z)',()=>archive('create',paths));if(/\.(zip|7z|rar|tar|gz|bz2|xz|zst|tgz)$/i.test(path))item('Extraer… (ZIP, 7z, RAR)',()=>archive('extract',[path]));if(paths.length>1)item('Renombrar selección…',()=>bulkRename(paths));item('Deshacer · Ctrl+Z',undo);item('Herramientas del archivo…',()=>PowerTools.open(path));
     menu.style.maxHeight='calc(100vh - 24px)';menu.style.overflowY='auto';
   }
   let devicesDirty=false;
@@ -82,5 +88,5 @@
     for(const device of devices){const row=el('div',undefined,'file-tools-device');row.append(button(`${device.name}${device.mounted?'':' · Montar'}`,async()=>{const r=device.mounted?device:checked(await api.deviceMount(device.id));await refreshDevices();if(r.path)await nav(r.path);}));if(device.mounted&&device.path)row.oncontextmenu=event=>window.showSbCtx?.(event,device.path);if(device.mounted)row.append(button('Desmontar',async()=>{if(!await uiConfirm(`¿Desmontar ${device.name}? Cierra primero sus archivos abiertos.`,{title:'Desmontar unidad',acceptLabel:'Desmontar'}))return;checked(await api.deviceUnmount(device.id));await refreshDevices();}));sidebar.append(row);}
   }
   async function init(){api.onDevicesChanged?.(()=>refreshDevices().catch(showAppError));addEventListener('focus',()=>refreshDevices().catch(showAppError));await refreshDevices();}
-  window.FileTools={undo,trash,bulkRename,archive,context,appendDevices,refreshDevices,init};
+  window.FileTools={dialog,button,el,undo,trash,bulkRename,archive,context,appendDevices,refreshDevices,init};
 })();

@@ -6,6 +6,37 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
+## Herramientas de archivos
+
+Abre **Herramientas** en la barra de la carpeta o **Herramientas del archivo…** en el menú contextual.
+
+- **Comparar carpetas** usa el otro panel cuando está abierto. También puedes elegir una segunda carpeta local o montada. El comparador revisa rutas relativas, contenido SHA-256 y destinos de enlaces simbólicos. La vista previa permite copiar en una dirección o completar los elementos exclusivos en ambas. Elige una dirección para resolver archivos modificados. La cola muestra los conflictos de reemplazo.
+- **Uso de almacenamiento** desglosa los bloques asignados por carpeta y categoría, incluidas las cachés, y localiza los 100 archivos más grandes. Pulsa una carpeta para profundizar. **Archivos duplicados** agrupa por tamaño y SHA-256, contando una sola vez los enlaces duros. Los análisis incluyen archivos ocultos y admiten hasta 200 000 entradas por raíz. Volver al menú o cerrar el diálogo cancela la lectura.
+- **Búsqueda avanzada** combina nombre, extensión, intervalo de fechas de modificación, tamaño en bytes, etiqueta y texto literal sensible a mayúsculas. Las búsquedas recorren la carpeta bajo demanda. Para consultas repetidas, **Índice de nombres** crea una instantánea SQLite por carpeta y busca por prefijo. El diálogo muestra la fecha de la instantánea y permite actualizarla o quitarla. Las fechas se interpretan en el horario local y el día final está incluido.
+- **Espacios de trabajo** guarda pestañas, historial, vistas, los dos paneles y el panel enfocado. Al abrir un espacio se resuelven las conexiones SMB/SSHFS guardadas mediante Red. Las **etiquetas** viajan con los archivos en sistemas compatibles con el atributo extendido `user.tanatl.tag`.
+- **Rendimiento** ajusta la caché de miniaturas de la ventana, la distancia de precarga y el tamaño de los lotes. Automático elige Ligero en equipos con hasta dos procesadores lógicos. Las carpetas de 1 000 entradas o más dibujan las filas visibles en las tres vistas y comparten un listado ordenado entre las páginas de cada lectura.
+- **SHA-256** calcula la huella del archivo seleccionado y permite pegar el valor esperado. **Estado de Git** muestra la rama y los cambios dentro de la carpeta. **Permisos y ACL** permite aplicar modo octal, propietario, grupo y entradas ACL con los permisos de la cuenta. Las ACL requieren `getfacl` y `setfacl`.
+- **Conectar NFS** abre una exportación `nfs://servidor/exportación` mediante GVfs. En Arch se necesita `gvfs-nfs` y el puente FUSE. **Versiones de Snapper** localiza versiones de la selección en las instantáneas accesibles bajo `.snapshots`.
+- **Acciones personalizadas** guarda ejecutables o scripts elegidos por el usuario. Cada acción recibe la ruta como argumento. Forge Code, DVG Tools y LocalSend usan sus lanzadores instalados. Para **Disaylix**, selecciona el directorio de música de Navidrome, local o montado. Tanatl copia allí el contenido por la cola y Navidrome lo incorpora al indexar la biblioteca.
+
+### Reanudar transferencias
+
+**Pausar** conserva la posición de la operación abierta. Al cerrar la última ventana, **Guardar pendientes y cerrar** guarda la cola. En la siguiente apertura, selecciona **Transferencias → Reanudar pendientes**. Los elementos ya publicados se excluyen del reintento. Si se desconectó el volumen, vuelve a montarlo antes de continuar.
+
+Las copias de archivos regulares individuales de al menos 8 MiB conservan un parcial privado en destinos con permisos POSIX compatibles. Tanatl puede continuar la escritura desde ese punto y comprueba el contenido antes de publicarlo. Para carpetas, movimientos y archivos pequeños, el elemento interrumpido se repite. Los parciales viven en el destino y los registros se guardan en la carpeta de configuración de Tanatl.
+
+### Comparativa de escritorio
+
+Prueba del 5 de diciembre de 2026 en IdeapadS81, con Hyprland sobre Wayland, Ryzen 5 PRO 230 y 12 000 archivos de texto vacíos. Se hicieron tres aperturas con perfil y bus de sesión nuevos por programa y se alternó el orden. La primera columna mide desde el lanzamiento hasta que Hyprland muestra la ventana. La segunda suma la memoria residente del proceso y sus hijos seis segundos después. RSS puede contar páginas compartidas más de una vez.
+
+| Explorador | Mediana hasta mostrar la ventana | Mediana de RSS del árbol |
+| --- | ---: | ---: |
+| Tanatl, compilación optimizada | 0,337 s | 509,8 MiB |
+| Dolphin 26.08.3 | 0,204 s | 129,8 MiB |
+| Thunar 4.20.10 | 0,393 s | 123,8 MiB |
+
+Para repetir la medición en Hyprland, ejecuta `python3 scripts/benchmark-folders.py` después de `npm run build`. Requiere Python con psutil, los tres exploradores y una sesión Wayland. La prueba nativa de Tanatl comprueba por separado que las tres vistas pueden seleccionar el último de los 12 000 archivos con menos de 700 elementos de archivo en el DOM.
+
 ## Red en la rama de desarrollo
 
 En **Red → Añadir equipo**, elige el NAS detectado o escribe su dirección y pulsa **Abrir equipo**. Tanatl guarda un acceso por servidor y cuenta. En SMB, la raíz muestra los recursos compartidos como carpetas. Un doble clic monta y abre la elegida, y **Subir** vuelve al NAS. En SSHFS, Tanatl abre la raíz remota y respeta los permisos de tu usuario.
@@ -74,16 +105,16 @@ Corrige el error `plugin:window|destroy not allowed by ACL` al cerrar Explorer o
 
 Las transferencias verifican contenido antes de retirar el origen y nunca sobrescriben silenciosamente. Las copias pueden avisar si el destino no conserva permisos, fechas o atributos; el movimiento entre volúmenes exige conservarlos. Por eso **copiar a SMB funciona, pero mover hacia GVfs puede fallar conservando el origen**. Los errores durante el retiro indican la ubicación recuperable. No se garantiza una instantánea atómica de carpetas que otros procesos estén modificando.
 
-SVG admite un subconjunto sin scripts, recursos externos ni filtros. Los GIF que superan el presupuesto se muestran estáticos. El vídeo se abre con la aplicación del sistema; el visor integrado muestra imágenes. El montaje NFS desde la app y la validación física del arrastre con varios compositores Wayland siguen pendientes. El arrastre externo está probado con GTK/X11 y usa el evento físico GTK para Wayland.
+SVG admite un subconjunto sin scripts, recursos externos ni filtros. Los GIF que superan el presupuesto se muestran estáticos. El vídeo se abre con la aplicación del sistema; el visor integrado muestra imágenes. La validación física del arrastre con varios compositores Wayland sigue pendiente. El arrastre externo está probado con GTK/X11 y usa el evento físico GTK para Wayland.
 
 ## Desarrollo
 
-Requiere Linux, Rust/Cargo y Node.js 22+ para las herramientas de compilación.
+Requiere Linux, Rust/Cargo, SQLite 3 con sus cabeceras de desarrollo y Node.js 22+ para las herramientas de compilación.
 
 Arch/CachyOS:
 
 ```sh
-sudo pacman -S --needed base-devel webkit2gtk-4.1 vte3
+sudo pacman -S --needed base-devel webkit2gtk-4.1 vte3 sqlite
 npm ci
 npm start
 ```
@@ -91,7 +122,7 @@ npm start
 Debian 13/Ubuntu compatibles:
 
 ```sh
-sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libvte-2.91-dev libssl-dev
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libvte-2.91-dev libssl-dev libsqlite3-dev
 npm ci
 npm start
 ```
@@ -113,7 +144,7 @@ npm run build
 
 `python3 scripts/test-native-drag.py` comprueba el arrastre físico entre dos aplicaciones dentro de Xvfb (requiere Xvfb, libXtst y python-gobject). La prueba SMB aislada y sus requisitos se describen en [la verificación de 0.2.0](docs/VERIFICACION-0.2.0.md).
 
-El ejecutable optimizado queda en `src-tauri/target/release/fluent-explorer-tauri`. La compilación habitual no incluye el arnés de pruebas.
+El ejecutable optimizado queda en `src-tauri/target/release/tanatl`. La compilación habitual no incluye el arnés de pruebas.
 
 Para agregarlo al menú del usuario: `python3 scripts/install-local.py`. La primera instalación selecciona DVG OS; las preferencias existentes se conservan.
 
@@ -121,7 +152,7 @@ Para medir la interfaz real con archivos temporales:
 
 ```sh
 cargo build --release --features qa --manifest-path src-tauri/Cargo.toml
-python3 scripts/capture-performance.py --binary src-tauri/target/release/fluent-explorer-tauri
+python3 scripts/capture-performance.py --binary src-tauri/target/release/tanatl
 ```
 
 Las capturas usan Spectacle en KDE o Grim en Hyprland. `--source /carpeta/con/png` permite utilizar copias de imágenes de muestra; los originales no se modifican. Las evidencias se escriben en `.artifacts/`, fuera de Git. Volver a compilar sin `--features qa` para distribuir.

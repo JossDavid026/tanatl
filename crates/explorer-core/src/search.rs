@@ -90,8 +90,118 @@ pub fn search(
     max_results: usize,
     max_depth: usize,
     cancel: &AtomicBool,
+    emit: impl FnMut(&str, Value),
+) -> Result<(), String> {
+    search_filtered(
+        root,
+        query,
+        max_results,
+        max_depth,
+        &Filters::default(),
+        cancel,
+        emit,
+    )
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Filters {
+    tag: String,
+    extension: String,
+    min_bytes: Option<u64>,
+    max_bytes: Option<u64>,
+    after_ms: Option<i64>,
+    before_ms: Option<i64>,
+    content: String,
+}
+
+impl Filters {
+    fn matches(&self, path: &Path, kind: fs::FileType, cancel: &AtomicBool) -> bool {
+        if !self.tag.is_empty() {
+            let mut buf = [0; 256];
+            let Ok(n) = rustix::fs::lgetxattr(path, "user.tanatl.tag", &mut buf[..]) else {
+                return false;
+            };
+            if &buf[..n] != self.tag.as_bytes() {
+                return false;
+            }
+        }
+        if !self.extension.is_empty()
+            && !path.extension().is_some_and(|e| {
+                e.to_string_lossy().to_lowercase()
+                    == self.extension.trim_start_matches('.').to_lowercase()
+            })
+        {
+            return false;
+        }
+        if self.min_bytes.is_some()
+            || self.max_bytes.is_some()
+            || self.after_ms.is_some()
+            || self.before_ms.is_some()
+        {
+            let Ok(m) = fs::symlink_metadata(path) else {
+                return false;
+            };
+            if (self.min_bytes.is_some() || self.max_bytes.is_some()) && !m.is_file() {
+                return false;
+            }
+            if self.min_bytes.is_some_and(|n| m.len() < n)
+                || self.max_bytes.is_some_and(|n| m.len() > n)
+            {
+                return false;
+            }
+            if self.after_ms.is_some() || self.before_ms.is_some() {
+                let Ok(time) = m.modified() else { return false };
+                let ms = chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis();
+                if self.after_ms.is_some_and(|n| ms < n) || self.before_ms.is_some_and(|n| ms >= n)
+                {
+                    return false;
+                }
+            }
+        }
+        if self.content.is_empty() {
+            return true;
+        }
+        if !kind.is_file() {
+            return false;
+        }
+        use std::io::Read;
+        let Ok(mut f) = crate::analysis::regular_file(path) else {
+            return false;
+        };
+        let needle = self.content.as_bytes();
+        let mut buf = vec![0; 65536 + needle.len()];
+        let mut carry = 0;
+        while !cancel.load(Ordering::Relaxed) {
+            let Ok(n) = f.read(&mut buf[carry..]) else {
+                return false;
+            };
+            if n == 0 || buf[carry..carry + n].contains(&0) {
+                return false;
+            }
+            let used = carry + n;
+            if memchr::memmem::find(&buf[..used], needle).is_some() {
+                return true;
+            }
+            carry = (needle.len() - 1).min(used);
+            buf.copy_within(used - carry..used, 0);
+        }
+        false
+    }
+}
+
+pub fn search_filtered(
+    root: &Path,
+    query: &str,
+    max_results: usize,
+    max_depth: usize,
+    filters: &Filters,
+    cancel: &AtomicBool,
     mut emit: impl FnMut(&str, Value),
 ) -> Result<(), String> {
+    if filters.content.len() > 4096 {
+        return Err("El texto de búsqueda supera los 4096 bytes".into());
+    }
     let query = query.trim().to_lowercase();
     if query.len() > 4096 {
         return Err("La consulta de búsqueda supera los 4096 bytes".into());
@@ -146,7 +256,9 @@ pub fn search(
                 continue;
             };
             let path = entry.path();
-            if matches_name(&name.to_lowercase(), &query, glob) {
+            if matches_name(&name.to_lowercase(), &query, glob)
+                && filters.matches(&path, kind, cancel)
+            {
                 let ext = path
                     .extension()
                     .unwrap_or_default()

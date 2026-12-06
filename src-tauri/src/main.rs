@@ -93,7 +93,12 @@ fn open_devices(app: &tauri::AppHandle, uris: Vec<String>) {
             let _ = app.run_on_main_thread(move || {
                 let payload = match result.map(|path| path.to_str().map(str::to_owned)) {
                     Ok(Some(folder)) => {
-                        handle.state::<OpenRequests>().0.lock().unwrap().push(folder);
+                        handle
+                            .state::<OpenRequests>()
+                            .0
+                            .lock()
+                            .unwrap()
+                            .push(folder);
                         Value::Null
                     }
                     Ok(None) => json!({"error":"La carpeta del dispositivo no es representable"}),
@@ -120,6 +125,38 @@ async fn backend_call(
     method: String,
     args: Value,
 ) -> Result<Value, String> {
+    if method == "analyzeFiles" {
+        let id = args[0].as_u64().ok_or("Falta el identificador")?;
+        let mode = args[1].as_str().unwrap_or_default().to_owned();
+        let root = PathBuf::from(args[2].as_str().unwrap_or_default());
+        let other = args[3].as_str().map(str::to_owned);
+        let core = runtime.core.clone();
+        let key = format!("{}:{id}", window.label());
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut jobs = runtime.searches.lock().unwrap();
+            if jobs.len() >= 16 || jobs.contains_key(&key) {
+                return Err("Hay demasiadas operaciones en curso".into());
+            }
+            jobs.insert(key.clone(), flag.clone());
+        }
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            if mode.starts_with("index") {
+                explorer_core::folder_index::run(
+                    &core,
+                    &mode,
+                    &root,
+                    other.as_deref().unwrap_or_default(),
+                    &flag,
+                )
+            } else {
+                explorer_core::analysis::run(&mode, &root, other.as_deref().map(Path::new), &flag)
+            }
+        })
+        .await;
+        runtime.searches.lock().unwrap().remove(&key);
+        return result.map_err(|e| e.to_string())?;
+    }
     if method == "getSortedList" {
         return Ok(runtime
             .photos
@@ -208,6 +245,9 @@ fn search_start(
         return Err("La búsqueda necesita una ruta de carpeta absoluta".into());
     }
     let runtime = runtime.inner().clone();
+    let opts = opts.unwrap_or(Value::Null);
+    let filters = serde_json::from_value(opts.get("filters").cloned().unwrap_or_else(|| json!({})))
+        .map_err(|e| e.to_string())?;
     let key = format!("{}:{id}", window.label());
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -219,15 +259,15 @@ fn search_start(
             previous.store(true, Ordering::Relaxed);
         }
     }
-    let opts = opts.unwrap_or(Value::Null);
     let max_results = opts["maxResults"].as_u64().unwrap_or(5000).clamp(1, 5000) as usize;
     let max_depth = opts["maxDepth"].as_u64().unwrap_or(16).min(32) as usize;
     tauri::async_runtime::spawn_blocking(move || {
-        let result = explorer_core::search::search(
+        let result = explorer_core::search::search_filtered(
             &PathBuf::from(root),
             &query,
             max_results,
             max_depth,
+            &filters,
             &cancel,
             |event, mut payload| {
                 payload["id"] = json!(id);

@@ -14,3 +14,19 @@
 .zip-photo-large .zip-photo-layout{grid-template-columns:minmax(0,1fr)}
 .zip-photo-large img{height:clamp(140px,61vh,850px)}
 #zip-photos .file-tools-status:empty{display:none}
+
+.tools-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:6px}
+.tools-grid button,.tools-results button{text-align:start}
+.tools-results{display:grid;gap:4px;margin:12px 0;overflow-wrap:anywhere}
+.tools-controls,.tools-storage{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
+.tools-storage meter{flex:1}
+.tools-field{display:grid;grid-template-columns:minmax(140px,1fr) 2fr;gap:8px;margin:8px 0;align-items:center}
+.tools-field input{min-width:0;color:var(--tx);background:var(--bg);border:1px solid var(--bd);padding:6px}
+.file-tools-dialog [aria-pressed=true]{outline:2px solid var(--ac)}
+.folder-canvas{position:relative;overflow-anchor:none}
+.folder-section{position:absolute;inset-inline:0}
+.folder-section .gi,.folder-section .ti,.folder-section .li{height:var(--row-height);overflow:hidden;content-visibility:visible}
+.folder-section .group-hdr{height:28px;margin:0}
+.folder-section .lh{height:26px}
+.light-motion *{animation-duration:.01ms!important;transition-duration:.01ms!important}
+.tools-categories{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.tools-categories meter{display:block;width:100%}

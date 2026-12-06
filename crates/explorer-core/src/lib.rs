@@ -1,8 +1,11 @@
 //! Blocking, framework independent backend for Tanatl (formerly Fluent Explorer).
 //! Call from a worker thread; filesystem and desktop processes may block.
 mod actions;
+pub mod analysis;
+pub mod folder_index;
 mod clipboard;
 mod cloud;
+mod desktop_tools;
 mod devices;
 mod files;
 mod history;
@@ -10,6 +13,7 @@ pub mod media;
 mod network;
 mod network_keys;
 mod network_servers;
+mod partial_copy;
 pub mod portable;
 mod quick_preview;
 pub mod search;
@@ -33,6 +37,9 @@ pub struct ExplorerCore {
     pub home_dir: PathBuf,
     pub config_dir: PathBuf,
     pub cache_dir: PathBuf,
+    index_writes: Mutex<()>,
+    tool_preferences: Mutex<()>,
+    listings: Mutex<files::Listings>,
     clipboard: Mutex<Value>,
     servers: network_servers::State,
     cloud: cloud::State,
@@ -45,9 +52,8 @@ pub struct ExplorerCore {
 impl ExplorerCore {
     pub fn new() -> Result<Self, String> {
         let home = dirs::home_dir().ok_or("La carpeta personal no está disponible")?;
-        let config = app_dir(
-            &dirs::config_dir().ok_or("La carpeta de configuración no está disponible")?,
-        );
+        let config =
+            app_dir(&dirs::config_dir().ok_or("La carpeta de configuración no está disponible")?);
         let cache = app_dir(&dirs::cache_dir().ok_or("La carpeta de caché no está disponible")?);
         Self::with_dirs(home, config, cache)
     }
@@ -57,14 +63,19 @@ impl ExplorerCore {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let history = Arc::new(history::History::default());
+        let transfers =
+            transfers::TransferManager::open(history.clone(), Some(config.join("transfers")))?;
         Ok(Self {
             home_dir: home,
             config_dir: config,
             cache_dir: cache,
+            index_writes: Default::default(),
+            tool_preferences: Default::default(),
+            listings: Default::default(),
             clipboard: Mutex::new(json!({"paths":[],"action":"","scope":"app"})),
             servers: Default::default(),
             cloud: Default::default(),
-            transfers: transfers::TransferManager::with_history(history.clone()),
+            transfers,
             network_lifecycle: Mutex::new(()),
             history,
         })
@@ -80,6 +91,9 @@ impl ExplorerCore {
         let args = args
             .as_array()
             .ok_or("Los argumentos deben ser una lista")?;
+        if let Some(result) = desktop_tools::call(self, method, args) {
+            return result;
+        }
         if let Some(result) = cloud::call(self, method, args) {
             return result;
         }

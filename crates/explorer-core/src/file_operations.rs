@@ -655,6 +655,7 @@ pub(crate) fn replacement_guard(
 /// observed throughout hashing/copying and immediately before publication.
 /// `before_publish(true)` enters the commit boundary; `false` reopens cancellation
 /// when a cross-device rename must fall back to private copying.
+#[cfg(test)]
 pub(crate) fn transfer_managed(
     source: &Path,
     destination: &Path,
@@ -686,6 +687,29 @@ pub(crate) fn transfer_named(
     choice: PublishChoice,
     progress: &mut ProgressCallback<'_>,
     before_publish: &mut dyn FnMut(bool) -> io::Result<()>,
+) -> Result<Value, TransferFailure> {
+    transfer_checkpointed(
+        source,
+        destination,
+        name,
+        moving,
+        choice,
+        progress,
+        before_publish,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn transfer_checkpointed(
+    source: &Path,
+    destination: &Path,
+    name: &std::ffi::OsStr,
+    moving: bool,
+    choice: PublishChoice,
+    progress: &mut ProgressCallback<'_>,
+    before_publish: &mut dyn FnMut(bool) -> io::Result<()>,
+    checkpoint: Option<&crate::partial_copy::Checkpoint>,
 ) -> Result<Value, TransferFailure> {
     let failure = |error: io::Error| {
         TransferFailure::from(format!(
@@ -736,8 +760,19 @@ pub(crate) fn transfer_named(
     let staged = stage.path().join("payload");
     let prepared = (|| -> io::Result<(Snapshot, bool)> {
         let metadata = fs::symlink_metadata(&selected)?;
-        let snapshot =
-            capture_controlled(&selected, metadata.dev(), Some(&staged), moving, progress)?;
+        let resumed = match checkpoint {
+            Some(cp) if !moving && metadata.is_file() && metadata.len() >= 8 * 1024 * 1024 => {
+                cp.stage(source, destination, &staged, progress)?
+            }
+            _ => false,
+        };
+        let snapshot = if resumed {
+            let snapshot = capture_controlled(&selected, metadata.dev(), None, false, progress)?;
+            preserve_metadata(&staged, &snapshot, false)?;
+            snapshot
+        } else {
+            capture_controlled(&selected, metadata.dev(), Some(&staged), moving, progress)?
+        };
         let copied = capture_controlled(
             &staged,
             fs::symlink_metadata(&staged)?.dev(),

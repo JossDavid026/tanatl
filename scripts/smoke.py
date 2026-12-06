@@ -73,6 +73,16 @@ def main():
         root = Path(folder)
         files = root / 'files'
         files.mkdir()
+        large = files / 'grande'
+        large.mkdir()
+        for index in range(12000):
+            (large / f'elemento-{index:05}.item').touch()
+        for side in ("origen", "destino"):
+            folder = files / "comparar" / side
+            folder.mkdir(parents=True)
+            (folder / "común.dat").write_bytes(b"igual")
+            (folder / "variante.dat").write_text(side)
+        (files / "comparar/origen/extra.dat").write_bytes(b"igual")
         (files / 'nested').mkdir()
         (files / 'Escritorio').mkdir()
         (files / 'Escritorio/desktop-fixture.txt').write_text('Localized desktop fixture')
