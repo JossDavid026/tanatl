@@ -10,3 +10,17 @@ src-tauri/gen/
 .env
 .env.*
 __pycache__/
+
+# Credenciales y configuración local
+.ssh/
+.secrets/
+.npmrc
+.netrc
+credentials.json
+secrets.json
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
