@@ -715,6 +715,7 @@ pub(crate) fn transfer_named(
         progress,
         before_publish,
         None,
+        false,
         None,
     )
 }
@@ -729,6 +730,7 @@ pub(crate) fn transfer_checkpointed(
     progress: &mut ProgressCallback<'_>,
     before_publish: &mut dyn FnMut(bool) -> io::Result<()>,
     checkpoint: Option<&crate::partial_copy::Checkpoint>,
+    force_staging: bool,
     mut observer: Option<&mut crate::transfers::journal::Observer<'_>>,
 ) -> Result<Value, TransferFailure> {
     let failure = |error: io::Error| {
@@ -764,7 +766,7 @@ pub(crate) fn transfer_checkpointed(
     })?;
     let selected = anchored(&source_parent).join(source_name);
     let target = anchored(&destination_parent).join(name);
-    if moving && !matches!(&choice, PublishChoice::Replace(_)) {
+    if moving && !force_staging && !matches!(&choice, PublishChoice::Replace(_)) {
         let pinned = File::from(
             rustix::fs::openat(
                 &source_parent,

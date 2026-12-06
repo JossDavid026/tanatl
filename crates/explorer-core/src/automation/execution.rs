@@ -1,0 +1,175 @@
+use super::*;
+use std::{io, sync::Mutex};
+
+/// Stored in the transfer ledger. The rule itself stays in the versioned catalog.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Run {
+    id: u64,
+    revision: u64,
+    pub(crate) name: String,
+    stamp: [u8; 32],
+    nonce: String,
+    pub(crate) moving: bool,
+}
+
+impl Rule {
+    pub(super) fn executable(&self) -> bool {
+        self.kind == Kind::File
+            && matches!(self.action, Operation::Copy | Operation::Move)
+            && !self
+                .conditions
+                .iter()
+                .any(|c| matches!(c, Condition::Duplicate(_)))
+    }
+}
+pub(super) fn start(
+    core: &ExplorerCore,
+    entry: &Value,
+    token: &str,
+    authorize_move: bool,
+) -> Result<Value, String> {
+    let rule: Rule = serde_json::from_value(entry["rule"].clone()).map_err(|e| e.to_string())?;
+    if !rule.executable() || (rule.action == Operation::Move && !authorize_move) {
+        return Err(
+            "La acción requiere una autorización de movimiento o solo admite simulación".into(),
+        );
+    }
+    let stamp = stamp(&rule)?;
+    let mut previews = core.automation_previews.lock().unwrap();
+    let preview = previews
+        .iter_mut()
+        .find(|p| {
+            !token.is_empty()
+                && p.token == token
+                && p.revisions
+                    .iter()
+                    .any(|(id, rev)| entry["id"] == *id && entry["revision"] == *rev)
+                && p.stamp == stamp
+                && p.created.elapsed() <= Duration::from_secs(600)
+        })
+        .ok_or("Vuelve a simular la revisión guardada")?;
+    let mut plan = preview.plan.take().ok_or("Esta simulación ya se utilizó")?;
+    drop(previews);
+    let run = Run {
+        id: entry["id"].as_u64().ok_or("Regla sin identificador")?,
+        revision: entry["revision"].as_u64().ok_or("Falta la revisión")?,
+        name: rule.name,
+        stamp,
+        nonce: token.to_owned(),
+        moving: rule.action == Operation::Move,
+    };
+    let destination = rule.destination.ok_or("Falta el destino autorizado")?;
+    let args = json!({"sources":plan.items.keys().collect::<Vec<_>>(),"destination":destination,"action":if run.moving {"move"}else{"copy"}});
+    plan.rule = Some(run);
+    let _admission = core.network_lifecycle.lock().unwrap();
+    core.transfers.start_selected(&args, Some(plan))
+}
+impl Run {
+    pub(crate) fn check(
+        &self,
+        config: &Path,
+        path: &Path,
+        destination: &Path,
+        moving: bool,
+    ) -> io::Result<()> {
+        let invalid = || {
+            io::Error::other(
+                "Cambió la regla o una condición de la simulación. Revisa la selección",
+            )
+        };
+        let book = storage::load(config, STORE, Value::Null).map_err(io::Error::other)?;
+        let row = book["rules"]
+            .as_array()
+            .and_then(|r| {
+                r.iter()
+                    .find(|row| row["id"] == self.id && row["revision"] == self.revision)
+            })
+            .ok_or_else(invalid)?;
+        let rule: Rule = serde_json::from_value(row["rule"].clone()).map_err(io::Error::other)?;
+        let parent = path.parent().ok_or_else(invalid)?;
+        if !rule.executable()
+            || stamp(&rule).map_err(io::Error::other)? != self.stamp
+            || self.moving != moving
+            || (rule.action == Operation::Move) != moving
+            || rule.destination.as_deref() != Some(destination)
+            || !rule.sources.iter().any(|dir| dir == parent)
+            || rule.excluded.iter().any(|p| path.starts_with(p))
+            || row["conflict"] != "skip"
+        {
+            return Err(invalid());
+        }
+        let fd = journal::folder(parent)?;
+        let anchored = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+            .join(path.file_name().ok_or_else(invalid)?);
+        let meta = fs::symlink_metadata(&anchored)?;
+        if !meta.is_file()
+            || !meta
+                .modified()?
+                .elapsed()
+                .is_ok_and(|d| d >= Duration::from_secs(2))
+        {
+            return Err(invalid());
+        }
+        let patterns = rule.validate().map_err(io::Error::other)?;
+        let extra = Extra {
+            dimensions: rule
+                .conditions
+                .iter()
+                .any(|c| matches!(c, Condition::MinWidth(_) | Condition::MinHeight(_)))
+                .then(|| image_size(&anchored))
+                .flatten(),
+            audio: rule
+                .conditions
+                .iter()
+                .any(|c| matches!(c, Condition::Artist(_) | Condition::Album(_)))
+                .then(|| crate::conversion::audio_tags(&anchored, &AtomicBool::new(false)))
+                .flatten(),
+            duplicate: false,
+        };
+        let now = Local::now().timestamp();
+        let mut matches = rule
+            .conditions
+            .iter()
+            .zip(patterns)
+            .map(|(c, p)| c.matches(path, &anchored, &meta, p.as_ref(), now, &extra));
+        if !rule.conditions.is_empty()
+            && !(if rule.any {
+                matches.any(|m| m)
+            } else {
+                matches.all(|m| m)
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    pub(crate) fn record(
+        &self,
+        config: &Path,
+        state: &str,
+        transfer: &str,
+        results: &[Value],
+        error: Option<&str>,
+    ) -> Result<(), String> {
+        // Queue admission and cancellation can call this from different threads.
+        static WRITE: Mutex<()> = Mutex::new(());
+        let _lock = WRITE.lock().unwrap();
+        let mut records = history(config)?;
+        let rows = records
+            .as_array_mut()
+            .ok_or("Historial de automatizaciones inválido")?;
+        rows.retain(|r| r["run"] != self.nonce);
+        rows.insert(0,json!({"ruleId":self.id,"revision":self.revision,"run":self.nonce,"name":self.name,
+            "transfer":transfer,"state":state,"time":Local::now().to_rfc3339(),"processed":results.len(),
+            "skipped":results.iter().filter(|r|r["action"]=="skipped").count(),"error":error}));
+        rows.truncate(100);
+        storage::save(config, "automation-runs", &records).map(|_| ())
+    }
+}
+pub(super) fn history(config: &Path) -> Result<Value, String> {
+    let runs = storage::load(config, "automation-runs", json!([]))?;
+    if !runs.is_array() {
+        return Err("Historial de automatizaciones inválido".into());
+    }
+    Ok(runs)
+}

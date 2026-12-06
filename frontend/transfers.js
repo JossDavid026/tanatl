@@ -151,12 +151,13 @@
       const card = el('article', `transfer-job transfer-job-${job.state}`); card.dataset.jobId = job.id;
       const count = job.sources?.length || 1;
       card.append(el('h3', '', `${job.action === 'move' ? 'Mover' : 'Copiar'} ${count > 1 ? `${count} elementos` : basename(job.sources?.[0] || job.source || job.currentPath)}`));
+      if(job.ruleName) card.append(el('p','transfer-path','Regla · '+job.ruleName));
       card.append(el('p', 'transfer-path', `A ${job.destination || '/'}`));
       card.append(el('progress'), el('div', 'transfer-count'), el('p', 'transfer-state'), el('p', 'transfer-current transfer-path'));
       updateProgress(card, job);
       if (job.error) { const error = el('p', 'transfer-error', job.error); error.setAttribute('role', 'alert'); card.append(error); }
       const warnings = job.results?.flatMap(result => result.metadataWarnings || []) || [];
-      if (warnings.length) card.append(el('p', 'transfer-muted', `Algunos atributos no se pudieron conservar: ${warnings.slice(0, 4).join('; ')}`));
+      if (warnings.length) card.append(el('p', 'transfer-muted', warnings.slice(0, 4).join(' · ')));
       if (job.conflict && job.state === 'conflict') card.append(conflictView(job));
       const actions = el('div', 'transfer-actions');
       if (['planning','running','queued'].includes(job.state)&&job.canCancel!==false)actions.append(button(job.paused?'Reanudar':'Pausar', 'pause-'+job.id,()=>action(job.paused?'transferResume':'transferPause',job.id)));

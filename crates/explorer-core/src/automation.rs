@@ -1,6 +1,12 @@
 //! Versioned rule drafts and a read-only simulation of the selected directories.
-use crate::{search, storage, ExplorerCore};
+use crate::{
+    search, storage,
+    transfers::journal::{self, Identity, Ledger, Selection},
+    ExplorerCore,
+};
+mod execution;
 use chrono::{DateTime, Datelike, Local};
+pub(crate) use execution::Run;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,6 +26,10 @@ const STORE: &str = "automation-rules";
 
 pub(crate) struct Preview {
     stamp: [u8; 32],
+    token: String,
+    revisions: Vec<(u64, u64)>,
+    created: Instant,
+    plan: Option<Ledger>,
     summary: Value,
 }
 fn stamp(rule: &Rule) -> Result<[u8; 32], String> {
@@ -306,7 +316,7 @@ pub(crate) fn call(
 ) -> Option<Result<Value, String>> {
     if !matches!(
         method,
-        "automationList" | "automationSave" | "automationRemove"
+        "automationList" | "automationSave" | "automationRemove" | "automationRun"
     ) {
         return None;
     }
@@ -321,7 +331,9 @@ pub(crate) fn call(
             return Err("Versión del archivo de reglas no admitida".into());
         }
         if method == "automationList" {
-            return Ok(json!({"ok":1,"rules":book["rules"]}));
+            return Ok(
+                json!({"ok":1,"rules":book["rules"],"runs":execution::history(&core.config_dir)?}),
+            );
         }
         let edit_id = args.get(1).and_then(Value::as_u64);
         let revision = args.get(2).and_then(Value::as_u64);
@@ -340,6 +352,17 @@ pub(crate) fn call(
         } else {
             None
         };
+        if method == "automationRun" {
+            let entry = &book["rules"][current.ok_or("Selecciona una regla guardada")?];
+            return execution::start(
+                core,
+                entry,
+                args.first()
+                    .and_then(Value::as_str)
+                    .ok_or("Simula la regla antes de ejecutarla")?,
+                args.get(3) == Some(&Value::Bool(true)),
+            );
+        }
         if method == "automationRemove" {
             let index = current.ok_or("Selecciona una regla guardada")?;
             book["rules"]
@@ -638,6 +661,12 @@ pub fn simulate(
         .as_ref()
         .map(|p| open_folder(p, core))
         .transpose()?;
+    let mut selection = BTreeMap::new();
+    let mut selection_valid = rule.executable();
+    let dest_identity = dest
+        .as_ref()
+        .and_then(|fd| Identity::fd(fd).ok())
+        .filter(Identity::recoverable);
     let dest_dev = dest
         .as_ref()
         .map(File::metadata)
@@ -834,6 +863,19 @@ pub fn simulate(
                 .ok()
                 .and_then(|t| SystemTime::now().duration_since(t).ok())
                 .is_none_or(|d| d.as_secs() < 2);
+            if selection_valid && reason.is_none() && !recent && dest_identity.is_some() {
+                match Selection::at(&dir, &entry.file_name()) {
+                    Ok(selected)
+                        if selected.entry.matches_stat(&meta)
+                            && selected.entry.recoverable()
+                            && selected.entry.regular_local()
+                            && selected.parent.recoverable() =>
+                    {
+                        selection.insert(path.clone(), selected);
+                    }
+                    _ => selection_valid = false,
+                }
+            }
             rows.push(json!({"source":path,"target":target,"conflict":reason,"recent":recent}));
         }
     }
@@ -842,18 +884,53 @@ pub fn simulate(
     }
     let summary = json!({"kind":"simulation","time":Local::now().to_rfc3339(),"scanned":scanned,
         "operations":operations,"conflicts":conflicts,"omitted":omitted_count,"truncated":truncated});
+    let rule_json = json!(rule);
+    let book = storage::load(&core.config_dir, STORE, Value::Null)?;
+    let revisions = book["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["rule"] == rule_json)
+        .filter_map(|r| Some((r["id"].as_u64()?, r["revision"].as_u64()?)))
+        .collect();
     let mut previews = core.automation_previews.lock().unwrap();
     if previews.len() >= 64 {
         previews.pop_front();
     }
+    let count = selection.len();
+    let plan = if selection_valid && count > 0 {
+        dest_identity
+            .map(|destination| -> Result<_, String> {
+                Ok(Ledger::selection(
+                    selection,
+                    destination,
+                    journal::boot().map_err(|e| e.to_string())?,
+                ))
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    let token = if plan.is_some() {
+        fs::read_to_string("/proc/sys/kernel/random/uuid")
+            .map_err(|e| e.to_string())?
+            .trim()
+            .to_owned()
+    } else {
+        String::new()
+    };
     previews.push_back(Preview {
+        revisions,
+        token: token.clone(),
+        created: Instant::now(),
+        plan,
         stamp: stamp(rule)?,
         summary,
     });
     drop(previews);
     progress(scanned, rows.len());
     Ok(
-        json!({"ok":1,"rows":rows,"folders":folders,"operations":operations,"conflicts":conflicts,"bytes":bytes,"unknownSpace":unknown_space,
+        json!({"ok":1,"runToken":token,"executableCount":if token.is_empty(){0}else{count},"rows":rows,"folders":folders,"operations":operations,"conflicts":conflicts,"bytes":bytes,"unknownSpace":unknown_space,
         "scanned":scanned,"omitted":omitted,"omittedCount":omitted_count,"truncated":truncated}),
     )
 }
@@ -1081,6 +1158,98 @@ mod tests {
         assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
     }
 
+    fn stable(path: &Path, bytes: &[u8]) {
+        fs::write(path, bytes).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(10))
+            .unwrap();
+    }
+    fn snapshot(core: &ExplorerCore, spec: &Value) -> Value {
+        simulate(
+            core,
+            &serde_json::from_value(spec.clone()).unwrap(),
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap()
+    }
+    fn wait_run(core: &ExplorerCore, id: &Value, state: &str) -> Value {
+        let start = Instant::now();
+        loop {
+            let list = core.call("transferList", json!([])).unwrap();
+            if let Some(job) = list["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|j| j["id"] == *id && j["state"] == state)
+            {
+                return job.clone();
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{list}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn manual_run_is_bound_to_one_saved_review_and_uses_skip_conflicts() {
+        let (_root, core, spec) = fixture();
+        let input = Path::new(spec["sources"][0].as_str().unwrap());
+        let out = Path::new(spec["destination"].as_str().unwrap());
+        stable(&input.join("uno.pdf"), b"first");
+        stable(&input.join("dos.pdf"), b"second");
+        let fresh = input.join("recent.pdf");
+        fs::write(&fresh, b"open").unwrap();
+        let before = snapshot(&core, &spec);
+        let saved = core.call("automationSave", json!([spec])).unwrap();
+        let id = &saved["id"];
+        assert!(core
+            .call("automationRun", json!([before["runToken"], id, 1, false]))
+            .is_err());
+        let preview = snapshot(&core, &spec);
+        assert_eq!(preview["executableCount"], 2);
+        fs::write(out.join("dos.pdf"), b"occupied").unwrap();
+        let options = json!([preview["runToken"], id, 1, false]);
+        let run = core.call("automationRun", options.clone()).unwrap();
+        assert!(core.call("automationRun", options).is_err());
+        wait_run(&core, &run["id"], "completed");
+        assert_eq!(fs::read(out.join("uno.pdf")).unwrap(), b"first");
+        assert_eq!(fs::read(out.join("dos.pdf")).unwrap(), b"occupied");
+        assert!(fresh.exists() && !out.join("recent.pdf").exists());
+        let history = &core.call("automationList", json!([])).unwrap()["runs"][0];
+        assert_eq!(history["state"], "completed");
+        assert_eq!(history["skipped"], 1);
+    }
+    #[test]
+    fn changed_file_after_simulation_is_never_moved() {
+        let (_root, core, mut spec) = fixture();
+        spec["action"] = json!("move");
+        let input = Path::new(spec["sources"][0].as_str().unwrap()).join("uno.pdf");
+        let out = Path::new(spec["destination"].as_str().unwrap()).join("uno.pdf");
+        stable(&input, b"first");
+        let saved = core.call("automationSave", json!([spec])).unwrap();
+        let preview = snapshot(&core, &spec);
+        let id = &saved["id"];
+        let token = &preview["runToken"];
+        assert!(core
+            .call("automationRun", json!([token, id, 1, false]))
+            .is_err());
+        stable(&input, b"other");
+        let transfer = core
+            .call("automationRun", json!([token, id, 1, true]))
+            .unwrap();
+        wait_run(&core, &transfer["id"], "review");
+        assert_eq!(fs::read(&input).unwrap(), b"other");
+        assert!(!out.exists());
+        let current = snapshot(&core, &spec);
+        let transfer = core
+            .call("automationRun", json!([current["runToken"], id, 1, true]))
+            .unwrap();
+        wait_run(&core, &transfer["id"], "completed");
+        assert!(!input.exists());
+        assert_eq!(fs::read(out).unwrap(), b"other");
+    }
     #[test]
     fn saved_drafts_are_versioned_and_stale_edits_cannot_replace_them() {
         let (_root, core, mut spec) = fixture();

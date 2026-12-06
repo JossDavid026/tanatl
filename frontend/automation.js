@@ -49,6 +49,12 @@ export async function show(ctx) {
   if(!active()) return;
   if(!result.ok) throw Error(result.error);
   ctx.action('Crear regla',()=>edit(ctx,defaults()));
+  const states={completed:'Completada',cancelled:'Cancelada',saved:'Pendiente',failed:'Fallida',review:'Requiere intervención'};
+  if(result.runs?.length) {
+    const history=el('details'); history.append(el('summary','Historial de ejecuciones'));
+    for(const r of result.runs) history.append(el('p',new Date(r.time).toLocaleString('es')+' · '+r.name+' · '+(states[r.state]||r.state)+' · '+r.processed+' procesados · '+r.skipped+' omitidos'+(r.error?' · '+r.error:'')));
+    ctx.body.append(history);
+  }
   if(result.rules.length) {
     ctx.body.append(el('h3','Reglas guardadas'));
     for(const entry of result.rules)
@@ -192,6 +198,16 @@ function edit(ctx, draft, entry) {
     ctx.status(result.scanned+' entradas revisadas · '+result.operations+' operaciones previstas · '+result.conflicts+' conflictos · '+result.omittedCount+' omitidas.');
     ctx.status('Espacio requerido para los archivos · '+result.bytes.toLocaleString('es')+' bytes'+(result.unknownSpace?' · Hay salidas de tamaño desconocido.':''));
     if(result.truncated) ctx.status('Se alcanzó el límite. La simulación muestra una parte de las entradas.');
+    if(result.runToken && entry) {
+      const moving=spec.action==='move', verb=moving?'Mover':'Copiar';
+      const run=ctx.action(verb+' '+result.executableCount+' archivos simulados',async()=>{
+        if(!await uiConfirm('¿'+verb+' '+result.executableCount+' archivos a '+spec.destination+'?'+(moving?' Se retirarán los archivos de origen.':''),{title:'Ejecutar regla'})) return;
+        const started=await api.automationRun(result.runToken,entry.id,entry.revision,moving);
+        if(!started.ok) throw Error(started.error);
+        if(shown()){run?.remove();ctx.status('Ejecución en el centro de tareas · '+started.id);}
+      });
+    } else if(result.runToken) ctx.status('Guarda la regla y vuelve a simularla para ejecutar la selección.');
+    else if(['copy','move'].includes(spec.action)) ctx.status('Para ejecutar se necesitan archivos locales estables, con identidad verificable y sin conflictos.');
     if(spec.action==='trash') ctx.status('La ubicación final en la papelera la asigna el sistema al ejecutar.');
     if(spec.action==='custom') ctx.status('El programa registrado puede tener efectos propios. La simulación solo enumera las entradas que recibiría.');
     const list=el('ul',undefined,'tools-conversion-results');

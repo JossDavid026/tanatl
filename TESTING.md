@@ -230,3 +230,5 @@ Ejecuta `cargo test --manifest-path crates/explorer-core/Cargo.toml --lib automa
 ### Recuperación del diario v2
 
 `cargo test --manifest-path crates/explorer-core/Cargo.toml --lib transfers::recovery_tests` lanza procesos hijos sobre carpetas temporales. Cada hijo sale sin ejecutar destructores en la transición elegida. Se verifica la ventana entre rename y persistencia, el reintento concurrente, una segunda instancia, sustituciones, enlaces, colisiones, cambios posteriores y diarios antiguos. La prueba entre volúmenes utiliza /dev/shm además del directorio temporal habitual y requiere montajes distintos. La prueba de identidad de montaje cambia el ID persistido. No requiere privilegios de montaje. Un corte eléctrico, la reutilización física de inodos y un remontaje real de SMB, NFS o SSHFS requieren ensayos adicionales.
+
+Las pruebas de automation::tests cubren el uso único de la selección por revisión, conflictos sobrevenidos, autorización de movimiento, cambios de archivo y exclusión de escrituras recientes. El smoke usa el diálogo de confirmación de la ventana para copiar un PDF sintético y comprueba el historial persistente.

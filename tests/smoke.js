@@ -900,6 +900,14 @@
       (await api.stat(autoDest+'/documento.pdf')).ok!==1&&(await api.stat(productDir+'/documento.pdf')).ok===1);
     check('The simulation appears in the task center',
       (await api.taskList()).tasks.some(t=>t.kind==='automationPreview' && t.state==='completed'));
+    const execute=[...document.querySelectorAll('.file-tools-body button')].find(b=>/^Copiar [1-9].* archivos simulados$/.test(b.textContent));
+    check('A saved simulated selection offers manual execution',!!execute);
+    execute.click();
+    await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'manual rule confirmation');
+    document.querySelector('#ui-dialog .ui-dialog-accept').click();
+    await waitFor(async()=>(await api.stat(autoDest+'/documento.pdf')).ok===1,'simulated file copied');
+    await waitFor(async()=>(await api.automationList()).runs.some(r=>r.ruleId===savedRule.id&&r.state==='completed'),'durable rule history');
+    check('Manual rule executes the selection and preserves the source',(await api.stat(productDir+'/documento.pdf')).ok===1);
     clickTool('Volver a la regla');
     const ruleControl=name=>[...document.querySelectorAll('.file-tools-fields label')].find(n=>n.firstChild.textContent===name)?.querySelector('select,input');
     const op=ruleControl('Acción prevista');

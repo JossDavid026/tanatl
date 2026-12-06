@@ -124,7 +124,7 @@
       body.append(p);
       return p;
     };
-    const action = (label, fn) => body.append(button(label, fn));
+    const action = (label, fn) => { const item = button(label, fn); body.append(item); return item; };
     const handlers = {
       compare,
       storage: () => scan('storage', root),

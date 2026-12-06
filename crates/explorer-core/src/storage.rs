@@ -14,6 +14,14 @@ pub(crate) fn call(
     args: &[Value],
 ) -> Option<Result<Value, String>> {
     if matches!(method, "loadCfg" | "saveCfg")
+        && matches!(
+            args.first().and_then(Value::as_str),
+            Some("automation-rules" | "automation-runs")
+        )
+    {
+        return Some(Err("Utiliza el catálogo de reglas de automatización".into()));
+    }
+    if matches!(method, "loadCfg" | "saveCfg")
         && args.first().and_then(Value::as_str) == Some("network-servers")
     {
         return Some(Err("Usa las preferencias de equipos de Red.".into()));

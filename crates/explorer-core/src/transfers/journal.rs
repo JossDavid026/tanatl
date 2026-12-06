@@ -165,6 +165,8 @@ pub(crate) struct Item {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Ledger {
+    #[serde(default)]
+    pub(crate) rule: Option<crate::automation::Run>,
     pub(crate) boot: String,
     pub(crate) destination: Identity,
     pub(crate) items: BTreeMap<PathBuf, Item>,
@@ -174,26 +176,44 @@ pub(crate) fn boot() -> io::Result<String> {
 }
 impl Ledger {
     pub(crate) fn prepare(sources: &[PathBuf], destination: &Path) -> io::Result<Self> {
-        let mut items = BTreeMap::new();
-        for path in sources {
-            items.insert(
-                path.clone(),
-                Item {
-                    selection: Selection::read(path)?,
-                    phase: Phase::Prepared,
-                    stage: None,
-                    retention: None,
-                    proof: None,
-                    digest: None,
-                    target: None,
-                },
-            );
-        }
-        Ok(Self {
-            boot: boot()?,
-            destination: Identity::fd(&folder(destination)?)?,
+        let selection = sources
+            .iter()
+            .map(|path| Ok((path.clone(), Selection::read(path)?)))
+            .collect::<io::Result<_>>()?;
+        Ok(Self::selection(
+            selection,
+            Identity::fd(&folder(destination)?)?,
+            boot()?,
+        ))
+    }
+    pub(crate) fn selection(
+        selection: BTreeMap<PathBuf, Selection>,
+        destination: Identity,
+        boot: String,
+    ) -> Self {
+        let items = selection
+            .into_iter()
+            .map(|(path, selection)| {
+                (
+                    path,
+                    Item {
+                        selection,
+                        phase: Phase::Prepared,
+                        stage: None,
+                        retention: None,
+                        proof: None,
+                        digest: None,
+                        target: None,
+                    },
+                )
+            })
+            .collect();
+        Self {
             items,
-        })
+            destination,
+            boot,
+            rule: None,
+        }
     }
 }
 

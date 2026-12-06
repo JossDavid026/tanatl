@@ -55,6 +55,7 @@ struct Job {
 struct JobData {
     #[serde(skip)]
     mount_identity: String,
+    rule_name: Option<String>,
     #[serde(skip)]
     ledger: Option<Ledger>,
     #[serde(skip)]
@@ -201,6 +202,11 @@ impl TransferManager {
                             }
                             _ => return Err("Versión de diario desconocida".into()),
                         };
+                        data.rule_name = data
+                            .ledger
+                            .as_ref()
+                            .and_then(|l| l.rule.as_ref())
+                            .map(|r| r.name.clone());
                         let finished = record["finished"] == true
                             && data.ledger.as_ref().is_some_and(|l| {
                                 data.sources.iter().all(|p| l.items.contains_key(p))
@@ -300,6 +306,13 @@ impl TransferManager {
     }
 
     fn start(&self, options: &Value) -> Result<Value, String> {
+        self.start_selected(options, None)
+    }
+    pub(crate) fn start_selected(
+        &self,
+        options: &Value,
+        plan: Option<Ledger>,
+    ) -> Result<Value, String> {
         if self.shared.unavailable {
             return Err("Otra instancia tiene abierto el diario de transferencias".into());
         }
@@ -380,7 +393,20 @@ impl TransferManager {
         );
         {
             let mut data = job.data.lock().unwrap();
-            data.ledger = Ledger::prepare(&data.sources, &data.destination).ok();
+            data.ledger = match plan {
+                Some(plan) => {
+                    if plan.items.len() != data.sources.len()
+                        || !data.sources.iter().all(|p| plan.items.contains_key(p))
+                        || Some(data.destination.as_path())
+                            != options["destination"].as_str().map(Path::new)
+                    {
+                        return Err("La selección simulada cambió".into());
+                    }
+                    data.rule_name = plan.rule.as_ref().map(|r| r.name.clone());
+                    Some(plan)
+                }
+                None => Ledger::prepare(&data.sources, &data.destination).ok(),
+            };
             job.persist(&data)?;
             #[cfg(test)]
             inject_crash(Phase::Prepared);
@@ -408,6 +434,7 @@ impl TransferManager {
             data: Mutex::new(JobData {
                 id,
                 mount_identity,
+                rule_name: None,
                 ledger: None,
                 recovering: false,
                 journal_status: Phase::Prepared,
@@ -482,6 +509,7 @@ impl TransferManager {
                     }
                     job.cancelled.store(true, Ordering::Release);
                     if data.state == "queued" {
+                        job.history(&data, if save { "saved" } else { "cancelled" })?;
                         data.state = if save { "saved" } else { "cancelled" };
                         data.phase = data.state;
                         data.can_cancel = false;
@@ -585,6 +613,24 @@ impl TransferManager {
     }
 }
 impl Job {
+    fn config(&self) -> io::Result<&Path> {
+        self.journal
+            .as_ref()
+            .and_then(|p| p.parent())
+            .ok_or_else(|| io::Error::other("Falta el directorio del diario"))
+    }
+    fn history(&self, data: &JobData, state: &str) -> Result<(), String> {
+        if let Some(run) = data.ledger.as_ref().and_then(|l| l.rule.as_ref()) {
+            run.record(
+                self.config().map_err(|e| e.to_string())?,
+                state,
+                &data.id,
+                &data.results,
+                data.error.as_deref(),
+            )?;
+        }
+        Ok(())
+    }
     fn forget(&self, data: &JobData) -> Result<(), String> {
         let Some(dir) = &self.journal else {
             return Ok(());
@@ -672,6 +718,9 @@ fn reconcile(job: &Job) -> Result<(), String> {
                 .items
                 .get(path)
                 .ok_or_else(|| io::Error::other("Falta la selección original"))?;
+            if let Some(run) = &ledger.rule {
+                run.check(job.config()?, path, &destination, moving)?;
+            }
             if recovering
                 && (!current.recoverable()
                     || !item.selection.entry.regular_local()
@@ -762,6 +811,11 @@ fn record_event(job: &Job, source: &Path, event: Event<'_>) -> io::Result<()> {
         .ledger
         .as_mut()
         .ok_or_else(|| io::Error::other("Diario sin identidad"))?;
+    if let Some(run) = &ledger.rule {
+        if matches!(event, Event::Opened(..) | Event::Verified { .. }) {
+            run.check(job.config()?, source, &destination, run.moving)?;
+        }
+    }
     let item = ledger
         .items
         .get_mut(source)
@@ -957,6 +1011,9 @@ fn worker_loop(shared: Arc<Shared>) {
             data.conflict = None;
             data.speed_bytes_per_second = 0.0;
             data.eta_seconds = None;
+            if let Err(e) = job.history(&data, data.state) {
+                data.error = Some(e);
+            }
             if data.state != "cancelled" {
                 if data.state != "review" {
                     data.journal_status = Phase::Interrupted;
@@ -1085,6 +1142,14 @@ fn run_job(job: &Job) -> Result<(), String> {
             continue;
         }
         let choice = match fs::symlink_metadata(&target) {
+            Ok(_) if job.data.lock().unwrap().rule_name.is_some() => {
+                mark_done(
+                    job,
+                    &source,
+                    json!({"ok":1,"source":source,"target":target,"action":"skipped","sourceRetained":true}),
+                )?;
+                continue;
+            }
             Ok(_) => {
                 let guard = operations::replacement_guard(&target, &mut progress)
                     .map_err(|e| format!("No se pudo comprobar el destino: {e}"))?;
@@ -1124,7 +1189,10 @@ fn run_job(job: &Job) -> Result<(), String> {
             .journal
             .as_ref()
             .map(|dir| crate::partial_copy::Checkpoint { dir, id: &id });
-        let journaled = job.data.lock().unwrap().ledger.is_some();
+        let (journaled, force_staging) = {
+            let d = job.data.lock().unwrap();
+            (d.ledger.is_some(), d.rule_name.is_some() || d.recovering)
+        };
         let mut observe = |event: Event<'_>| record_event(job, &source, event);
         match operations::transfer_checkpointed(
             &source,
@@ -1135,6 +1203,7 @@ fn run_job(job: &Job) -> Result<(), String> {
             &mut progress,
             &mut before_publish,
             checkpoint.as_ref(),
+            force_staging,
             journaled.then_some(&mut observe as &mut journal::Observer<'_>),
         ) {
             Ok(mut result) => {
@@ -1159,6 +1228,7 @@ fn run_job(job: &Job) -> Result<(), String> {
         }
     }
     let mut data = job.data.lock().unwrap();
+    job.history(&data, "completed")?;
     job.forget(&data)?;
     data.state = "completed";
     data.phase = "completed";
