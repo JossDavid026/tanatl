@@ -1,6 +1,6 @@
 # Fundamentos de rendimiento de Tanatl
 
-Este bloque parte de Tanatl 0.8.0. La etiqueta pública apunta a `5b1a3e0` y la base de desarrollo a `44df28a`. Sus fuentes de aplicación coinciden. La versión de la aplicación sigue en 0.8.0.
+Este bloque parte de Tanatl 0.8.0. La etiqueta pública v0.8.0 apunta a `5b1a3e0` y la base de desarrollo a `44df28a`. Sus fuentes de aplicación coinciden. El bloque de rendimiento se distribuye en Tanatl 0.8.1.
 
 ## Auditoría inicial
 
@@ -46,7 +46,7 @@ Al activar la actualización de índices en Alto rendimiento o Personalizado, ab
 
 ## Instalación y actualización
 
-Para probar los cambios locales, ejecuta `npm ci`, `npm run build` y `./src-tauri/target/release/tanatl` desde el checkout con las dependencias de compilación descritas en el README. Cierra otras instancias antes de probar el ejecutable. La receta de pacman publicada anteriormente instala 0.8.0-1. Esta revisión se valida en el checkout de desarrollo.
+Para probar los cambios locales, ejecuta `npm ci`, `npm run build` y `./src-tauri/target/release/tanatl` desde el checkout con las dependencias de compilación descritas en el README. Cierra otras instancias antes de probar el ejecutable. En DVG OS, ejecuta `sudo pacman -Syu tanatl` para instalar o actualizar el paquete a 0.8.1-1. Cierra las ventanas de la versión anterior y abre Tanatl. La configuración está en **Ajustes → Rendimiento**.
 
 ## Hoja de ruta
 
