@@ -254,3 +254,11 @@ Los procesos hijos se interrumpen antes de crear la carpeta, después de crearla
 ### Acciones locales del diario v4
 
 `npm test` incluye renombrado con preservación de identidad, modo y atributos, etiquetado que conserva atributos existentes, exclusión de rutas sustituidas, colisiones y reglas concurrentes. Las pruebas de `transfers::recovery_tests` interrumpen los procesos hijos en `EditIntent`, `EditPublicationGap`, `FolderPublicationGap` e `ItemCompleted`.
+
+### Inteligencia local y paleta
+
+`cargo test --manifest-path crates/explorer-core/Cargo.toml --lib intelligence` verifica dHash y pHash sobre imágenes redimensionadas, actualización incremental, exclusión de enlaces y rutas sensibles, extracción de HTML y OpenDocument, consultas Unicode, cancelación, archivos modificados y eliminación de una base dañada. `cargo test --manifest-path crates/explorer-core/Cargo.toml --lib pdf_text_is_read_in_the_isolated_reader -- --ignored` prueba texto real en un PDF sintético y requiere Poppler, bubblewrap y prlimit.
+
+`python3 scripts/test-local-embeddings.py` usa un espacio de red privado con un servidor temporal de API compatible con Ollama. Verifica la integración HTTP, el cambio de digest y dimensión, la consulta del archivo real y la eliminación de vectores. Los vectores sintéticos no miden calidad semántica. Para usar un modelo real, abre **Herramientas → Administrar herramientas**, habilita **Buscar por significado**, selecciona una carpeta sintética y un modelo GGUF previamente instalado en Ollama local. Tanatl no descarga el modelo.
+
+El smoke de escritorio verifica que las herramientas y la paleta están desactivadas al inicio. Después habilita la paleta y busca la acción de documentos, crea y elimina un índice FTS5, comprueba un fragmento real extraído de ODT y abre la comparación de un par obtenido de huellas. Añade también pruebas desde la interfaz para renombrar, etiquetar y crear carpetas con archivos sintéticos.

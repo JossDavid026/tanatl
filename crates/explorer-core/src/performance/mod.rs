@@ -333,6 +333,13 @@ impl Resources {
         !s.effective().1.refresh_indexes
             || s.waiting.iter().any(|w| w.priority < Priority::Background)
     }
+    pub(crate) fn defer_semantic_index(&self) -> bool {
+        self.refresh();
+        let s = self.state.lock().unwrap();
+        s.constrained
+            || s.transfer.load(Ordering::Acquire)
+            || s.waiting.iter().any(|w| w.priority < Priority::Background)
+    }
     pub(crate) fn may_refresh_index(&self, root: &Path) -> bool {
         if !self.budget().refresh_indexes {
             return false;

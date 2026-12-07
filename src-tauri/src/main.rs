@@ -262,6 +262,9 @@ async fn backend_call(
                 | "indexRefresh"
                 | "visualCompare"
                 | "automationPreview"
+                | "imageSimilarity"
+                | "contentIndex"
+                | "semanticIndex"
                 | "gitOperation"
                 | "tailnet"
                 | "connectionMount"
@@ -297,11 +300,16 @@ async fn backend_call(
             if let Some(spec) = &rule {
                 paths.extend(spec.sources.iter().map(|p| p.as_path()));
             }
-            let priority = if mode == "indexRefresh" {
-                Priority::Background
-            } else {
-                Priority::Active
-            };
+            let index_tool = matches!(
+                mode.as_str(),
+                "imageSimilarity" | "contentIndex" | "semanticIndex"
+            );
+            let priority =
+                if mode == "indexRefresh" || (index_tool && git_options["operation"] == "build") {
+                    Priority::Background
+                } else {
+                    Priority::Active
+                };
             let result = core
                 .resources
                 .acquire(priority, &paths, Some(&run.cancel))
@@ -324,6 +332,15 @@ async fn backend_call(
                             spec,
                             &run.cancel,
                             |scanned, matched| run.count_progress(scanned as u64, matched as u64),
+                        )
+                    } else if index_tool {
+                        explorer_core::intelligence::run(
+                            &core,
+                            &mode,
+                            &root,
+                            &git_options,
+                            &run.cancel,
+                            |scanned, indexed| run.count_progress(scanned as u64, indexed as u64),
                         )
                     } else if mode.starts_with("index") {
                         explorer_core::folder_index::run_with_progress(

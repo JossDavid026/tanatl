@@ -1948,6 +1948,14 @@ async function showOpenWith(path){
 let fxIsFS=false;
 if(window.api&&window.api.onFullScreen) window.api.onFullScreen(on=>{ fxIsFS=on; document.body.classList.toggle('fs',on); });
 document.addEventListener('keydown',e=>{
+  if(e.ctrlKey && e.shiftKey && !e.altKey && e.code==='KeyP' && !document.querySelector('dialog[open]')){
+    e.preventDefault();
+    api.toolCatalog().then(catalog=>{
+      if(catalog.tools?.some(tool=>tool.id==='palette'&&tool.enabled))return PowerTools.open(null,'palette');
+    }).catch(showAppError);
+    return;
+  }
+
   if(QuickPreview.isLargeOpen())return;
   if(e.key==='F11'){ e.preventDefault(); if(window.api&&api.winToggleFullScreen)api.winToggleFullScreen(); return; }
   if(e.key==='Escape'&&fxIsFS){ if(window.api&&api.winSetFullScreen)api.winSetFullScreen(false); return; }

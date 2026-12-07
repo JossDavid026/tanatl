@@ -13,6 +13,7 @@ mod files;
 pub mod folder_index;
 pub mod git;
 mod history;
+pub mod intelligence;
 mod local_command;
 pub mod media;
 mod network;

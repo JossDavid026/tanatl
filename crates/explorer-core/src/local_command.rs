@@ -45,11 +45,21 @@ pub(crate) fn run(
     limit: usize,
     cancel: &AtomicBool,
 ) -> Result<Output, String> {
+    run_with_input(cmd, timeout, limit, cancel, Stdio::null())
+}
+
+pub(crate) fn run_with_input(
+    cmd: &mut Command,
+    timeout: Duration,
+    limit: usize,
+    cancel: &AtomicBool,
+    input: Stdio,
+) -> Result<Output, String> {
     if cancel.load(Ordering::Acquire) {
         return Err("Operación cancelada".into());
     }
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)

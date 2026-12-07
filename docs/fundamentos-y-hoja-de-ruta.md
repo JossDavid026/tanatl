@@ -263,3 +263,35 @@ Una simulación guardada permite anteponer un prefijo una vez al nombre de un ar
 El diario v4 conserva el efecto validado por entrada. Usa el mismo bloqueo, cola, pausas, cancelación e historial de transferencias. Para renombrar exige un destino libre y registra SHA-256 e identidad antes del cambio de nombre. Para etiquetar usa el descriptor seleccionado y la opción de crear el atributo sin reemplazo. Para crear carpetas reutiliza el diario de directorios y su publicación sin reemplazo. En la recuperación, los efectos comprobados se reconocen en el mismo arranque. Si hay ambigüedad por sustitución de nombre o contenido, se pide intervención. La prueba de caídas abruptas verifica la intención, la publicación y el cierre de una parte de la selección, además de la admisión concurrente. Como en el resto del diario, un proceso con los mismos permisos puede modificar las rutas entre syscalls.
 
 Comprimir, convertir, copiar a destinos remotos, enviar a la papelera y ejecutar acciones personalizadas siguen disponibles para simulación.
+
+## Inteligencia local en Tanatl 0.11.0
+
+El registro ofrece tres herramientas desactivadas por defecto. Cada una necesita una habilitación y una carpeta concreta. Los índices se crean y actualizan bajo demanda, con prioridad de fondo y seguimiento en Tareas. Reutilizan la caché SQLite de la aplicación, el bloqueo de escritura de índices y el gestor de recursos. Cada carpeta y herramienta tiene su propio archivo SQLite. Hay un máximo de 18 índices. No se modifica el índice de nombres ni se recorren archivos al habilitar una herramienta.
+
+### Imágenes similares
+
+Tanatl usa la orientación del decodificador, reduce la imagen a 32 × 32 y calcula dHash y pHash por DCT. Guarda las dos huellas y los metadatos, y vuelve a decodificar archivos cuya identidad cambió. La distancia máxima se aplica a cada huella. La puntuación de similitud es aproximada. La lista muestra hasta 150 pares agrupados por imagen de referencia, con rutas, dimensiones, bytes, miniatura bajo demanda y acceso al comparador visual existente. Las huellas perceptuales nunca autorizan movimientos ni borrados. La primera versión cubre JPEG, PNG, WebP, GIF, TIFF, BMP e ICO mediante el decodificador raster. Para imágenes animadas compara la representación inicial.
+
+### Texto y documentos
+
+La búsqueda textual usa SQLite FTS5 con tokenización Unicode. Indexa texto UTF‑8, Markdown, código y HTML procesado como datos. DOCX y ODT se leen desde su XML principal en ZIP sin descomprimir archivos en disco. El analizador rechaza DTD y acota tamaño y número de nodos. PDF usa Poppler en bubblewrap con aislamiento de red, recursos limitados y entrada en memoria. Lee hasta 60 páginas, requiere `pdftotext`, `prlimit` y un entorno de usuario compatible con bubblewrap. Los PDF de imagen requieren OCR, aún fuera de alcance. [Referencia de SQLite FTS5](https://sqlite.org/fts5.html)
+
+La búsqueda revalida la identidad de cada archivo antes de devolver su ruta y su fragmento. Los archivos ocultos, rutas sensibles, montajes anidados, enlaces y nombres excluidos no se incluyen. Se descartan también formatos comunes de credenciales detectados en el texto. Las exclusiones explícitas son por nombre de archivo o carpeta. Al actualizar se retiran las entradas que ya no cumplen la selección. Las operaciones de indexado usan una transacción. Una cancelación mantiene disponible la última versión completa y la próxima actualización reutiliza sus entradas vigentes. **Eliminar índice** retira la base y sus archivos auxiliares de la caché.
+
+### Embeddings locales
+
+La búsqueda semántica envía fragmentos a una instancia Ollama en 127.0.0.1:11434. La interfaz lo indica antes de confirmar la creación del índice. Verifica que EmbeddingGemma o BGE‑M3 ya estén instalados como modelos GGUF y registra el nombre y su digest. Tanatl no descarga modelos y solicita liberar el modelo después de cada lote con `keep_alive=0`. La instancia local conserva el control de su memoria y debe ser de confianza. El cliente no sigue redirecciones ni utiliza proxies.
+
+La comparación usa similitud coseno en memoria para hasta 128 documentos y ocho fragmentos por documento. La colección se invalida al cambiar el digest o el modelo. La dimensión se comprueba durante el indexado y la búsqueda. Los trabajos ceden ante presión de recursos o prioridad interactiva. FTS5 es independiente de los embeddings. La búsqueda semántica devuelve archivos y fragmentos, sin generar respuestas ni ejecutar instrucciones. El soporte multimodal de imágenes sigue pendiente. [API de embeddings de Ollama](https://docs.ollama.com/api/embed) · [Modelos instalados](https://docs.ollama.com/api/tags)
+
+### Paleta de comandos
+
+La paleta opcional reutiliza el registro y las acciones de Herramientas. Filtra comandos por nombre, categoría, descripción y palabras clave. Se puede abrir desde Herramientas o con Ctrl+Mayús+P una vez habilitada en el registro.
+
+### Verificación en IdeapadS81 · 6 de diciembre de 2026
+
+Pasaron 213 pruebas del núcleo, 8 de escritorio, las comprobaciones del frontend y 17 pruebas de recuperación ejecutadas con temporales en Btrfs. De las 9 pruebas opcionales omitidas en la pasada general, se ejecutaron por separado las de PDF aislado, API de embeddings simulada, cambio real de montaje mediante bind, SSHFS y WebDAV. Pasaron las cinco.
+
+El smoke de Wayland pasó 207 comprobaciones con afinidad de dos CPU, incluidas las tres acciones locales, la paleta, FTS5 con un ODT y el comparador de una coincidencia perceptual. La carpeta de 100 000 entradas estaba en tmpfs. La primera página tardó 94 ms y el listado completo 2 739 ms en esa ejecución.
+
+La verificación semántica comprobó el protocolo, el cambio de modelo y dimensión, la consulta y la eliminación con un servidor de loopback que devuelve vectores sintéticos. Quedan pendientes la precisión de un modelo instalado, los ensayos sostenidos en equipos antiguos, la búsqueda multimodal y los benchmarks comparativos.

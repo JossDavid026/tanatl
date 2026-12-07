@@ -222,7 +222,7 @@ fn read_input(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(input)
 }
 
-fn decode_raster(input: Vec<u8>) -> Result<DynamicImage, String> {
+pub(crate) fn decode_raster(input: Vec<u8>) -> Result<DynamicImage, String> {
     let mut reader = ImageReader::new(Cursor::new(input))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;

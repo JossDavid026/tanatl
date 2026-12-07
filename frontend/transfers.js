@@ -3,7 +3,7 @@
   'use strict';
   const activeStates = new Set(['queued', 'planning', 'running', 'conflict']);
   const labels = {review:'Requiere intervención',saved:'Pendiente de reanudar',queued:'En cola', planning:'Calculando tamaño', running:'Transfiriendo', conflict:'Elige qué hacer', completed:'Completada', failed:'No se pudo completar', cancelled:'Cancelada'};
-  const taskNames={connectionMount:'Conectar perfil',tailnet:'Consulta de Tailscale',gitOperation:'Operación Git',automationPreview:'Simular regla',search:'Búsqueda',hash:'SHA-256',compare:'Comparación de carpetas',storage:'Uso de almacenamiento',duplicates:'Archivos duplicados',indexBuild:'Crear índice',indexRefresh:'Actualizar índice',indexRemove:'Quitar índice',convert:'Conversión de archivos',conversionCheck:'Comprobar motor multimedia',visualCompare:'Comparación visual'};
+  const taskNames={imageSimilarity:'Huellas de imágenes',contentIndex:'Índice de documentos',semanticIndex:'Índice semántico',connectionMount:'Conectar perfil',tailnet:'Consulta de Tailscale',gitOperation:'Operación Git',automationPreview:'Simular regla',search:'Búsqueda',hash:'SHA-256',compare:'Comparación de carpetas',storage:'Uso de almacenamiento',duplicates:'Archivos duplicados',indexBuild:'Crear índice',indexRefresh:'Actualizar índice',indexRemove:'Quitar índice',convert:'Conversión de archivos',conversionCheck:'Comprobar motor multimedia',visualCompare:'Comparación visual'};
   let tasks=[],refreshPending=false, panelHost=null;
   let recoveryErrors=[],jobs = [], timer = null, polling = null, panel = null, opened = false, closing = false;
   let callbacks = {}, pollFailures = 0, layoutSignature = '';

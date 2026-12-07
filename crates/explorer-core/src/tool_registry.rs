@@ -61,6 +61,10 @@ const TOOLS: &[Tool] = &[
         "Lee nombres y guarda el índice en la caché de Tanatl.",
         None,
     ),
+    tool("imageSimilarity", "Imágenes similares", "Inteligencia local", "Calcula huellas visuales en la carpeta elegida y compara los resultados.", None),
+    tool("contentIndex", "Buscar en documentos", "Inteligencia local", "Guarda fragmentos en un índice local de texto SQLite.", None),
+    tool("semanticIndex", "Buscar por significado", "Inteligencia local", "Usa un modelo de embeddings instalado en una instancia local de Ollama.", None),
+    tool("palette", "Paleta de comandos", "Explorador", "Busca acciones por nombre, categoría y descripción. Atajo Ctrl+Mayús+P.", None),
     tool(
         "automation",
         "Reglas de archivos",
@@ -195,12 +199,35 @@ pub(crate) fn call(
     }
 }
 
+fn default_enabled(id: &str) -> bool {
+    !matches!(
+        id,
+        "imageSimilarity" | "contentIndex" | "semanticIndex" | "palette"
+    )
+}
+
+fn keywords(id: &str) -> &'static str {
+    match id {
+        "duplicates" => "buscar detectar archivos idénticos",
+        "automation" => "crear regla renombrar etiquetar crear carpeta",
+        "visualCompare" => "comparar imágenes lado a lado contrastar",
+        "git" => "abrir repositorio rama commit diff",
+        "connections" => "conectar servidor red smb sftp webdav",
+        "hash" => "calcular verificar sha256 huella suma",
+        "convert" => "convertir archivo imágenes audio video PDF",
+        "imageSimilarity" => "buscar fotos parecidas dhash phash huellas",
+        "contentIndex" => "buscar texto contenido fts sqlite",
+        "semanticIndex" => "buscar documentos significado embeddings ollama",
+        _ => "",
+    }
+}
+
 fn catalog(core: &ExplorerCore) -> Result<Value, String> {
     let prefs = storage::load(&core.config_dir, "tool-registry", json!({}))?;
     let tools: Vec<_> = TOOLS.iter().map(|t|{
         let available=t.program.is_none_or(|p|gio::glib::find_program_in_path(p).is_some());
-        json!({"id":t.id,"title":t.title,"section":t.section,"capability":t.capability,"program":t.program,
-            "available":available,"enabled":t.id=="performance" || prefs[t.id].as_bool().unwrap_or(true),"configurable":t.id!="performance"})
+        json!({"id":t.id,"title":t.title,"section":t.section,"capability":t.capability,"program":t.program,"keywords":keywords(t.id),
+            "available":available,"enabled":t.id=="performance" || prefs[t.id].as_bool().unwrap_or_else(|| default_enabled(t.id)),"configurable":t.id!="performance"})
     }).collect();
     Ok(json!({"ok":1,"tools":tools}))
 }
@@ -219,10 +246,10 @@ fn set_enabled(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     let map = prefs
         .as_object_mut()
         .ok_or("Preferencias de herramientas inválidas")?;
-    if enabled {
+    if enabled == default_enabled(id) {
         map.remove(id);
     } else {
-        map.insert(id.into(), Value::Bool(false));
+        map.insert(id.into(), Value::Bool(enabled));
     }
     storage::save(&core.config_dir, "tool-registry", &prefs)
 }
@@ -246,6 +273,8 @@ mod tests {
             core.call("setToolEnabled", json!([id, false])).unwrap();
         }
         core.call("setToolEnabled", json!(["git", true])).unwrap();
+        core.call("setToolEnabled", json!(["contentIndex", true]))
+            .unwrap();
         assert!(core
             .call("setToolEnabled", json!(["performance", false]))
             .is_err());
@@ -258,7 +287,11 @@ mod tests {
             rows.iter().map(|t| t["id"].as_str().unwrap()).collect();
         assert_eq!(ids.len(), TOOLS.len());
         for row in rows {
-            assert_eq!(row["enabled"], row["id"] != "hash");
+            let id = row["id"].as_str().unwrap();
+            assert_eq!(
+                row["enabled"],
+                id == "contentIndex" || (id != "hash" && default_enabled(id))
+            );
         }
     }
 }

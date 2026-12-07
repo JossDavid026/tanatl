@@ -133,6 +133,10 @@
       index,
       convert,
       visualCompare: () => visualCompare(selection),
+      imageSimilarity: () => intelligence('imageSimilarity'),
+      contentIndex: () => intelligence('contentIndex'),
+      semanticIndex: () => intelligence('semanticIndex'),
+      palette,
       git,
       connections:async()=>{
         const active=current(),panel=await import('./connections.js');
@@ -276,6 +280,32 @@
       const active = current();
       const module = await import('./visual-comparison.js');
       if (active()) return module.show(context, paths, previous);
+    }
+    async function intelligence(mode) {
+      const active=current();
+      const module=await import('./intelligence.js');
+      if(active()) await module.show(context, root, mode, visualEnabled ? visualCompare : null);
+    }
+    async function palette() {
+      screen('Paleta de comandos');
+      const active=current();
+      const {tools}=checked(await api.toolCatalog());
+      if(!active())return;
+      const input=field('Buscar comando','search');
+      const list=el('div',undefined,'tools-grid');
+      body.append(list);
+      const normalize=text=>text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase();
+      const paint=()=>{
+        const words=normalize(input.value.trim()).split(/\s+/);
+        const matches=tools.filter(t=>t.id!=='palette'&&t.enabled&&t.available&&words.every(word=>
+          normalize(t.title+' '+t.section+' '+t.capability+' '+t.keywords).includes(word)));
+        list.replaceChildren(...matches.map(t=>button(t.title+' · '+t.section,handlers[t.id])));
+        if(!matches.length)list.append(el('p','Ningún comando disponible coincide.'));
+      };
+      input.oninput=paint;
+      input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();list.querySelector('button')?.click();}};
+      paint();
+      input.focus();
     }
     async function scan(mode, folder, other) {
       const titles = {
@@ -836,7 +866,7 @@
       });
     }
     if (initialPage === 'performance') performance();
-    else if (initialPage === 'convert' || initialPage === 'visualCompare') {
+    else if (['convert','visualCompare','palette'].includes(initialPage)) {
       const catalog = checked(await api.toolCatalog());
       if (!d.open) return;
       if (catalog.tools.some(tool => tool.id === initialPage && tool.enabled)) await handlers[initialPage]();

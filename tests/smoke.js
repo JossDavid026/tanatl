@@ -956,6 +956,74 @@
       (await api.stat(organized)).ok===1 && (await api.stat(autoDest+'/documento.pdf')).ok!==1 &&
       (await api.stat(productDir+'/documento.pdf')).ok===1);
     await visualClose();
+    const editedFolder=autoDest+'/pdf';
+    const editedFile=editedFolder+'/revisado-documento.pdf';
+    const localEdit={...draft,sources:[editedFolder],destination:null};
+    async function applyLocalEdit(name,options,command){
+      const saved=await api.automationSave({...localEdit,...options,name});
+      check('Saved local rule '+name,saved.ok===1);
+      await PowerTools.open(productDir);
+      clickTool('Reglas de archivos');
+      await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes(name+' · Desactivada'),'saved local edit');
+      clickTool(name+' · Desactivada');
+      clickTool('Simular regla');
+      await waitFor(()=>[...document.querySelectorAll('.file-tools-dialog button')].some(b=>b.textContent===command),'authorized edit command');
+      clickTool(command);
+      await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'local edit consent');
+      document.querySelector('#ui-dialog .ui-dialog-accept').click();
+      await waitFor(async()=>(await api.automationList()).runs.some(r=>r.ruleId===saved.id&&r.state==='completed'),'local rule completed');
+      await visualClose();
+    }
+    await applyLocalEdit('Renombrado probado',{action:'rename',argument:'revisado-'},'Renombrar 1 archivo simulado');
+    check('Local rename publishes the expected name',(await api.stat(editedFile)).ok===1&&(await api.stat(organized)).ok!==1);
+    await applyLocalEdit('Etiqueta probada',{action:'tag',argument:'Revisado'},'Etiquetar 1 archivo simulado');
+    check('Local tag keeps the edited file',(await api.stat(editedFile)).ok===1);
+    await applyLocalEdit('Carpeta por nombre probada',{action:'createFolder',destination:autoDest},'Crear carpetas para 1 archivo simulado');
+    check('Local folder creation publishes the stem and keeps the file',
+      (await api.stat(autoDest+'/revisado-documento')).ok===1&&(await api.stat(editedFile)).ok===1);
+    const catalog=(await api.toolCatalog()).tools;
+    check('Intelligence and the command palette are off by default',
+      ['imageSimilarity','contentIndex','semanticIndex','palette'].every(id=>catalog.some(t=>t.id===id&&!t.enabled)));
+    for(const id of ['contentIndex','imageSimilarity','palette'])await api.setToolEnabled(id,true);
+    await nav(productDir);
+    await PowerTools.open(productDir,'palette');
+    await waitFor(()=>document.querySelector('.file-tools-body input[type=search]'),'optional command palette');
+    const paletteInput=document.querySelector('.file-tools-body input[type=search]');
+    paletteInput.value='documentos';paletteInput.dispatchEvent(new Event('input'));
+    check('Universal palette filters the enabled command catalog in Spanish',
+      [...document.querySelectorAll('.file-tools-body button')].some(b=>b.textContent==='Buscar en documentos · Inteligencia local'));
+    clickTool('Buscar en documentos · Inteligencia local');
+    await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Crear o actualizar índice'),'text index controls');
+    clickTool('Crear o actualizar índice');
+    await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'index consent');
+    document.querySelector('#ui-dialog .ui-dialog-accept').click();
+    await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('archivos en el índice'),'text indexed');
+    document.querySelector('.file-tools-body input[type=search]').value='Tanatl';
+    clickTool('Buscar');
+    await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('informe.odt'),'ODT extracted');
+    check('FTS finds real excerpts extracted from a local OpenDocument file',
+      document.querySelector('.file-tools-body .tools-results').textContent.includes('[Tanatl]'));
+    clickTool('Eliminar índice');
+    await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'index removal consent');
+    document.querySelector('#ui-dialog .ui-dialog-accept').click();
+    await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('Índice eliminado.'),'private index removed');
+    await visualClose();
+    await PowerTools.open(productDir);
+    clickTool('Imágenes similares');
+    await waitFor(()=>document.querySelector('.file-tools-body input[type=number]'),'similarity controls');
+    document.querySelector('.file-tools-body input[type=number]').value='24';
+    clickTool('Crear o actualizar índice');
+    await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'perceptual consent');
+    document.querySelector('#ui-dialog .ui-dialog-accept').click();
+    await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('archivos en el índice'),'image hashes indexed');
+    clickTool('Buscar similitudes');
+    await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('similitud'),'image pair from hashes');
+    clickTool('Comparar lado a lado');
+    await waitFor(()=>[...document.querySelectorAll('.file-tools-dialog button')].some(button=>button.textContent==='Comparar archivos'),'similarity pair selected');
+    clickTool('Comparar archivos');
+    await waitFor(()=>document.querySelectorAll('.visual-images img').length===2,'perceptual result side by side');
+    check('Perceptual matches open the shared visual comparator',true);
+    await visualClose();
     const textLeft=productDir+'/texto origen.txt',textRight=productDir+'/texto destino.txt';
     await pickPowerContext(textLeft,[textLeft,textRight],'Comparación visual…');
     await waitFor(()=>[...document.querySelectorAll('.file-tools-dialog button')].some(button=>button.textContent==='Comparar archivos'),'text pair controls');

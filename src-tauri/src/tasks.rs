@@ -120,7 +120,15 @@ impl Tasks {
             .rev()
             .find(|r| r.owner == owner && r.request == request)
             .ok_or("La tarea ya no está disponible")?;
-        if !matches!(row.kind.as_str(), "hash" | "indexBuild" | "convert") {
+        if !matches!(
+            row.kind.as_str(),
+            "hash"
+                | "indexBuild"
+                | "convert"
+                | "imageSimilarity"
+                | "contentIndex"
+                | "semanticIndex"
+        ) {
             return Err("Esta tarea necesita su vista de resultados".into());
         }
         row.detached = true;
