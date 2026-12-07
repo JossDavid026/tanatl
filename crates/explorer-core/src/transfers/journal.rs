@@ -127,6 +127,9 @@ impl Identity {
             && self.kind == other.kind
             && self.birth == other.birth
     }
+    pub(crate) fn same_content_record(&self, other: &Self) -> bool {
+        self.object(other) && self.bytes == other.bytes && self.modified == other.modified
+    }
     pub(crate) fn matches_stat(&self, m: &fs::Metadata) -> bool {
         use std::os::unix::fs::MetadataExt;
         self.inode == m.ino()
@@ -219,6 +222,8 @@ pub(crate) struct Ledger {
     pub(crate) items: BTreeMap<PathBuf, Item>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) folders: BTreeMap<PathBuf, super::layout::Folder>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) edits: BTreeMap<PathBuf, crate::automation::Edit>,
 }
 pub(crate) fn boot() -> io::Result<String> {
     fs::read_to_string("/proc/sys/kernel/random/boot_id").map(|s| s.trim().to_owned())
@@ -268,6 +273,7 @@ impl Ledger {
             boot,
             rule: None,
             folders: BTreeMap::new(),
+            edits: BTreeMap::new(),
         }
     }
 }

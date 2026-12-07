@@ -250,3 +250,7 @@ Tras compilar el núcleo, ejecuta `python3 scripts/test-network-recovery.py` par
 Ejecuta `cargo test --manifest-path crates/explorer-core/Cargo.toml --lib automation::tests` y `cargo test --manifest-path crates/explorer-core/Cargo.toml --lib transfers::recovery_tests`. Las pruebas crean su propio material de ensayo. La prueba de artista y álbum usa FFmpeg y ffprobe para generar dos pistas, incluida una etiqueta con separadores de ruta.
 
 Los procesos hijos se interrumpen antes de crear la carpeta, después de crearla, después de verificarla, tras publicar su nombre y después de persistir un resultado. Las pruebas comprueban reutilización de la misma carpeta, sustitución de identidades, ausencia de movimientos duplicados, reconciliación del historial y conservación de los archivos cuando se requiere intervención. El smoke de escritorio abre una regla guardada, comprueba que la simulación no crea el destino y completa el movimiento desde el diálogo de confirmación.
+
+### Acciones locales del diario v4
+
+`npm test` incluye renombrado con preservación de identidad, modo y atributos, etiquetado que conserva atributos existentes, exclusión de rutas sustituidas, colisiones y reglas concurrentes. Las pruebas de `transfers::recovery_tests` interrumpen los procesos hijos en `EditIntent`, `EditPublicationGap`, `FolderPublicationGap` e `ItemCompleted`.

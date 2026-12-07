@@ -26,13 +26,28 @@ fn crash_child() {
         .map(PathBuf::from)
         .unwrap();
     let action = std::env::var("TANATL_TEST_ACTION").unwrap();
-    if matches!(action.as_str(), "automation" | "organize") {
+    if matches!(
+        action.as_str(),
+        "automation" | "organize" | "rename" | "tag" | "createFolder"
+    ) {
         let core = test_core(&root);
         let mut spec = spec(&root);
-        let organize = action == "organize";
-        if organize {
-            spec["action"] = json!("byExtension");
+        match action.as_str() {
+            "organize" => spec["action"] = json!("byExtension"),
+            "rename" => {
+                spec["action"] = json!("rename");
+                spec["argument"] = json!("arch-");
+                spec["destination"] = Value::Null;
+            }
+            "tag" => {
+                spec["action"] = json!("tag");
+                spec["argument"] = json!("archivo");
+                spec["destination"] = Value::Null;
+            }
+            "createFolder" => spec["action"] = json!("createFolder"),
+            _ => {}
         }
+        let authorize = matches!(action.as_str(), "organize" | "rename");
         let id = core.call("automationSave", json!([spec])).unwrap()["id"].clone();
         let preview = crate::automation::simulate(
             &core,
@@ -43,7 +58,7 @@ fn crash_child() {
         .unwrap();
         core.call(
             "automationRun",
-            json!([preview["runToken"], id, 1, organize]),
+            json!([preview["runToken"], id, 1, authorize]),
         )
         .unwrap();
         thread::sleep(Duration::from_secs(5));
@@ -576,4 +591,69 @@ fn organization_restores_history_when_the_last_result_is_durable() {
         assert!(!root.join("in/a.txt").exists());
         assert_eq!(fs::read(dest.join("txt/a.txt")).unwrap(), b"a.txt");
     }
+}
+
+#[test]
+fn edits_resume_after_intent_publication_and_durable_partial_completion() {
+    for (action, phase) in [
+        ("rename", "EditIntent"),
+        ("rename", "EditPublicationGap"),
+        ("rename", "ItemCompleted"),
+        ("tag", "EditPublicationGap"),
+        ("tag", "ItemCompleted"),
+        ("createFolder", "FolderPublicationGap"),
+    ] {
+        let temp = organization_fixture();
+        let root = temp.path();
+        crash(root, &root.join("out"), action, phase);
+        let core = test_core(root);
+        core.call("transferRetry", json!(["transfer-1"])).unwrap();
+        tests::wait_state(&core.transfers, "transfer-1", "completed");
+        let runs = core.call("automationList", json!([])).unwrap();
+        assert_eq!(runs["runs"][0]["processed"], 2);
+        for name in ["a.txt", "z.txt"] {
+            let source = root.join("in").join(name);
+            match action {
+                "rename" => {
+                    assert!(!source.exists());
+                    assert_eq!(
+                        fs::read(root.join("in").join(format!("arch-{name}"))).unwrap(),
+                        name.as_bytes()
+                    );
+                }
+                "tag" => {
+                    let mut buf = [0u8; 256];
+                    let len = rustix::fs::lgetxattr(
+                        &source,
+                        crate::automation::TAG_ATTRIBUTE,
+                        &mut buf[..],
+                    )
+                    .unwrap();
+                    assert_eq!(&buf[..len], b"archivo");
+                }
+                _ => {
+                    assert!(root
+                        .join("out")
+                        .join(name.trim_end_matches(".txt"))
+                        .is_dir());
+                    assert!(source.is_file());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn replaced_rename_result_is_never_adopted_with_an_equal_hash() {
+    let temp = organization_fixture();
+    let root = temp.path();
+    crash(root, &root.join("out"), "rename", "EditPublicationGap");
+    let output = root.join("in/arch-a.txt");
+    fs::rename(&output, root.join("old")).unwrap();
+    fs::write(&output, b"a.txt").unwrap();
+    let core = test_core(root);
+    core.call("transferRetry", json!(["transfer-1"])).unwrap();
+    tests::wait_state(&core.transfers, "transfer-1", "review");
+    assert_eq!(fs::read(output).unwrap(), b"a.txt");
+    assert!(root.join("in/z.txt").is_file());
 }

@@ -8,6 +8,7 @@ const actions = {
   byExtension:'Mover a subcarpetas por extensión', byMonth:'Mover por año y mes de modificación',
 };
 const movingActions = new Set(['move','byExtension','byMonth','byAlbum']);
+const editVerbs = {rename:'Renombrar',tag:'Etiquetar',createFolder:'Crear carpetas para'};
 const operators = {
   extension:'Extensiones separadas por comas', name:'Nombre contiene', pattern:'Expresión regular',
   mime:'Tipo MIME', minBytes:'Tamaño mínimo (bytes)', maxBytes:'Tamaño máximo (bytes)',
@@ -57,7 +58,7 @@ export async function show(ctx) {
       const item=el('details');
       item.append(el('summary',new Date(r.time).toLocaleString('es')+' · '+r.name+' · '+(states[r.state]||r.state)+' · '+r.processed+' procesados · '+r.skipped+' omitidos'));
       if(r.error)item.append(el('p',r.error));
-      for(const e of r.entries||[])item.append(el('p',({moved:'Movido',copied:'Copiado',skipped:'Omitido'}[e.action]||e.action)+' · '+e.source+' → '+e.target));
+      for(const e of r.entries||[])item.append(el('p',({moved:'Movido',copied:'Copiado',skipped:'Omitido',renamed:'Renombrado',tagged:'Etiquetado',created:'Carpeta creada'}[e.action]||e.action)+' · '+e.source+' → '+e.target));
       history.append(item);
     }
     ctx.body.append(history);
@@ -224,17 +225,19 @@ function edit(ctx, draft, entry) {
       });
     }
     if(result.executableCount && result.runToken && entry) {
-      const moving=movingActions.has(spec.action), verb=moving?'Mover':'Copiar';
+      const moving=movingActions.has(spec.action), verb=editVerbs[spec.action] || (moving?'Mover':'Copiar');
       const count=result.executableCount;
-      const files=count+(count===1?' archivo':' archivos');
-      const run=ctx.action(verb+' '+files+(count===1?' simulado':' simulados'),async()=>{
-        if(!await uiConfirm('¿'+verb+' '+files+' a '+spec.destination+'?'+(moving?' Se retirarán los archivos de origen tras verificar el destino.':'')+(result.folders.length?' Se crearán las subcarpetas necesarias.':''),{title:'Ejecutar regla'})) return;
-        const started=await api.automationRun(result.runToken,entry.id,entry.revision,moving);
+      const files=count+(spec.kind==='folder'?(count===1?' carpeta':' carpetas'):(count===1?' archivo':' archivos'));
+      const simulated=spec.kind==='folder'?(count===1?' simulada':' simuladas'):(count===1?' simulado':' simulados');
+      const run=ctx.action(verb+' '+files+simulated,async()=>{
+        const destination=spec.destination?' a '+spec.destination:'';
+        if(!await uiConfirm('¿'+verb+' '+files+destination+'?'+(moving?' Se retirarán los archivos de origen tras verificar el destino.':'')+(result.folders.length?' Se crearán las subcarpetas necesarias.':''),{title:'Ejecutar regla'})) return;
+        const started=await api.automationRun(result.runToken,entry.id,entry.revision,moving || spec.action==='rename');
         if(!started.ok) throw Error(started.error);
         if(shown()){run?.remove();ctx.status('Ejecución en el centro de tareas · '+started.id);}
       });
     } else if(result.runToken && !entry) ctx.status('Guarda la regla y vuelve a simularla para ejecutar la selección.');
-    else if(spec.action==='copy' || movingActions.has(spec.action)) ctx.status('Para ejecutar se necesitan archivos locales estables, con identidad verificable y sin conflictos.');
+    else if(spec.action==='copy' || movingActions.has(spec.action) || editVerbs[spec.action]) ctx.status('Para ejecutar se necesitan entradas locales estables, con identidad verificable y sin conflictos.');
     if(spec.action==='trash') ctx.status('La ubicación final en la papelera la asigna el sistema al ejecutar.');
     if(spec.action==='custom') ctx.status('El programa registrado puede tener efectos propios. La simulación solo enumera las entradas que recibiría.');
     const list=el('ul',undefined,'tools-conversion-results');

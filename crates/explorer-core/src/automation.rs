@@ -68,12 +68,33 @@ impl Operation {
     fn moves(self) -> bool {
         self == Self::Move || self.organizes()
     }
+    fn edits(self) -> bool {
+        matches!(self, Self::Rename | Self::Tag | Self::CreateFolder)
+    }
     fn needs_destination(self) -> bool {
         !matches!(
             self,
             Self::Inspect | Self::Tag | Self::Trash | Self::Custom | Self::Rename
         )
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "action", content = "value", rename_all = "camelCase")]
+pub(crate) enum Edit {
+    Rename(String),
+    Tag(String),
+    CreateFolder(String),
+}
+
+pub(crate) const TAG_ATTRIBUTE: &str = "user.tanatl.tag";
+
+fn valid_leaf(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !matches!(name, "." | "..")
+        && !name.contains('/')
+        && !name.chars().any(char::is_control)
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
@@ -180,6 +201,40 @@ fn open_folder(path: &Path, core: &ExplorerCore) -> Result<File, String> {
 }
 
 impl Rule {
+    fn execution_root(&self) -> Option<&Path> {
+        self.destination.as_deref().or_else(|| {
+            matches!(self.action, Operation::Rename | Operation::Tag)
+                .then(|| self.sources.first().map(PathBuf::as_path))
+                .flatten()
+        })
+    }
+
+    fn edit(&self, source: &Path) -> Result<Option<Edit>, String> {
+        let name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("Falta el nombre")?;
+        Ok(Some(match self.action {
+            Operation::Rename => {
+                let prefix = self.argument.as_deref().ok_or("Falta el prefijo")?;
+                let name = format!("{prefix}{name}");
+                if !valid_leaf(&name) {
+                    return Err("Nombre de destino no válido".into());
+                }
+                Edit::Rename(name)
+            }
+            Operation::Tag => Edit::Tag(self.argument.clone().ok_or("Falta la etiqueta")?),
+            Operation::CreateFolder => {
+                let stem = source
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| valid_leaf(name))
+                    .ok_or("Nombre de carpeta no válido")?;
+                Edit::CreateFolder(stem.to_owned())
+            }
+            _ => return Ok(None),
+        }))
+    }
     fn validate(&self) -> Result<Vec<Option<Regex>>, String> {
         if self.version != 1
             || self.name.trim().is_empty()
@@ -706,13 +761,13 @@ fn simulate_limited(
             .any(|c| matches!(c, Condition::Artist(_) | Condition::Album(_)));
     let started = Instant::now();
     let dest = rule
-        .destination
-        .as_ref()
+        .execution_root()
         .map(|p| open_folder(p, core))
         .transpose()?;
     let mut selection = BTreeMap::new();
     let mut candidates = BTreeMap::new();
     let mut layouts = BTreeMap::new();
+    let mut edits = BTreeMap::new();
     let mut roots = BTreeMap::new();
     let mut selection_valid = rule.executable();
     let dest_identity = dest
@@ -776,6 +831,15 @@ fn simulate_limited(
             let entry = entry.map_err(|e| e.to_string())?;
             let path = source.join(entry.file_name());
             let anchored = entry.path();
+            if rule.action == Operation::Rename
+                && rule
+                    .argument
+                    .as_ref()
+                    .is_some_and(|prefix| entry.file_name().to_string_lossy().starts_with(prefix))
+            {
+                skip(&path, "El nombre ya tiene el prefijo de esta regla");
+                continue;
+            }
             if path.to_str().is_none() {
                 skip(source, "Nombre no representable en UTF-8");
                 continue;
@@ -832,11 +896,24 @@ fn simulate_limited(
             let mut selected_layout = None;
             if rule.action == Operation::Tag {
                 let mut buf = [0; 256];
-                match rustix::fs::lgetxattr(&anchored, "user.tanatl.tag", &mut buf[..]) {
-                    Ok(n) if n > 0 => reason = Some("La entrada ya tiene una etiqueta"),
-                    Ok(_) | Err(rustix::io::Errno::NODATA) => {}
+                match rustix::fs::lgetxattr(&anchored, TAG_ATTRIBUTE, &mut buf[..]) {
+                    Ok(_) => reason = Some("La entrada ya tiene una etiqueta"),
+                    Err(rustix::io::Errno::NODATA) if meta.nlink() == 1 => {}
+                    Err(rustix::io::Errno::NODATA) => {
+                        reason = Some("La etiqueta afectaría a otros enlaces duros")
+                    }
                     Err(_) => reason = Some("No se pudo comprobar la etiqueta"),
                 }
+            }
+            let edit = match rule.edit(&path) {
+                Ok(edit) => edit,
+                Err(error) => {
+                    skip(&path, &error);
+                    continue;
+                }
+            };
+            if matches!(edit, Some(Edit::Tag(_))) {
+                target = Some(path.clone());
             }
             if let Some((destination, fd)) = target_root {
                 let relative = match destination_parts(rule, &path, &meta, &extra) {
@@ -937,13 +1014,19 @@ fn simulate_limited(
                     Ok(selected)
                         if selected.entry.matches_stat(&meta)
                             && selected.entry.recoverable()
-                            && selected.entry.regular_local()
+                            && (selected.entry.regular_local()
+                                || matches!(edit, Some(Edit::CreateFolder(_))))
                             && selected.parent.recoverable() =>
                     {
                         if let Some(layout) = selected_layout {
                             layouts.insert(path.clone(), layout);
                         }
-                        candidates.insert(path.clone(), (meta.dev(), meta.ino()));
+                        if let Some(edit) = edit {
+                            edits.insert(path.clone(), edit);
+                        }
+                        if meta.is_file() {
+                            candidates.insert(path.clone(), (meta.dev(), meta.ino()));
+                        }
                         selection.insert(path.clone(), selected);
                     }
                     _ => selection_valid = false,
@@ -998,6 +1081,14 @@ fn simulate_limited(
                     destination,
                     journal::boot().map_err(|e| e.to_string())?,
                 );
+                for (source, edit) in edits {
+                    if plan.items.contains_key(&source) {
+                        if let Edit::CreateFolder(name) = &edit {
+                            plan.folders.insert(PathBuf::from(name), Folder::Missing);
+                        }
+                        plan.edits.insert(source, edit);
+                    }
+                }
                 for (source, (parent, folders)) in layouts {
                     if let Some(item) = plan.items.get_mut(&source) {
                         item.subdirectory = Some(parent);
@@ -1406,6 +1497,161 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn rename_preserves_metadata_and_leaves_chains_and_collisions_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, core, mut spec) = fixture();
+        let input = PathBuf::from(spec["sources"][0].as_str().unwrap());
+        spec["action"] = json!("rename");
+        spec["argument"] = json!("arch-");
+        spec["destination"] = Value::Null;
+        let renamed = input.join("nuevo.pdf");
+        stable(&renamed, b"contents");
+        fs::set_permissions(&renamed, fs::Permissions::from_mode(0o640)).unwrap();
+        let attrs = rustix::fs::lsetxattr(
+            &renamed,
+            "user.fixture",
+            b"metadata",
+            rustix::fs::XattrFlags::CREATE,
+        )
+        .is_ok();
+        let source = fs::metadata(&renamed).unwrap();
+        stable(&input.join("conflicto.pdf"), b"source");
+        stable(&input.join("arch-conflicto.pdf"), b"occupied");
+        let id = core.call("automationSave", json!([spec.clone()])).unwrap()["id"].clone();
+        let preview = snapshot(&core, &spec);
+        assert_eq!(preview["conflicts"], 1);
+        assert_eq!(preview["executableCount"], 1);
+        assert!(core
+            .call("automationRun", json!([preview["runToken"], id, 1, false]))
+            .is_err());
+        let run = core
+            .call("automationRun", json!([preview["runToken"], id, 1, true]))
+            .unwrap();
+        wait_run(&core, &run["id"], "completed");
+        let target = input.join("arch-nuevo.pdf");
+        let read = fs::metadata(&target).unwrap();
+        assert_eq!(
+            (
+                source.ino(),
+                source.mode(),
+                source.uid(),
+                source.gid(),
+                source.modified().unwrap()
+            ),
+            (
+                read.ino(),
+                read.mode(),
+                read.uid(),
+                read.gid(),
+                read.modified().unwrap()
+            )
+        );
+        if attrs {
+            let mut buff = [0u8; 20];
+            let len = rustix::fs::lgetxattr(&target, "user.fixture", &mut buff[..]).unwrap();
+            assert_eq!(&buff[..len], b"metadata");
+        }
+        assert_eq!(
+            fs::read(input.join("arch-conflicto.pdf")).unwrap(),
+            b"occupied"
+        );
+        assert_eq!(fs::read(input.join("conflicto.pdf")).unwrap(), b"source");
+        assert_eq!(snapshot(&core, &spec)["executableCount"], 0);
+    }
+
+    #[test]
+    fn concurrent_rules_create_a_shared_target_once_and_leave_both_sources() {
+        let (_root, core, mut spec) = fixture();
+        let first = PathBuf::from(spec["sources"][0].as_str().unwrap()).join("uno.pdf");
+        let second = first.with_file_name("uno.txt");
+        stable(&first, b"one");
+        stable(&second, b"two");
+        spec["action"] = json!("createFolder");
+        let first_id = core.call("automationSave", json!([spec.clone()])).unwrap()["id"].clone();
+        let preview1 = snapshot(&core, &spec);
+        spec["name"] = json!("Otro filtro");
+        spec["conditions"][0]["value"] = json!("txt");
+        let second_id = core.call("automationSave", json!([spec.clone()])).unwrap()["id"].clone();
+        let preview2 = snapshot(&core, &spec);
+        let (left, right) = std::thread::scope(|scope| {
+            let left = scope.spawn(|| {
+                core.call(
+                    "automationRun",
+                    json!([preview1["runToken"], first_id, 1, false]),
+                )
+                .unwrap()
+            });
+            let right = core
+                .call(
+                    "automationRun",
+                    json!([preview2["runToken"], second_id, 1, false]),
+                )
+                .unwrap();
+            (left.join().unwrap(), right)
+        });
+        let mut results = [
+            wait_run(&core, &left["id"], "completed")["results"][0]["action"].clone(),
+            wait_run(&core, &right["id"], "completed")["results"][0]["action"].clone(),
+        ];
+        results.sort_by_key(Value::to_string);
+        assert_eq!(results, [json!("created"), json!("skipped")]);
+        assert!(first.is_file() && second.is_file());
+        assert!(Path::new(spec["destination"].as_str().unwrap())
+            .join("uno")
+            .is_dir());
+    }
+
+    #[test]
+    fn tag_refuses_inode_substitution_and_keeps_existing_metadata() {
+        let (_root, core, mut spec) = fixture();
+        let input = PathBuf::from(spec["sources"][0].as_str().unwrap()).join("uno.pdf");
+        stable(&input, b"original");
+        if rustix::fs::lsetxattr(
+            &input,
+            "user.fixture",
+            b"existing",
+            rustix::fs::XattrFlags::CREATE,
+        )
+        .is_err()
+        {
+            return;
+        }
+        spec["action"] = json!("tag");
+        spec["argument"] = json!("Fotos");
+        spec["destination"] = Value::Null;
+        let id = core.call("automationSave", json!([spec.clone()])).unwrap()["id"].clone();
+        let preview = snapshot(&core, &spec);
+        fs::rename(&input, input.with_extension("old")).unwrap();
+        stable(&input, b"replacement");
+        let run = core
+            .call("automationRun", json!([preview["runToken"], id, 1, false]))
+            .unwrap();
+        wait_run(&core, &run["id"], "review");
+        let mut buf = [0u8; 256];
+        assert_eq!(
+            rustix::fs::lgetxattr(&input, TAG_ATTRIBUTE, &mut buf[..]),
+            Err(rustix::io::Errno::NODATA)
+        );
+        rustix::fs::lsetxattr(
+            &input,
+            "user.fixture",
+            b"existing",
+            rustix::fs::XattrFlags::CREATE,
+        )
+        .unwrap();
+        let ready = snapshot(&core, &spec);
+        let run = core
+            .call("automationRun", json!([ready["runToken"], id, 1, false]))
+            .unwrap();
+        wait_run(&core, &run["id"], "completed");
+        let len = rustix::fs::lgetxattr(&input, TAG_ATTRIBUTE, &mut buf[..]).unwrap();
+        assert_eq!(&buf[..len], b"Fotos");
+        let len = rustix::fs::lgetxattr(&input, "user.fixture", &mut buf[..]).unwrap();
+        assert_eq!(&buf[..len], b"existing");
+        assert_eq!(snapshot(&core, &spec)["conflicts"], 1);
+    }
+
     #[test]
     fn a_quiet_but_open_writer_is_excluded_from_the_executable_selection() {
         let (_temp, core, spec) = fixture();

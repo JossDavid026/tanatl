@@ -150,8 +150,9 @@
       if(job.kind && job.action===undefined){list.append(taskCard(job));continue;}
       const card = el('article', `transfer-job transfer-job-${job.state}`); card.dataset.jobId = job.id;
       const count = job.sources?.length || 1;
-      card.append(el('h3', '', `${job.action === 'move' ? 'Mover' : 'Copiar'} ${count > 1 ? `${count} elementos` : basename(job.sources?.[0] || job.source || job.currentPath)}`));
-      if(job.ruleName) card.append(el('p','transfer-path','Regla · '+job.ruleName));
+      const target = count > 1 ? `${count} elementos` : basename(job.sources?.[0] || job.source || job.currentPath);
+      card.append(el('h3', '', job.ruleName || `${job.action === 'move' ? 'Mover' : 'Copiar'} ${target}`));
+      if(job.ruleName) card.append(el('p','transfer-path','Regla · '+target));
       card.append(el('p', 'transfer-path', `A ${job.destination || '/'}`));
       card.append(el('progress'), el('div', 'transfer-count'), el('p', 'transfer-state'), el('p', 'transfer-current transfer-path'));
       updateProgress(card, job);

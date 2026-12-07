@@ -1,5 +1,6 @@
 //! A bounded, serial transfer queue. All filesystem work runs on its worker;
 //! request handlers only update state and signal cancellation/conflict decisions.
+mod edits;
 pub(crate) mod journal;
 pub(crate) mod layout;
 use crate::files::operations::{self, PublishChoice};
@@ -204,24 +205,41 @@ impl TransferManager {
                         data.recovering = true;
                         data.rate_kib = record["rateKib"].as_u64().unwrap_or(0).min(1048576);
                         data.ledger = match record.get("version") {
-                            Some(v) if v == 2 || v == 3 => {
+                            Some(v) if v == 2 || v == 3 || v == 4 => {
                                 let ledger: Option<Ledger> =
                                     serde_json::from_value(record["ledger"].clone())
                                         .map_err(|e| format!("Diario inválido: {e}"))?;
-                                if ledger.as_ref().is_some_and(|l| {
-                                    let organized = !l.folders.is_empty();
-                                    organized != (v == 3)
-                                        || (organized
-                                            && (l.rule.is_none() || record["action"] != "move"))
-                                        || l.items
-                                            .values()
-                                            .any(|i| i.subdirectory.is_some() != organized)
-                                }) || (ledger.is_none() && v == 3)
-                                {
-                                    return Err(
-                                        "La versión del diario no corresponde a sus subcarpetas"
-                                            .into(),
-                                    );
+                                let valid = match (&ledger, v.as_u64()) {
+                                    (Some(l), Some(4)) => {
+                                        l.rule.is_some()
+                                            && record["action"] == "copy"
+                                            && !l.edits.is_empty()
+                                            && l.items.keys().eq(l.edits.keys())
+                                            && l.items
+                                                .values()
+                                                .all(|item| item.subdirectory.is_none())
+                                    }
+                                    (Some(l), Some(3)) => {
+                                        l.edits.is_empty()
+                                            && !l.folders.is_empty()
+                                            && l.rule.is_some()
+                                            && record["action"] == "move"
+                                            && l.items
+                                                .values()
+                                                .all(|item| item.subdirectory.is_some())
+                                    }
+                                    (Some(l), Some(2)) => {
+                                        l.edits.is_empty()
+                                            && l.folders.is_empty()
+                                            && l.items
+                                                .values()
+                                                .all(|item| item.subdirectory.is_none())
+                                    }
+                                    (None, Some(2)) => true,
+                                    _ => false,
+                                };
+                                if !valid {
+                                    return Err("La versión del diario no corresponde a las operaciones registradas".into());
                                 }
                                 ledger
                             }
@@ -266,7 +284,7 @@ impl TransferManager {
                         if review {
                             data.error = Some(record["error"].as_str().unwrap_or("La identidad o la fase no permiten reanudar. Revisa el origen, el destino y los temporales antes de iniciar una operación nueva.").into());
                         }
-                        if finished && record["version"] == 3 {
+                        if finished && (record["version"] == 3 || record["version"] == 4) {
                             data.results = data
                                 .ledger
                                 .as_ref()
@@ -757,10 +775,10 @@ impl Job {
         } else {
             json!(pending)
         };
-        let version = if data.ledger.as_ref().is_some_and(|l| !l.folders.is_empty()) {
-            3
-        } else {
-            2
+        let version = match data.ledger.as_ref() {
+            Some(l) if !l.edits.is_empty() => 4,
+            Some(l) if !l.folders.is_empty() => 3,
+            _ => 2,
         };
         crate::storage::save(dir,&data.id,&json!({"version":version,"sources":sources,"finished":finished,"ledger":data.ledger,
             "status":data.journal_status,"rateKib":data.rate_kib,"error":data.error,"action":data.action,"destination":data.destination,"networkMount":data.network_mount,"mountIdentity":data.mount_identity})).map(|_|())
@@ -1443,6 +1461,16 @@ fn pause_point(job: &Job) -> io::Result<()> {
     check_cancel(job)
 }
 fn run_job(job: &Job) -> Result<(), String> {
+    let editor = job
+        .data
+        .lock()
+        .unwrap()
+        .ledger
+        .as_ref()
+        .is_some_and(|l| !l.edits.is_empty());
+    if editor {
+        return edits::run(job);
+    }
     reconcile(job)?;
     let (sources, destination_root, moving) = {
         let data = job.data.lock().unwrap();
@@ -1636,6 +1664,10 @@ fn run_job(job: &Job) -> Result<(), String> {
             }
         }
     }
+    finish_job(job)
+}
+
+fn finish_job(job: &Job) -> Result<(), String> {
     let mut data = job.data.lock().unwrap();
     job.history(&data, "completed")?;
     job.forget(&data)?;
