@@ -115,14 +115,17 @@ impl Identity {
             && self.device == other.device
             && self.inode == other.inode
     }
-    pub(crate) fn object(&self, other: &Self) -> bool {
+    pub(crate) fn same_mount(&self, other: &Self) -> bool {
         self.device == other.device
-            && self.inode == other.inode
-            && self.kind == other.kind
-            && self.birth == other.birth
             && self.mount == other.mount
             && self.unique_mount == other.unique_mount
             && self.filesystem == other.filesystem
+    }
+    pub(crate) fn object(&self, other: &Self) -> bool {
+        self.same_mount(other)
+            && self.inode == other.inode
+            && self.kind == other.kind
+            && self.birth == other.birth
     }
     pub(crate) fn matches_stat(&self, m: &fs::Metadata) -> bool {
         use std::os::unix::fs::MetadataExt;
@@ -190,6 +193,8 @@ pub(crate) enum Phase {
 pub(crate) struct Item {
     pub(crate) selection: Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) subdirectory: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) outcome: Option<serde_json::Value>,
     pub(crate) phase: Phase,
     #[serde(default)]
@@ -212,6 +217,8 @@ pub(crate) struct Ledger {
     pub(crate) boot: String,
     pub(crate) destination: Identity,
     pub(crate) items: BTreeMap<PathBuf, Item>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) folders: BTreeMap<PathBuf, super::layout::Folder>,
 }
 pub(crate) fn boot() -> io::Result<String> {
     fs::read_to_string("/proc/sys/kernel/random/boot_id").map(|s| s.trim().to_owned())
@@ -240,6 +247,7 @@ impl Ledger {
                     path,
                     Item {
                         selection,
+                        subdirectory: None,
                         outcome: None,
                         phase: Phase::Prepared,
                         transitions: vec![(Phase::Prepared, chrono::Utc::now().timestamp_millis())],
@@ -259,6 +267,7 @@ impl Ledger {
             destination,
             boot,
             rule: None,
+            folders: BTreeMap::new(),
         }
     }
 }

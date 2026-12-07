@@ -2,6 +2,7 @@
 use crate::{
     search, storage,
     transfers::journal::{self, Identity, Ledger, Selection},
+    transfers::layout::{self, Folder},
     ExplorerCore,
 };
 mod execution;
@@ -61,6 +62,12 @@ enum Operation {
 }
 
 impl Operation {
+    fn organizes(self) -> bool {
+        matches!(self, Self::ByExtension | Self::ByMonth | Self::ByAlbum)
+    }
+    fn moves(self) -> bool {
+        self == Self::Move || self.organizes()
+    }
     fn needs_destination(self) -> bool {
         !matches!(
             self,
@@ -705,18 +712,13 @@ fn simulate_limited(
         .transpose()?;
     let mut selection = BTreeMap::new();
     let mut candidates = BTreeMap::new();
+    let mut layouts = BTreeMap::new();
     let mut roots = BTreeMap::new();
     let mut selection_valid = rule.executable();
     let dest_identity = dest
         .as_ref()
         .and_then(|fd| Identity::fd(fd).ok())
         .filter(Identity::recoverable);
-    let dest_dev = dest
-        .as_ref()
-        .map(File::metadata)
-        .transpose()
-        .map_err(|e| e.to_string())?
-        .map(|m| m.dev());
     let now = Local::now().timestamp();
     let mut rows = Vec::new();
     let mut omitted = Vec::new();
@@ -827,6 +829,7 @@ fn simulate_limited(
             }
             let mut reason = None;
             let mut target = None;
+            let mut selected_layout = None;
             if rule.action == Operation::Tag {
                 let mut buf = [0; 256];
                 match rustix::fs::lgetxattr(&anchored, "user.tanatl.tag", &mut buf[..]) {
@@ -853,20 +856,42 @@ fn simulate_limited(
                 } else {
                     match check_target(fd, &relative) {
                         Ok(missing) => {
+                            if rule.action.organizes() && selection_valid && dest_identity.is_some()
+                            {
+                                let parent = relative.parent().expect("nombre relativo validado");
+                                match layout::snapshot(fd, parent) {
+                                    Ok(directories)
+                                        if directories
+                                            .iter()
+                                            .filter_map(|(path, state)| {
+                                                matches!(state, Folder::Missing).then_some(path)
+                                            })
+                                            .eq(missing.iter()) =>
+                                    {
+                                        selected_layout = Some((parent.to_path_buf(), directories));
+                                    }
+                                    _ => {
+                                        reason =
+                                            Some("Cambió la subcarpeta o pertenece a otro montaje")
+                                    }
+                                }
+                            }
                             let new_folders: Vec<_> = missing
                                 .into_iter()
                                 .map(|dir| destination.join(dir))
                                 .filter(|p| !folders.contains(p))
                                 .collect();
-                            if new_folders.iter().any(|p| planned.contains(p)) {
-                                reason = Some("Otra operación usaría la carpeta como archivo");
-                            } else if operations + 1 + new_folders.len() > rule.limit {
-                                truncated = true;
-                                break 'sources;
-                            } else {
-                                operations += new_folders.len();
-                                folders.extend(new_folders);
-                                planned.insert(output.clone());
+                            if reason.is_none() {
+                                if new_folders.iter().any(|p| planned.contains(p)) {
+                                    reason = Some("Otra operación usaría la carpeta como archivo");
+                                } else if operations + 1 + new_folders.len() > limit {
+                                    truncated = true;
+                                    break 'sources;
+                                } else {
+                                    operations += new_folders.len();
+                                    folders.extend(new_folders);
+                                    planned.insert(output.clone());
+                                }
                             }
                         }
                         Err(conflict) => reason = Some(conflict),
@@ -879,13 +904,7 @@ fn simulate_limited(
                             | Operation::CopyRemote
                             | Operation::WebImage
                             | Operation::Compress
-                    ) || (matches!(
-                        rule.action,
-                        Operation::Move
-                            | Operation::ByExtension
-                            | Operation::ByMonth
-                            | Operation::ByAlbum
-                    ) && dest_dev != Some(meta.dev())))
+                    ) || rule.action.moves())
                 {
                     if meta.is_dir()
                         || matches!(rule.action, Operation::WebImage | Operation::Compress)
@@ -921,6 +940,9 @@ fn simulate_limited(
                             && selected.entry.regular_local()
                             && selected.parent.recoverable() =>
                     {
+                        if let Some(layout) = selected_layout {
+                            layouts.insert(path.clone(), layout);
+                        }
                         candidates.insert(path.clone(), (meta.dev(), meta.ino()));
                         selection.insert(path.clone(), selected);
                     }
@@ -971,11 +993,23 @@ fn simulate_limited(
     let plan = if selection_valid && roots.len() == rule.sources.len() {
         dest_identity
             .map(|destination| -> Result<_, String> {
-                Ok(Ledger::selection(
+                let mut plan = Ledger::selection(
                     selection,
                     destination,
                     journal::boot().map_err(|e| e.to_string())?,
-                ))
+                );
+                for (source, (parent, folders)) in layouts {
+                    if let Some(item) = plan.items.get_mut(&source) {
+                        item.subdirectory = Some(parent);
+                        for (path, state) in folders {
+                            let recorded = plan.folders.entry(path).or_insert_with(|| state.clone());
+                            if *recorded != state {
+                                return Err("Las subcarpetas cambiaron durante la simulación; vuelve a simular".into());
+                            }
+                        }
+                    }
+                }
+                Ok(plan)
             })
             .transpose()?
     } else {
@@ -1215,7 +1249,7 @@ mod tests {
         spec["conditions"] = json!([{"type":"album","value":"Álbum"}]);
         let report = simulate(
             &core,
-            &serde_json::from_value(spec).unwrap(),
+            &serde_json::from_value(spec.clone()).unwrap(),
             &AtomicBool::new(false),
             |_, _| {},
         )
@@ -1226,7 +1260,27 @@ mod tests {
             json!(destination.join("Artista/Álbum/uno.flac"))
         );
         assert_eq!(report["omittedCount"], 1);
-        assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+        for name in ["uno.flac", "dos.flac"] {
+            File::options()
+                .write(true)
+                .open(src.join(name))
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(10))
+                .unwrap();
+        }
+        let saved = core.call("automationSave", json!([spec.clone()])).unwrap();
+        let preview = snapshot(&core, &spec);
+        assert_eq!(preview["executableCount"], 1);
+        let result = core
+            .call(
+                "automationRun",
+                json!([preview["runToken"], saved["id"], 1, true]),
+            )
+            .unwrap();
+        wait_run(&core, &result["id"], "completed");
+        assert!(destination.join("Artista/Álbum/uno.flac").is_file());
+        assert!(src.join("dos.flac").is_file() && !src.join("uno.flac").exists());
     }
 
     fn stable(path: &Path, bytes: &[u8]) {
@@ -1292,6 +1346,65 @@ mod tests {
         assert_eq!(history["state"], "completed");
         assert_eq!(history["skipped"], 1);
         assert_eq!(history["entries"].as_array().unwrap().len(), 2);
+    }
+    #[test]
+    fn organization_uses_the_simulated_month_and_does_not_adopt_replaced_parents() {
+        for replace in [None, Some(false), Some(true)] {
+            let (_root, core, mut spec) = fixture();
+            spec["action"] = json!("byMonth");
+            let input = Path::new(spec["sources"][0].as_str().unwrap()).join("uno.pdf");
+            let destination = Path::new(spec["destination"].as_str().unwrap());
+            stable(&input, b"first");
+            let modified: DateTime<Local> =
+                fs::metadata(&input).unwrap().modified().unwrap().into();
+            let year = destination.join(format!("{:04}", modified.year()));
+            let month = year.join(format!("{:02}", modified.month()));
+            if replace == Some(false) {
+                fs::create_dir(&year).unwrap();
+            }
+            let saved = core.call("automationSave", json!([spec.clone()])).unwrap();
+            let preview = snapshot(&core, &spec);
+            assert_eq!(preview["executableCount"], 1);
+            assert_eq!(preview["rows"][0]["target"], json!(month.join("uno.pdf")));
+            assert_eq!(preview["bytes"], 5);
+            assert!(!month.exists());
+            let id = &saved["id"];
+            let token = &preview["runToken"];
+            assert!(core
+                .call(
+                    "automationMode",
+                    json!([{"mode":"change","confirmed":true,"token":token},id,1])
+                )
+                .is_err());
+            assert!(core
+                .call("automationRun", json!([token, id, 1, false]))
+                .is_err());
+            if replace == Some(false) {
+                fs::rename(&year, destination.join("old-year")).unwrap();
+                fs::create_dir(&year).unwrap();
+            } else if replace == Some(true) {
+                symlink(input.parent().unwrap(), &year).unwrap();
+            }
+            let run = core
+                .call("automationRun", json!([token, id, 1, true]))
+                .unwrap();
+            wait_run(
+                &core,
+                &run["id"],
+                if replace.is_none() {
+                    "completed"
+                } else {
+                    "review"
+                },
+            );
+            if replace.is_none() {
+                assert_eq!(fs::read(month.join("uno.pdf")).unwrap(), b"first");
+                assert!(!input.exists());
+            } else {
+                assert_eq!(fs::read(input).unwrap(), b"first");
+                assert!(!month.exists());
+            }
+        }
     }
     #[test]
     fn a_quiet_but_open_writer_is_excluded_from_the_executable_selection() {

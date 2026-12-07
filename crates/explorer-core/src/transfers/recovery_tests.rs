@@ -26,9 +26,13 @@ fn crash_child() {
         .map(PathBuf::from)
         .unwrap();
     let action = std::env::var("TANATL_TEST_ACTION").unwrap();
-    if action == "automation" {
+    if matches!(action.as_str(), "automation" | "organize") {
         let core = test_core(&root);
-        let spec = spec(&root);
+        let mut spec = spec(&root);
+        let organize = action == "organize";
+        if organize {
+            spec["action"] = json!("byExtension");
+        }
         let id = core.call("automationSave", json!([spec])).unwrap()["id"].clone();
         let preview = crate::automation::simulate(
             &core,
@@ -37,8 +41,11 @@ fn crash_child() {
             |_, _| {},
         )
         .unwrap();
-        core.call("automationRun", json!([preview["runToken"], id, 1, false]))
-            .unwrap();
+        core.call(
+            "automationRun",
+            json!([preview["runToken"], id, 1, organize]),
+        )
+        .unwrap();
         thread::sleep(Duration::from_secs(5));
         panic!("No se interrumpió la regla");
     }
@@ -461,4 +468,112 @@ fn a_fork_inherited_descriptor_cannot_keep_the_closed_queue_locked() {
     let next = open(root.path());
     assert!(next.available());
     drop(inherited);
+}
+
+fn organization_fixture() -> tempfile::TempDir {
+    let temp = fixture();
+    let root = temp.path();
+    fs::remove_file(root.join("in/report")).unwrap();
+    for file in [root.join("in/a.txt"), root.join("in/z.txt")] {
+        fs::write(&file, file.file_name().unwrap().as_encoded_bytes()).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(10))
+            .unwrap();
+    }
+    temp
+}
+
+#[test]
+fn nested_folder_publication_is_reconciled_without_moving_a_completed_entry_twice() {
+    for phase in [
+        "FolderIntent",
+        "FolderStaged",
+        "FolderPublicationGap",
+        "ItemCompleted",
+    ] {
+        let temp = organization_fixture();
+        let root = temp.path();
+        let dest = root.join("out");
+        crash(root, &dest, "organize", phase);
+        if phase == "ItemCompleted" {
+            assert!(dest.join("txt/a.txt").is_file());
+            assert!(!root.join("in/a.txt").exists());
+        } else {
+            assert!(root.join("in/a.txt").is_file());
+        }
+        let folder_before_retry = journal::folder(&dest.join("txt"))
+            .and_then(|dir| Identity::fd(&dir))
+            .ok();
+        let core = test_core(root);
+        core.call("transferRetry", json!(["transfer-1"])).unwrap();
+        tests::wait_state(&core.transfers, "transfer-1", "completed");
+        assert!(core.call("transferRetry", json!(["transfer-1"])).is_err());
+        for name in ["a.txt", "z.txt"] {
+            assert_eq!(
+                fs::read(dest.join("txt").join(name)).unwrap(),
+                name.as_bytes()
+            );
+            assert!(!root.join("in").join(name).exists());
+        }
+        if let Some(before) = folder_before_retry {
+            assert!(before.directory_matches(
+                &Identity::fd(&journal::folder(&dest.join("txt")).unwrap()).unwrap()
+            ));
+        }
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 1);
+        let runs = core.call("automationList", json!([])).unwrap();
+        assert_eq!(runs["runs"][0]["processed"], 2);
+    }
+}
+
+#[test]
+fn ambiguous_organization_interruption_preserves_sources_and_requires_review() {
+    for phase in ["FolderCreated", "FolderPublicationGap", "PublicationGap"] {
+        let temp = organization_fixture();
+        let root = temp.path();
+        let dest = root.join("out");
+        crash(root, &dest, "organize", phase);
+        if phase == "FolderPublicationGap" {
+            fs::rename(dest.join("txt"), dest.join("old")).unwrap();
+            fs::create_dir(dest.join("txt")).unwrap();
+            fs::write(dest.join("txt/a.txt"), b"other user data").unwrap();
+        }
+        let core = test_core(root);
+        core.call("transferRetry", json!(["transfer-1"])).unwrap();
+        tests::wait_state(&core.transfers, "transfer-1", "review");
+        assert!(core.call("transferRetry", json!(["transfer-1"])).is_err());
+        assert!(root.join("in/a.txt").exists() && root.join("in/z.txt").exists());
+        let target = dest.join("txt/a.txt");
+        match phase {
+            "FolderCreated" => assert!(!target.exists()),
+            "FolderPublicationGap" => assert_eq!(fs::read(target).unwrap(), b"other user data"),
+            _ => assert_eq!(fs::read(target).unwrap(), b"a.txt"),
+        }
+    }
+}
+
+#[test]
+fn organization_restores_history_when_the_last_result_is_durable() {
+    let temp = organization_fixture();
+    let root = temp.path();
+    fs::remove_file(root.join("in/z.txt")).unwrap();
+    let dest = root.join("out");
+    crash(root, &dest, "organize", "ItemCompleted");
+    for _ in 0..2 {
+        let core = test_core(root);
+        assert!(core.call("transferRetry", json!(["transfer-1"])).is_err());
+        let transfer = tests::wait_state(&core.transfers, "transfer-1", "completed");
+        assert_eq!(
+            transfer["results"][0]["target"],
+            json!(dest.join("txt/a.txt"))
+        );
+        let runs = core.call("automationList", json!([])).unwrap();
+        assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(runs["runs"][0]["processed"], 1);
+        assert!(!root.join("in/a.txt").exists());
+        assert_eq!(fs::read(dest.join("txt/a.txt")).unwrap(), b"a.txt");
+    }
 }

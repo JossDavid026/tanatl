@@ -1,6 +1,7 @@
 //! A bounded, serial transfer queue. All filesystem work runs on its worker;
 //! request handlers only update state and signal cancellation/conflict decisions.
 pub(crate) mod journal;
+pub(crate) mod layout;
 use crate::files::operations::{self, PublishChoice};
 use journal::{Event, Identity, Ledger, Phase, Selection};
 use serde::Serialize;
@@ -203,8 +204,27 @@ impl TransferManager {
                         data.recovering = true;
                         data.rate_kib = record["rateKib"].as_u64().unwrap_or(0).min(1048576);
                         data.ledger = match record.get("version") {
-                            Some(v) if v == 2 => serde_json::from_value(record["ledger"].clone())
-                                .map_err(|e| format!("Diario v2 inválido: {e}"))?,
+                            Some(v) if v == 2 || v == 3 => {
+                                let ledger: Option<Ledger> =
+                                    serde_json::from_value(record["ledger"].clone())
+                                        .map_err(|e| format!("Diario inválido: {e}"))?;
+                                if ledger.as_ref().is_some_and(|l| {
+                                    let organized = !l.folders.is_empty();
+                                    organized != (v == 3)
+                                        || (organized
+                                            && (l.rule.is_none() || record["action"] != "move"))
+                                        || l.items
+                                            .values()
+                                            .any(|i| i.subdirectory.is_some() != organized)
+                                }) || (ledger.is_none() && v == 3)
+                                {
+                                    return Err(
+                                        "La versión del diario no corresponde a sus subcarpetas"
+                                            .into(),
+                                    );
+                                }
+                                ledger
+                            }
                             None | Some(Value::Number(_))
                                 if record["version"].is_null() || record["version"] == 1 =>
                             {
@@ -245,6 +265,22 @@ impl TransferManager {
                         };
                         if review {
                             data.error = Some(record["error"].as_str().unwrap_or("La identidad o la fase no permiten reanudar. Revisa el origen, el destino y los temporales antes de iniciar una operación nueva.").into());
+                        }
+                        if finished && record["version"] == 3 {
+                            data.results = data
+                                .ledger
+                                .as_ref()
+                                .unwrap()
+                                .items
+                                .values()
+                                .filter_map(|item| item.outcome.clone())
+                                .collect();
+                            data.completed = data.sources.iter().cloned().collect();
+                            data.files_done = data.results.len() as u64;
+                            data.files_total = data.files_done;
+                            if let Err(error) = job.history(&data, "completed") {
+                                data.error = Some(error);
+                            }
                         }
                     }
                     Ok(job)
@@ -721,7 +757,12 @@ impl Job {
         } else {
             json!(pending)
         };
-        crate::storage::save(dir,&data.id,&json!({"version":2,"sources":sources,"finished":finished,"ledger":data.ledger,
+        let version = if data.ledger.as_ref().is_some_and(|l| !l.folders.is_empty()) {
+            3
+        } else {
+            2
+        };
+        crate::storage::save(dir,&data.id,&json!({"version":version,"sources":sources,"finished":finished,"ledger":data.ledger,
             "status":data.journal_status,"rateKib":data.rate_kib,"error":data.error,"action":data.action,"destination":data.destination,"networkMount":data.network_mount,"mountIdentity":data.mount_identity})).map(|_|())
     }
 }
@@ -735,6 +776,69 @@ fn review(job: &Job, message: impl ToString) -> String {
         return format!("{message}. Diario: {error}");
     }
     message
+}
+
+fn checked_root(ledger: &Ledger, destination: &Path) -> io::Result<fs::File> {
+    let root = journal::folder(destination)?;
+    if !ledger.destination.directory_matches(&Identity::fd(&root)?) {
+        return Err(io::Error::other(
+            "Cambió el directorio de destino o su montaje",
+        ));
+    }
+    Ok(root)
+}
+
+fn prepare_subdirectory(job: &Job, source: &Path, root_path: &Path) -> Result<PathBuf, String> {
+    pause_point(job).map_err(|e| e.to_string())?;
+    let mut data = job.data.lock().unwrap();
+    let Some(ledger) = data.ledger.as_ref() else {
+        return Ok(root_path.to_path_buf());
+    };
+    let item = &ledger.items[source];
+    let Some(relative) = item.subdirectory.clone() else {
+        return Ok(root_path.to_path_buf());
+    };
+    let root = checked_root(ledger, root_path);
+    let folders = relative
+        .ancestors()
+        .filter_map(|path| {
+            ledger
+                .folders
+                .get(path)
+                .map(|state| (path.to_owned(), state.clone()))
+        })
+        .collect();
+    let result = (|| -> io::Result<PathBuf> {
+        let root = root?;
+        let mut persist = |prefix: &Path, state| {
+            check_cancel(job)?;
+            data.ledger
+                .as_mut()
+                .unwrap()
+                .folders
+                .insert(prefix.to_path_buf(), state);
+            job.persist(&data).map_err(io::Error::other)
+        };
+        layout::walk(root, &relative, &folders, Some(&mut persist))?
+            .ok_or_else(|| io::Error::other("Falta la subcarpeta preparada"))?;
+        Ok(root_path.join(relative))
+    })();
+    drop(data);
+    result.map_err(|err| {
+        if job.cancelled.load(Ordering::Acquire) {
+            err.to_string()
+        } else {
+            review(job, err)
+        }
+    })
+}
+
+fn inject_crash_at(point: &str) {
+    #[cfg(test)]
+    if std::env::var("TANATL_TEST_CRASH_AT").as_deref() == Ok(point) {
+        std::process::exit(83);
+    }
+    let _ = point;
 }
 
 fn reconcile(job: &Job) -> Result<(), String> {
@@ -760,9 +864,9 @@ fn reconcile(job: &Job) -> Result<(), String> {
         publish: bool,
     }
     let check = || -> io::Result<Vec<Recovery>> {
-        let parent = journal::folder(&destination)?;
-        let current = Identity::fd(&parent)?;
-        if !ledger.destination.directory_matches(&current) || ledger.boot != journal::boot()? {
+        let root = checked_root(&ledger, &destination)?;
+        let current = Identity::fd(&root)?;
+        if ledger.boot != journal::boot()? {
             return Err(io::Error::other(
                 "Cambió la identidad del destino, del montaje o del arranque",
             ));
@@ -775,8 +879,18 @@ fn reconcile(job: &Job) -> Result<(), String> {
                 .get(path)
                 .ok_or_else(|| io::Error::other("Falta la selección original"))?;
             if let Some(run) = &ledger.rule {
-                run.check(job.config()?, path, &destination, moving)?;
+                run.check(
+                    job.config()?,
+                    path,
+                    &destination,
+                    moving,
+                    item.subdirectory.as_deref(),
+                    &job.cancelled,
+                )?;
             }
+            let relative = item.subdirectory.as_deref().unwrap_or(Path::new(""));
+            let parent = layout::walk(root.try_clone()?, relative, &ledger.folders, None)?;
+            let entry_directory = destination.join(relative);
             if recovering
                 && (!current.recoverable()
                     || !item.selection.entry.regular_local()
@@ -792,7 +906,7 @@ fn reconcile(job: &Job) -> Result<(), String> {
                     return Err(io::Error::other(format!(
                         "Revisa el origen retenido en {} y el destino {}",
                         path.parent().unwrap().join(name).join("source").display(),
-                        destination.display()
+                        entry_directory.display()
                     )));
                 }
             }
@@ -815,21 +929,24 @@ fn reconcile(job: &Job) -> Result<(), String> {
                     Phase::TemporaryCreated
                         if item.stage.as_ref().is_some_and(|name| {
                             name.file_name().is_some_and(|leaf| Path::new(leaf) == name)
-                                && Identity::at(&parent, name.as_os_str())
-                                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                                && parent.as_ref().is_some_and(|parent| {
+                                    Identity::at(parent, name.as_os_str())
+                                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                                })
                         }) => {}
                     Phase::ContentVerified | Phase::DestinationPublished
                         if !moving
-                            && item
-                                .recognizes(&parent, || check_cancel(job))
-                                .unwrap_or(false) =>
+                            && parent.as_ref().is_some_and(|parent| {
+                                item.recognizes(parent, || check_cancel(job))
+                                    .unwrap_or(false)
+                            }) =>
                     {
-                        let target = destination.join(item.target.as_ref().unwrap());
-                        parent.sync_all()?;
+                        let target = entry_directory.join(item.target.as_ref().unwrap());
+                        parent.unwrap().sync_all()?;
                         published.push(Recovery {
                             source: path.clone(),
                             target,
-                            stage: destination.join(item.stage.as_ref().unwrap()),
+                            stage: entry_directory.join(item.stage.as_ref().unwrap()),
                             publish: false,
                         });
                     }
@@ -839,14 +956,16 @@ fn reconcile(job: &Job) -> Result<(), String> {
                             && item.proof.is_some()
                             && item.target.as_deref().is_some_and(|n| {
                                 Some(n.as_os_str()) == path.file_name()
-                                    && Identity::at(&parent, n.as_os_str())
-                                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                                    && parent.as_ref().is_some_and(|parent| {
+                                        Identity::at(parent, n.as_os_str())
+                                            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                                    })
                             }) =>
                     {
                         published.push(Recovery {
                             source: path.clone(),
-                            target: destination.join(path.file_name().unwrap()),
-                            stage: destination.join(
+                            target: entry_directory.join(path.file_name().unwrap()),
+                            stage: entry_directory.join(
                                 item.stage
                                     .as_ref()
                                     .ok_or_else(|| io::Error::other("Falta el temporal"))?,
@@ -860,8 +979,8 @@ fn reconcile(job: &Job) -> Result<(), String> {
                             path.display(),
                             item.stage
                                 .as_ref()
-                                .map(|p| destination.join(p).display().to_string())
-                                .unwrap_or_else(|| destination.display().to_string())
+                                .map(|p| entry_directory.join(p).display().to_string())
+                                .unwrap_or_else(|| entry_directory.display().to_string())
                         )))
                     }
                 }
@@ -914,7 +1033,14 @@ fn reconcile(job: &Job) -> Result<(), String> {
                     ));
                 }
                 if let Some(run) = &ledger.rule {
-                    run.check(job.config()?, &source, &destination, false)?;
+                    run.check(
+                        job.config()?,
+                        &source,
+                        &destination,
+                        false,
+                        None,
+                        &job.cancelled,
+                    )?;
                 }
                 {
                     let mut d = job.data.lock().unwrap();
@@ -986,21 +1112,45 @@ fn record_event(job: &Job, source: &Path, event: Event<'_>) -> io::Result<()> {
         .ledger
         .as_mut()
         .ok_or_else(|| io::Error::other("Diario sin identidad"))?;
-    if let Some(run) = &ledger.rule {
-        if matches!(event, Event::Opened(..) | Event::Verified { .. }) {
-            run.check(job.config()?, source, &destination, run.moving)?;
-        }
-    }
     let item = ledger
         .items
         .get_mut(source)
         .ok_or_else(|| io::Error::other("Falta la identidad del origen"))?;
+    if let Some(run) = &ledger.rule {
+        if matches!(event, Event::Opened(..) | Event::Verified { .. }) {
+            run.check(
+                job.config()?,
+                source,
+                &destination,
+                run.moving,
+                item.subdirectory.as_deref(),
+                &job.cancelled,
+            )?;
+        }
+    }
+    let check_destination = || -> io::Result<fs::File> {
+        let root = journal::folder(&destination)?;
+        if !ledger.destination.directory_matches(&Identity::fd(&root)?) {
+            return Err(io::Error::other("Cambió el directorio de destino"));
+        }
+        let relative = item.subdirectory.as_deref().unwrap_or(Path::new(""));
+        layout::walk(root, relative, &ledger.folders, None)?
+            .ok_or_else(|| io::Error::other("Falta la subcarpeta prevista"))
+    };
+    if item.subdirectory.is_some()
+        && matches!(
+            event,
+            Event::Linking | Event::Published(_) | Event::Retiring(_)
+        )
+    {
+        check_destination()?;
+    }
     let name = source
         .file_name()
         .ok_or_else(|| io::Error::other("Origen inválido"))?;
     let phase = match event {
         Event::Opened(src, dst) => {
-            if !ledger.destination.directory_matches(&Identity::fd(dst)?)
+            if !Identity::fd(&check_destination()?)?.directory_matches(&Identity::fd(dst)?)
                 || !item.selection.agrees(&Selection::at(src, name)?)
             {
                 return Err(io::Error::other(
@@ -1029,14 +1179,12 @@ fn record_event(job: &Job, source: &Path, event: Event<'_>) -> io::Result<()> {
         } => {
             if !item.selection.entry.matches_stat(captured)
                 || !item.selection.agrees(&Selection::read(source)?)
-                || !ledger
-                    .destination
-                    .directory_matches(&Identity::fd(&journal::folder(&destination)?)?)
             {
                 return Err(io::Error::other(
                     "El archivo o su destino cambió antes de publicar",
                 ));
             }
+            let dest = check_destination()?;
             item.target = new_name.then(|| PathBuf::from(name));
             item.digest = digest;
             if let Some(payload) = payload.filter(|_| {
@@ -1046,7 +1194,6 @@ fn record_event(job: &Job, source: &Path, event: Event<'_>) -> io::Result<()> {
                     && ledger.destination.recoverable()
             }) {
                 let stage = payload;
-                let dest = journal::folder(&destination)?;
                 let name = item
                     .stage
                     .as_deref()
@@ -1226,8 +1373,12 @@ fn worker_loop(shared: Arc<Shared>) {
                             | Phase::DestinationPublished
                     )
                 })
-                .and_then(|item| item.stage.as_ref())
-                .map(|name| data.destination.join(name))
+                .and_then(|item| {
+                    let parent = data
+                        .destination
+                        .join(item.subdirectory.as_deref().unwrap_or(Path::new("")));
+                    item.stage.as_ref().map(|name| parent.join(name))
+                })
             {
                 if !fs::symlink_metadata(&stage).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
                 {
@@ -1293,7 +1444,7 @@ fn pause_point(job: &Job) -> io::Result<()> {
 }
 fn run_job(job: &Job) -> Result<(), String> {
     reconcile(job)?;
-    let (sources, destination, moving) = {
+    let (sources, destination_root, moving) = {
         let data = job.data.lock().unwrap();
         (
             data.sources.clone(),
@@ -1335,7 +1486,7 @@ fn run_job(job: &Job) -> Result<(), String> {
             data.source = Some(source.clone());
             data.current_path = Some(source.clone());
         }
-        if destination_mount(&destination)? != job.data.lock().unwrap().mount_identity {
+        if destination_mount(&destination_root)? != job.data.lock().unwrap().mount_identity {
             return Err("El destino ya no está montado en su ubicación original".into());
         }
         let mut last_update = Instant::now() - Duration::from_secs(1);
@@ -1389,6 +1540,7 @@ fn run_job(job: &Job) -> Result<(), String> {
             }
             Ok(())
         };
+        let destination = prepare_subdirectory(job, &source, &destination_root)?;
         let target = destination.join(source.file_name().unwrap());
         if moving && same_entry(&source, &target) {
             mark_done(
@@ -1572,6 +1724,7 @@ fn mark_done(job: &Job, source: &Path, result: Value) -> Result<(), String> {
         .map(|s| s.1)
         .sum();
     job.persist(&data)?;
+    inject_crash_at("ItemCompleted");
     if release {
         if let Some(item) = data
             .ledger
@@ -1579,11 +1732,20 @@ fn mark_done(job: &Job, source: &Path, result: Value) -> Result<(), String> {
             .and_then(|l| l.items.get(source))
             .filter(|i| i.proof.is_some())
         {
-            let result =
-                journal::folder(&data.destination).and_then(|dst| item.release_witness(&dst));
+            let ledger = data.ledger.as_ref().unwrap();
+            let relative = item.subdirectory.as_deref().unwrap_or(Path::new(""));
+            let result = checked_root(ledger, &data.destination)
+                .and_then(|root| layout::walk(root, relative, &ledger.folders, None))
+                .and_then(|dst| {
+                    dst.ok_or_else(|| {
+                        io::Error::other("Falta la subcarpeta para retirar el testigo")
+                    })
+                })
+                .and_then(|dst| item.release_witness(&dst));
             if let Err(error) = result {
                 let stage = data
                     .destination
+                    .join(relative)
                     .join(item.stage.as_deref().unwrap_or(Path::new(".")));
                 let last = data.results.last_mut().unwrap();
                 if !last["metadataWarnings"].is_array() {

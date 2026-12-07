@@ -7,6 +7,7 @@ const actions = {
   byAlbum:'Mover por artista y álbum', webImage:'Convertir a WebP', copyRemote:'Copiar a un montaje remoto',
   byExtension:'Mover a subcarpetas por extensión', byMonth:'Mover por año y mes de modificación',
 };
+const movingActions = new Set(['move','byExtension','byMonth','byAlbum']);
 const operators = {
   extension:'Extensiones separadas por comas', name:'Nombre contiene', pattern:'Expresión regular',
   mime:'Tipo MIME', minBytes:'Tamaño mínimo (bytes)', maxBytes:'Tamaño máximo (bytes)',
@@ -223,15 +224,17 @@ function edit(ctx, draft, entry) {
       });
     }
     if(result.executableCount && result.runToken && entry) {
-      const moving=spec.action==='move', verb=moving?'Mover':'Copiar';
-      const run=ctx.action(verb+' '+result.executableCount+' archivos simulados',async()=>{
-        if(!await uiConfirm('¿'+verb+' '+result.executableCount+' archivos a '+spec.destination+'?'+(moving?' Se retirarán los archivos de origen.':''),{title:'Ejecutar regla'})) return;
+      const moving=movingActions.has(spec.action), verb=moving?'Mover':'Copiar';
+      const count=result.executableCount;
+      const files=count+(count===1?' archivo':' archivos');
+      const run=ctx.action(verb+' '+files+(count===1?' simulado':' simulados'),async()=>{
+        if(!await uiConfirm('¿'+verb+' '+files+' a '+spec.destination+'?'+(moving?' Se retirarán los archivos de origen tras verificar el destino.':'')+(result.folders.length?' Se crearán las subcarpetas necesarias.':''),{title:'Ejecutar regla'})) return;
         const started=await api.automationRun(result.runToken,entry.id,entry.revision,moving);
         if(!started.ok) throw Error(started.error);
         if(shown()){run?.remove();ctx.status('Ejecución en el centro de tareas · '+started.id);}
       });
     } else if(result.runToken && !entry) ctx.status('Guarda la regla y vuelve a simularla para ejecutar la selección.');
-    else if(['copy','move'].includes(spec.action)) ctx.status('Para ejecutar se necesitan archivos locales estables, con identidad verificable y sin conflictos.');
+    else if(spec.action==='copy' || movingActions.has(spec.action)) ctx.status('Para ejecutar se necesitan archivos locales estables, con identidad verificable y sin conflictos.');
     if(spec.action==='trash') ctx.status('La ubicación final en la papelera la asigna el sistema al ejecutar.');
     if(spec.action==='custom') ctx.status('El programa registrado puede tener efectos propios. La simulación solo enumera las entradas que recibiría.');
     const list=el('ul',undefined,'tools-conversion-results');

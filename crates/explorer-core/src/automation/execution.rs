@@ -17,7 +17,7 @@ pub(crate) struct Run {
 impl Rule {
     pub(super) fn executable(&self) -> bool {
         self.kind == Kind::File
-            && matches!(self.action, Operation::Copy | Operation::Move)
+            && (self.action == Operation::Copy || self.action.moves())
             && !self
                 .conditions
                 .iter()
@@ -32,7 +32,7 @@ pub(super) fn start(
     automatic: bool,
 ) -> Result<Value, String> {
     let rule: Rule = serde_json::from_value(entry["rule"].clone()).map_err(|e| e.to_string())?;
-    if !rule.executable() || (rule.action == Operation::Move && !authorize_move) {
+    if !rule.executable() || (rule.action.moves() && (!authorize_move || automatic)) {
         return Err(
             "La acción requiere una autorización de movimiento o solo admite simulación".into(),
         );
@@ -63,7 +63,7 @@ pub(super) fn start(
         name: rule.name,
         stamp,
         nonce: token.to_owned(),
-        moving: rule.action == Operation::Move,
+        moving: rule.action.moves(),
     };
     let destination = rule.destination.ok_or("Falta el destino autorizado")?;
     let args = json!({"sources":plan.items.keys().collect::<Vec<_>>(),"destination":destination,"action":if run.moving {"move"}else{"copy"}});
@@ -78,6 +78,8 @@ impl Run {
         path: &Path,
         destination: &Path,
         moving: bool,
+        subdirectory: Option<&Path>,
+        cancel: &AtomicBool,
     ) -> io::Result<()> {
         let invalid = || {
             io::Error::other(
@@ -100,7 +102,8 @@ impl Run {
         if !rule.executable()
             || stamp(&rule).map_err(io::Error::other)? != self.stamp
             || self.moving != moving
-            || (rule.action == Operation::Move) != moving
+            || rule.action.moves() != moving
+            || rule.action.organizes() != subdirectory.is_some()
             || rule.destination.as_deref() != Some(destination)
             || !rule.sources.iter().any(|dir| dir == parent)
             || rule.excluded.iter().any(|p| path.starts_with(p))
@@ -128,12 +131,13 @@ impl Run {
                 .any(|c| matches!(c, Condition::MinWidth(_) | Condition::MinHeight(_)))
                 .then(|| image_size(&anchored))
                 .flatten(),
-            audio: rule
-                .conditions
-                .iter()
-                .any(|c| matches!(c, Condition::Artist(_) | Condition::Album(_)))
-                .then(|| crate::conversion::audio_tags(&anchored, &AtomicBool::new(false)))
-                .flatten(),
+            audio: (rule.action == Operation::ByAlbum
+                || rule
+                    .conditions
+                    .iter()
+                    .any(|c| matches!(c, Condition::Artist(_) | Condition::Album(_))))
+            .then(|| crate::conversion::audio_tags(&anchored, cancel))
+            .flatten(),
             duplicate: false,
         };
         let now = Local::now().timestamp();
@@ -150,6 +154,12 @@ impl Run {
             })
         {
             return Err(invalid());
+        }
+        if let Some(expected) = subdirectory {
+            let target = destination_parts(&rule, path, &meta, &extra).map_err(io::Error::other)?;
+            if target.parent() != Some(expected) || target.file_name() != path.file_name() {
+                return Err(invalid());
+            }
         }
         Ok(())
     }
@@ -188,6 +198,13 @@ impl Run {
         let rows = records
             .as_array_mut()
             .ok_or("Historial de automatizaciones inválido")?;
+        if state == "completed"
+            && rows
+                .iter()
+                .any(|r| r["run"] == self.nonce && r["state"] == state)
+        {
+            return Ok(());
+        }
         rows.retain(|r| r["run"] != self.nonce);
         rows.insert(0,json!({"ruleId":self.id,"revision":self.revision,"run":self.nonce,"name":self.name,
             "transfer":transfer,"state":state,"time":Local::now().to_rfc3339(),"processed":results.len(),"entries":results,

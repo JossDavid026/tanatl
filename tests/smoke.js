@@ -918,7 +918,7 @@
       (await api.stat(autoDest+'/documento.pdf')).ok!==1&&(await api.stat(productDir+'/documento.pdf')).ok===1);
     check('The simulation appears in the task center',
       (await api.taskList()).tasks.some(t=>t.kind==='automationPreview' && t.state==='completed'));
-    const execute=[...document.querySelectorAll('.file-tools-body button')].find(b=>/^Copiar [1-9].* archivos simulados$/.test(b.textContent));
+    const execute=[...document.querySelectorAll('.file-tools-body button')].find(b=>/^Copiar [1-9].* archivos? simulados?$/.test(b.textContent));
     check('A saved simulated selection offers manual execution',!!execute);
     execute.click();
     await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'manual rule confirmation');
@@ -935,6 +935,26 @@
     await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes(productDir+'/archivado-documento.pdf'),'rename simulation');
     check('Rename preview stays in its source folder and leaves both paths untouched',
       (await api.stat(productDir+'/archivado-documento.pdf')).ok!==1 && (await api.stat(productDir+'/documento.pdf')).ok===1);
+    await visualClose();
+    const organization={...draft,name:'Ordenar copia por extensión',action:'byExtension',sources:[autoDest]};
+    const organizationRule=await api.automationSave(organization);
+    check('The organization rule is saved disabled',organizationRule.ok===1);
+    await PowerTools.open(productDir);clickTool('Reglas de archivos');
+    await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Ordenar copia por extensión · Desactivada'),'organization rule');
+    clickTool('Ordenar copia por extensión · Desactivada');
+    clickTool('Simular regla');
+    const organized=autoDest+'/pdf/documento.pdf';
+    await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes(organized),'nested organization destination');
+    check('Organization preview shows the folder and preserves the original',
+      document.querySelector('.tools-conversion-results').textContent.includes('Crear carpeta · '+autoDest+'/pdf') &&
+      (await api.stat(autoDest+'/pdf')).ok!==1 && (await api.stat(autoDest+'/documento.pdf')).ok===1);
+    clickTool('Mover 1 archivo simulado');
+    await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'organization confirmation');
+    document.querySelector('#ui-dialog .ui-dialog-accept').click();
+    await waitFor(async()=>(await api.automationList()).runs.some(r=>r.ruleId===organizationRule.id&&r.state==='completed'),'organization completed');
+    check('The confirmed rule moves only the simulated file into the new folder',
+      (await api.stat(organized)).ok===1 && (await api.stat(autoDest+'/documento.pdf')).ok!==1 &&
+      (await api.stat(productDir+'/documento.pdf')).ok===1);
     await visualClose();
     const textLeft=productDir+'/texto origen.txt',textRight=productDir+'/texto destino.txt';
     await pickPowerContext(textLeft,[textLeft,textRight],'Comparación visual…');

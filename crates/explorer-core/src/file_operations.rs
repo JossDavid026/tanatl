@@ -1050,6 +1050,13 @@ pub(crate) fn transfer_checkpointed(
                     if force_staging && snapshot.metadata.is_file() {
                         crate::automation::writers::check_retirement(retired)?;
                     }
+                    let output = anchored(&destination_parent).join(&published_name);
+                    let metadata = fs::symlink_metadata(&output)?;
+                    if !same_identity(&metadata, &staged_identity) {
+                        return Err(changed());
+                    }
+                    let actual = capture(&output, metadata.dev(), None, 0)?;
+                    verify_copy_with_policy(&snapshot, &actual, true)?;
                     if journaled {
                         for (fd, path) in [
                             (&source_parent, source.parent().unwrap()),
@@ -1062,13 +1069,10 @@ pub(crate) fn transfer_checkpointed(
                             }
                         }
                     }
-                    let output = anchored(&destination_parent).join(&published_name);
-                    let metadata = fs::symlink_metadata(&output)?;
-                    if !same_identity(&metadata, &staged_identity) {
+                    if !same_metadata(&actual.metadata, &fs::symlink_metadata(&output)?, true) {
                         return Err(changed());
                     }
-                    let actual = capture(&output, metadata.dev(), None, 0)?;
-                    verify_copy_with_policy(&snapshot, &actual, true)
+                    Ok(())
                 },
             )?;
             observe!(Event::Removed).map_err(|e| e.to_string())?;
