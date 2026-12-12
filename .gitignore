@@ -24,3 +24,6 @@ secrets.json
 *.pfx
 *.jks
 *.keystore
+
+# Metadatos de macOS
+.DS_Store

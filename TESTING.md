@@ -1,8 +1,9 @@
 # Testing Checklist (run on the Linux PC)
 
-> ⚠️ **DEPLOY FIRST:** the app runs from `~/.local/share/win-explorer/`, not the git repo.
-> After `git pull`, run **`./install.sh`** (or launch from the repo with `npm start`) or you'll
-> still be running the old code.
+> ⚠️ **DEPLOY FIRST:** the installed app runs from `~/.local/share/tanatl/`, not the git repo.
+> After `git pull`, run **`npm run build`** and **`python3 scripts/install-local.py`** (or launch
+> from the repo with `npm start`) or you'll still be running the old code.
+> Parts of this checklist come from the Electron version (`winex-debug.log`, version 1.10.0).
 > **Confirm the deploy:** `head -1 ~/.cache/winex-debug.log` should show `"version":"1.10.0"`.
 > (The `winex-debug.log` in ~/Downloads is an old copy — always read the one in `~/.cache/`.)
 
@@ -147,7 +148,7 @@ single reused `<canvas>`, then `close()`s the bitmap — at most ONE decoded ima
 
 These changes were written and statically verified on macOS, but the SMB / clipboard /
 drag code paths only execute on Linux. Run through this on your home PC after
-`./install.sh` (or `npm start` from source).
+`npm run build` and `python3 scripts/install-local.py` (or `npm start` from source).
 
 ## 1. Back / Forward history (the dedup bug)
 - [ ] Open a folder, click into a subfolder, then click the **current** breadcrumb segment or the
