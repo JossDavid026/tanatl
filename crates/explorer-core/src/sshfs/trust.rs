@@ -344,6 +344,22 @@ mod tests {
             .unwrap()
             .contains("different-late-test-key"));
     }
+    /// Las pruebas de búsqueda real necesitan `ssh-keygen` (OpenSSH). Sin él se omiten
+    /// con un aviso en lugar de fallar con «No such file or directory».
+    fn ssh_keygen_available() -> bool {
+        let found = Command::new("ssh-keygen")
+            .arg("-?")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok();
+        if !found {
+            eprintln!("Prueba omitida: falta ssh-keygen (instala OpenSSH)");
+        }
+        found
+    }
+
     fn fixture_public_key(directory: &Path, name: &str) -> HostKey {
         let path = directory.join(name);
         let generated = Command::new("ssh-keygen")
@@ -372,6 +388,9 @@ mod tests {
 
     #[test]
     fn default_port_legacy_pins_migrate_exactly_to_openssh_lookup_names() {
+        if !ssh_keygen_available() {
+            return;
+        }
         let temporary = tempfile::tempdir().unwrap();
         let key = fixture_public_key(temporary.path(), "synthetic");
         let directory = temporary.path().join("sshfs");
@@ -415,6 +434,9 @@ mod tests {
 
     #[test]
     fn standard_and_nonstandard_ports_keep_distinct_openssh_pins() {
+        if !ssh_keygen_available() {
+            return;
+        }
         let temporary = tempfile::tempdir().unwrap();
         let key = fixture_public_key(temporary.path(), "synthetic");
         let directory = temporary.path().join("sshfs");
@@ -477,6 +499,9 @@ mod tests {
 
     #[test]
     fn conflicting_legacy_and_canonical_pins_are_blocked_without_replacement() {
+        if !ssh_keygen_available() {
+            return;
+        }
         let temporary = tempfile::tempdir().unwrap();
         let old = fixture_public_key(temporary.path(), "old-synthetic");
         let canonical = fixture_public_key(temporary.path(), "other-synthetic");
