@@ -13,7 +13,7 @@ const scriptOf = name => [...read(`frontend/${name}`).matchAll(/<script\b([^>]*)
 for (const name of ['explorer.html', 'photos.html']) new vm.Script(scriptOf(name), { filename:name });
 new vm.Script(read('frontend/bridge.js'), { filename:'bridge.js' });
 new vm.Script(read('frontend/dialogs.js'), { filename:'dialogs.js' });
-for(const file of ['cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js','virtual-folders.js','power-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
+for(const file of ['cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js','computer-view.js','virtual-folders.js','power-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
 for(const name of ['explorer.html','photos.html','file-conversion.js','visual-comparison.js'])assert(!/\b(?:prompt|confirm|alert)\(/.test(scriptOf(name)),`${name} must use asynchronous app dialogs`);
 
 const events = new Map();
@@ -113,6 +113,7 @@ context.QuickPreview={
 };
 vm.runInContext(read('frontend/network-management.js'),context);
 vm.runInContext(read('frontend/network-view.js'),context);
+vm.runInContext(read('frontend/computer-view.js'),context);
 api.netStatus=async()=>({ok:1,mounts:[]});
 vm.runInContext(scriptOf('explorer.html').replace('init().catch(showAppError);',''),context);
 // The preview follows Explorer selection, without intercepting its navigation.
@@ -122,6 +123,14 @@ vm.runInContext(`
   tabs[0].filtered=tabs[0].entries;
   panes=[{tabId:1,el:previewPaneElement,wrap:previewPaneElement}];focusedPaneIdx=0;
 `,context);
+// «Este equipo» is a page, not a folder: no watcher, transfer or terminal may receive its id.
+assert.equal(context.isVirtualPage('tanatl:equipo'),true);
+assert.equal(context.isVirtualPage('/tanatl:equipo'),false);
+assert.equal(context.virtualLabel('tanatl:equipo'),'Este equipo');
+assert.equal(context.virtualIcon('tanatl:red'),'network');
+assert.equal(vm.runInContext('ComputerView.size(62646587392)',context),'63 GB');
+assert.equal(vm.runInContext('ComputerView.size(1500000000)',context),'1.5 GB');
+assert.equal(vm.runInContext('ComputerView.size(0)',context),'0 B');
 context.sel({},'/preview/first.txt');
 assert.equal(previewSelection[0].name,'first.txt','Click selection must update the side panel');
 assert.equal(previewFolder,'/preview');
@@ -131,6 +140,14 @@ const explorerKey=documentListeners.get('keydown').at(-1);
 const key=(value,extra={})=>({key:value,target:{tagName:'DIV',closest:()=>null},preventDefault(){this.prevented=true;},...extra});
 explorerKey(key('ArrowDown'));
 assert.equal(previewSelection[0].name,'second.txt','Open side panel must allow arrow navigation in Explorer');
+// A toolbar button keeps focus after a click: file shortcuts must still reach the list,
+// while Enter/Space stay with the button itself.
+const toolbarButton={tagName:'BUTTON',closest:selector=>selector==='button'?{}:null};
+explorerKey(key('a',{ctrlKey:true,target:toolbarButton}));
+assert.equal(vm.runInContext('tabs[0].sel.size',context),2,'Ctrl+A must work after clicking a toolbar button');
+const buttonEnter=key('Enter',{target:toolbarButton});explorerKey(buttonEnter);
+assert(!buttonEnter.prevented,'Enter on a focused button keeps its native activation');
+context.sel({},'/preview/second.txt');
 context.sel({ctrlKey:true},'/preview/first.txt');
 assert.equal(previewSelection.length,2,'Multiple selection must reach the details panel');
 explorerKey(key('ArrowUp',{target:{tagName:'PRE',closest:selector=>selector==='#quick-preview'?{}:null}}));

@@ -9,6 +9,7 @@ pub mod connections;
 pub mod conversion;
 mod desktop_tools;
 mod devices;
+mod drives;
 mod files;
 pub mod folder_index;
 pub mod git;
@@ -167,6 +168,9 @@ impl ExplorerCore {
         }
         if method == "deviceList" {
             return devices::call(method, args);
+        }
+        if method == "computerDrives" {
+            return drives::list();
         }
         // Exclusive admission also protects history/trash/USB from concurrent transfers.
         let _mutation = if matches!(

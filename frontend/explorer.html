@@ -121,6 +121,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <link rel="stylesheet" href="quick-preview.css">
 <link rel="stylesheet" href="network-management.css">
 <link rel="stylesheet" href="file-tools.css">
+<link rel="stylesheet" href="computer-view.css">
 </head>
 <body>
 <div id="app">
@@ -155,6 +156,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <script src="network-management.js"></script>
 <script src="cloud-sync.js"></script>
 <script src="network-view.js"></script>
+<script src="computer-view.js"></script>
 <script src="file-tools.js"></script>
 <script src="virtual-folders.js"></script>
 
@@ -164,6 +166,12 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 window.PowerTools={open(...args){return import('./power-tools.js').then(()=>window.PowerTools.open(...args));}};
 const nameCollator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 function natCmp(a,b){return nameCollator.compare(a,b);}
+// Pages that are not folders (Red, Este equipo): never passed to the filesystem, watchers or transfers.
+const virtualPages=[NetworkView,ComputerView];
+function virtualPage(path){return virtualPages.find(page=>page.isPage(path))||null;}
+function isVirtualPage(path){return !!virtualPage(path);}
+function virtualLabel(path){return virtualPage(path)?.label(path)||'';}
+function virtualIcon(path){return ComputerView.isPage(path)?'computer':'network';}
 
 let tabs=[],qp={},bm={favourites:[],bookmarks:[]},settings={theme:'dvg'},sortPrefs={},netLoc={locations:[]},tc=0;
 let settingsSaves=Promise.resolve();
@@ -302,6 +310,7 @@ async function init(){
   api.onTasksChanged(Transfers.invalidate);
   await Transfers.refresh();
   await FileTools.init();
+  ComputerView.init();
   // Carpetas pedidas al abrir (xdg-open, «Abrir carpeta») y las que lleguen después
   // desde otra llamada, porque solo hay una instancia. Las pendientes al arrancar son
   // de la principal; una ventana extra sólo atiende las que se le envían a ella.
@@ -441,9 +450,9 @@ function renderTabs(){
   const minTabs=splitOn?2:1;
   let h='';
   for(const t of tabs){
-    const n=NetworkView.isPage(t.path)?NetworkView.label(t.path):t.path.split('/').filter(Boolean).pop()||'/';
+    const n=isVirtualPage(t.path)?virtualLabel(t.path):t.path.split('/').filter(Boolean).pop()||'/';
     const cls='tab'+(t.id===fId?' a':'')+(t.id===oId?' other':'');
-    h+=`<div class="${cls}" data-tab-id="${t.id}" onclick="switchTab(${t.id})" title="${escAttr(t.path)}">${NetworkView.isPage(t.path)?DvgIcons.asset('network'):t.path==='/'?DvgIcons.asset('drive'):DvgIcons.folder(t.path)}<span class="tn">${escAttr(n)}</span>${tabs.length>minTabs?`<span class="tc" onclick="event.stopPropagation();closeTab(${t.id})" aria-label="Cerrar pestaña">${DvgIcons.action('close')}</span>`:''}</div>`;
+    h+=`<div class="${cls}" data-tab-id="${t.id}" onclick="switchTab(${t.id})" title="${escAttr(t.path)}">${isVirtualPage(t.path)?DvgIcons.asset(virtualIcon(t.path)):t.path==='/'?DvgIcons.asset('drive'):DvgIcons.folder(t.path)}<span class="tn">${escAttr(n)}</span>${tabs.length>minTabs?`<span class="tc" onclick="event.stopPropagation();closeTab(${t.id})" aria-label="Cerrar pestaña">${DvgIcons.action('close')}</span>`:''}</div>`;
   }
   h+=`<button class="tadd" title="Nueva pestaña" aria-label="Nueva pestaña" onclick="addTab(ct().path)">${DvgIcons.action('add')}</button>`;
   b.innerHTML=h;
@@ -471,7 +480,7 @@ function setFocus(idx){
   panes.forEach((p,i)=>p.wrap.classList.toggle('focused',i===focusedPaneIdx));
   renderTabs();renderABar();renderSB();renderTB();updTitle();updStat();
 }
-function renderPaneHdrs(){for(const p of panes){const t=tabOfPane(p);if(t)p.hdrEl.textContent=NetworkView.isPage(t.path)?NetworkView.label(t.path):t.path;}}
+function renderPaneHdrs(){for(const p of panes){const t=tabOfPane(p);if(t)p.hdrEl.textContent=isVirtualPage(t.path)?virtualLabel(t.path):t.path;}}
 // Show an existing tab in a pane (with swap if it's already shown in the other pane).
 async function assignTabToPane(paneIdx,tabId){
   const pane=panes[paneIdx]; if(!pane)return;
@@ -506,8 +515,12 @@ function toggleSplit(){
 
 function renderTB(){
   const t=ct()||{vm:'grid',sortBy:'name',sortAsc:true,groupBy:'none'};
-  const network=NetworkView.isPage(t.path);document.body.classList.toggle('nr-context',network&&!splitOn);
+  const network=NetworkView.isPage(t.path);document.body.classList.toggle('nr-context',isVirtualPage(t.path)&&!splitOn);
   document.body.classList.toggle('nr-compact',settings.networkDensity==='compact');
+  if(ComputerView.isPage(t.path)){
+    document.getElementById('toolbar').innerHTML=`<button class="tb" onclick="toggleSplit()">${DvgIcons.action('split')} Dividir</button><button class="tb" onclick="refreshPane().catch(showAppError)">${DvgIcons.action('refresh')} Actualizar</button><button class="tb" onclick="Transfers.show()">Tareas</button>`;
+    return;
+  }
   if(network){
     document.getElementById('toolbar').innerHTML=`<button class="tb" onclick="toggleSplit()">${DvgIcons.action('split')} Dividir</button><button class="tb" onclick="refreshPane().catch(showAppError)">${DvgIcons.action('refresh')} Actualizar</button><button class="tb" onclick="Transfers.show()">Tareas</button><div style="flex:1"></div><label for="nr-density">Densidad</label><select id="nr-density" onchange="setNetworkDensity(this.value).catch(showAppError)"><option value="normal">Cómoda</option><option value="compact"${settings.networkDensity==='compact'?' selected':''}>Compacta</option></select>`;
     return;
@@ -586,7 +599,7 @@ function resetSearchQuery(t,query){
   queueSearch(t,250);
 }
 function onSearchInput(query){
-  const t=ct();if(NetworkView.isPage(t?.path))return;if(!t||t.search===query)return;
+  const t=ct();if(isVirtualPage(t?.path))return;if(!t||t.search===query)return;
   if(!query.trim())t.filters=null;
   resetSearchQuery(t,query);
   renderTabContents(t);
@@ -702,10 +715,10 @@ async function loadDirInto(pane){
   cancelIndexRefresh(pane);
   const dir=t.path,version=pane.loadVersion=(pane.loadVersion||0)+1;
   const stale=()=>!panes.includes(pane)||pane.loadVersion!==version||tabOfPane(pane)!==t||t.path!==dir;
-  if(NetworkView.isPage(dir)){
+  if(isVirtualPage(dir)){
     pane.loading=false;pane.paging=false;pane.dirtyFolder=null;pane.io?.disconnect();pane.pending.clear();pane.imgMap=new Map();
     clearTimeout(pane.flushTmr);await syncFolderWatches();if(stale())return;
-    await NetworkView.load(pane);if(!stale()&&pane===focusedPane())updStat();return;
+    await virtualPage(dir).load(pane);if(!stale()&&pane===focusedPane())updStat();return;
   }
   pane.loading=true;pane.paging=false;
   if(pane.io)pane.io.disconnect();pane.pending.clear();clearTimeout(pane.flushTmr);
@@ -853,7 +866,7 @@ async function refreshChangedFolder(pane,names){
 }
 // Re-list a pane in place, keeping its scroll position and repeating any active query.
 function refreshPane(pane=focusedPane()){
-  if(NetworkView.isPage(tabOfPane(pane)?.path))return NetworkView.refresh(pane);
+  const page=virtualPage(tabOfPane(pane)?.path);if(page)return page.refresh(pane);
   const t=tabOfPane(pane);if(!t)return;
   t.scrollPos[t.path]=pane.el.scrollTop;
   t._restoreScroll=true;
@@ -863,7 +876,9 @@ function refreshPane(pane=focusedPane()){
 function refreshAllPanes(){return Promise.all(panes.map(refreshPane));}
 if(window.api&&window.api.onRefresh) window.api.onRefresh(()=>refreshAllPanes().catch(showAppError));
 
-function renderABar(){const t=ct(),virtual=NetworkView.isPage(t.path), origin=NetworkView.mountOrigin(t),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" onclick="nav('/')">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" onclick="nav('${esc(acc)}')">${escAttr(parts[i])}</span>`}if(virtual||origin){
+function renderABar(){const t=ct(),virtual=isVirtualPage(t.path), origin=NetworkView.mountOrigin(t),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" onclick="nav('/')">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" onclick="nav('${esc(acc)}')">${escAttr(parts[i])}</span>`}if(ComputerView.isPage(t.path)){
+    ph=`<button class="ps" onclick="nav(ComputerView.root)">Este equipo</button>`;
+  }else if(virtual||origin){
     ph=`<button class="ps" onclick="nav(NetworkView.root)">Red</button>`;
     const id=origin?.[1]||t.path.slice(NetworkView.root.length+1);
     if(id&&/^[a-f0-9]{64}$/.test(id)){
@@ -874,7 +889,7 @@ function renderABar(){const t=ct(),virtual=NetworkView.isPage(t.path), origin=Ne
         for(const n of names){acc+='/'+n;ph+=`<span class="psep">›</span><button class="ps" onclick="nav('${esc(acc)}')">${escAttr(n)}</button>`;}
       }
     }
-  }document.getElementById('abar').innerHTML=`<button class="nb" title="Atrás" aria-label="Atrás" onclick="goBack()" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Adelante" aria-label="Adelante" onclick="goFwd()" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Subir una carpeta" aria-label="Subir una carpeta" onclick="goUp()" ${t.path==='/'?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" onclick="if(event.target===this)editAddress()" title="Escribir una ruta (Ctrl+L)">${ph}</div><div class="sbox" ${virtual?'style="display:none"':''}><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" ${virtual?'hidden disabled':''} value="${escAttr(t.search||'')}" oninput="onSearchInput(this.value)" onkeydown="searchKey(event)" placeholder="Buscar en ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Buscando en subcarpetas"></span></div>`;updateSearchIndicator()}
+  }document.getElementById('abar').innerHTML=`<button class="nb" title="Atrás" aria-label="Atrás" onclick="goBack()" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Adelante" aria-label="Adelante" onclick="goFwd()" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Subir una carpeta" aria-label="Subir una carpeta" onclick="goUp()" ${ComputerView.isPage(t.path)?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" onclick="if(event.target===this)editAddress()" title="Escribir una ruta (Ctrl+L)">${ph}</div><div class="sbox" ${virtual?'style="display:none"':''}><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" ${virtual?'hidden disabled':''} value="${escAttr(t.search||'')}" oninput="onSearchInput(this.value)" onkeydown="searchKey(event)" placeholder="Buscar en ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Buscando en subcarpetas"></span></div>`;updateSearchIndicator()}
 // Enter = search subfolders now (skip the debounce); Escape = clear the search and return to the folder.
 function searchKey(e){
   if(e.key==='Enter'){
@@ -1001,6 +1016,7 @@ function renderSB(){
     h+=`<button onclick="rmNet(${i})" title="Quitar acceso guardado" aria-label="Quitar acceso ${escAttr(nl.name||nl.host)}">${DvgIcons.action('close')}</button></div></div>`;
   }
   h+='<div class="st" style="margin-top:8px">Sistema</div>';
+  h+=`<button class="si nr-shortcut${t.path===ComputerView.root?' a':''}" onclick="nav(ComputerView.root)"><span class="ico">${DvgIcons.asset('computer')}</span>Este equipo</button>`;
   h+=`<div class="si" onclick="nav('/')"${sbFolderAttrs('/')}><span class="ico">${DvgIcons.asset('drive')}</span>Raíz (/)</div>`;
   sb.innerHTML=h;
   NetworkView.appendPins(document.getElementById('nr-pins'));
@@ -1011,7 +1027,7 @@ function renderSB(){
 // ═══ BUILD CONTENT — builds DOM once, then thumbs load into existing elements ═══
 function buildContent(pane,scrollOnly=false){
   pane=pane||focusedPane();const t=tabOfPane(pane),el=pane.el;if(!t)return;
-  if(NetworkView.isPage(t.path)){pane.layout=null;NetworkView.paint(pane);return;}
+  if(isVirtualPage(t.path)){pane.layout=null;virtualPage(t.path).paint(pane);return;}
   if(el.querySelector('.rename-input'))return;
   if(t.filtered.length<1000)pane.layout=null;
   const isFocused=(pane===focusedPane());
@@ -1268,7 +1284,7 @@ function selBelow(path=selectedEntries(ct()).at(-1)?.path){
   syncSelectionCSS();
 }
 
-function updTitle(){document.getElementById('ttl').textContent=(NetworkView.isPage(ct().path)?NetworkView.label(ct().path):(ct().path.split('/').filter(Boolean).pop()||'/'))+ ' — Explorador de archivos'}
+function updTitle(){document.getElementById('ttl').textContent=(isVirtualPage(ct().path)?virtualLabel(ct().path):(ct().path.split('/').filter(Boolean).pop()||'/'))+ ' — Explorador de archivos'}
 function syncPreviewSelection(selection=selectedEntries(ct())){QuickPreview.syncSelection(selection,ct()?.path||'');}
 function togglePreviewPane(){syncPreviewSelection();QuickPreview.toggle();}
 function previewItem(path,large=false){
@@ -1278,6 +1294,7 @@ function previewItem(path,large=false){
 }
 function updStat(){
   const t=ct();if(!t)return;
+  if(ComputerView.isPage(t.path)){document.getElementById('status').textContent=ComputerView.status();return;}
   if(NetworkView.isPage(t.path)){document.getElementById('status').textContent=NetworkView.label(t.path);return;}
   const selection=selectedEntries(t),count=selection.length;
   syncPreviewSelection(selection);
@@ -1314,7 +1331,7 @@ function openItem(path,isDir){
 }
 function openTerminalHere(path=ct()?.path,toggle=false){
   hideCtx();
-  if(toggle&&terminalVisible||path?.startsWith('/')&&!NetworkView.isPage(path))
+  if(toggle&&terminalVisible||path?.startsWith('/')&&!isVirtualPage(path))
     return api.openTerminal(path||'',toggle).catch(showAppError);
 }
 function openInPhotos(path){
@@ -1326,9 +1343,12 @@ function openPhotosGallery(){api.openPhotos(ct().path,'',[])}
 function goBack(){const t=ct();if(t&&t.hi>0){t.hi--;nav(t.hist[t.hi],false)}}
 function goFwd(){const t=ct();if(t&&t.hi<t.hist.length-1){t.hi++;nav(t.hist[t.hi],false)}}
 function goUp(){const t=ct();if(!t)return;
+  if(ComputerView.isPage(t.path))return;
   if(NetworkView.isPage(t.path)){if(t.path!==NetworkView.root)return nav(NetworkView.root);return;}
   const origin=NetworkView.mountOrigin(t);if(origin&&origin[0]===t.path)return nav(NetworkView.route(origin[1]));
-  if(t.path!=='/')nav(t.path.replace(/\/[^/]+\/?$/,'')||'/')}
+  // Como en Windows: subir desde la raíz lleva a la lista de unidades.
+  if(t.path==='/')return nav(ComputerView.root);
+  nav(t.path.replace(/\/[^/]+\/?$/,'')||'/')}
 function setVM(m){const t=ct();if(t)t.vm=m;renderTB();buildContent(focusedPane())}
 function setSortCol(col){const t=ct();if(!t)return;if(t.sortBy===col)t.sortAsc=!t.sortAsc;else{t.sortBy=col;t.sortAsc=true}doSort()}
 // Windows-feel: update the in-memory listing + re-render instead of re-reading the whole folder.
@@ -1728,7 +1748,7 @@ function wirePane(pane){
   pane.resize=new ResizeObserver(()=>redraw(true));pane.resize.observe(el);
   el.addEventListener('contextmenu',event=>{
     const path=tabOfPane(pane)?.path;
-    if(!path?.startsWith('/')||NetworkView.isPage(path)||event.defaultPrevented||
+    if(!path?.startsWith('/')||isVirtualPage(path)||event.defaultPrevented||
       event.target.closest('button,input,textarea,select,[contenteditable]'))return;
     event.preventDefault();
     const menu=document.getElementById('ctx');
@@ -1743,10 +1763,10 @@ function wirePane(pane){
     if(!paths.length)return;
     const card=NetworkView.dropTarget(e.target),t=tabOfPane(pane);
     if(card)card.copyDropped(paths).catch(showAppError);
-    else if(t&&!NetworkView.isPage(t.path))Transfers.start(paths,t.path).catch(showAppError);
+    else if(t&&!isVirtualPage(t.path))Transfers.start(paths,t.path).catch(showAppError);
   });
   el.addEventListener('mousedown',e=>{
-    if(e.button!==0||NetworkView.isPage(tabOfPane(pane)?.path))return;
+    if(e.button!==0||isVirtualPage(tabOfPane(pane)?.path))return;
     const tile=e.target.closest('.gi,.li,.ti');
     // WebKit would otherwise start a text selection that highlights the whole pane while dragging.
     if(!e.target.closest('input,textarea,[contenteditable]'))e.preventDefault();
@@ -1761,7 +1781,7 @@ function wirePane(pane){
     }
   });
   el.addEventListener('click',e=>{
-    if(NetworkView.isPage(tabOfPane(pane)?.path))return;
+    if(isVirtualPage(tabOfPane(pane)?.path))return;
     if(dragJustHappened){e.stopPropagation();e.preventDefault();return;}
     if(!e.target.closest('.gi,.li,.ti')){const t=tabOfPane(pane);if(t){t.sel.clear();t.cursor=t.anchor=null;syncSelectionCSS(pane);}hideCtx();}
   },true);
@@ -1821,7 +1841,7 @@ document.addEventListener('mouseup',async e=>{
   if(st.dropTile){dest=st.dropTile.getAttribute('data-path');}
   else if(tabEl){dest=tabs.find(t=>t.id===Number(tabEl.dataset.tabId))?.path;}
   else{const idx=paneIndexOfEl(under);if(idx>=0){const dt=tabOfPane(panes[idx]);if(dt)dest=dt.path;}}
-  if(!dest||NetworkView.isPage(dest))return;
+  if(!dest||isVirtualPage(dest))return;
   // The paths were fixed when the drag began: switching tabs mid-drag must not change what is moved.
   const paths=(st.paths||[st.srcPath]).filter(path=>path&&path!==dest&&(st.dropTile||parentFolder(path)!==dest));
   if(!paths.length)return;
@@ -1973,7 +1993,7 @@ document.addEventListener('keydown',e=>{
     return;
   }
   if(e.key==='F5'&&(!inEditable||e.target.id==='searchBox')){e.preventDefault();refreshPane().catch(showAppError);return;}
-  if(NetworkView.isPage(ct()?.path)&&!inEditable){
+  if(isVirtualPage(ct()?.path)&&!inEditable){
     if(e.altKey&&e.key==='ArrowUp'){e.preventDefault();goUp();}
     else if(e.key==='Backspace'||e.altKey&&e.key==='ArrowLeft'){e.preventDefault();goBack();}
     else if(e.altKey&&e.key==='ArrowRight'){e.preventDefault();goFwd();}
@@ -1981,7 +2001,9 @@ document.addEventListener('keydown',e=>{
     else if(e.ctrlKey&&e.key.toLowerCase()==='w'){e.preventDefault();closeTab(focusedPane().tabId);}
     return;
   }
-  if(inEditable||e.target.closest?.('button'))return; // preserve native control keys
+  // A clicked toolbar/sidebar button keeps focus; only its own activation keys stay native,
+  // so Ctrl+V, Ctrl+A, Delete or the arrows still act on the files after using the toolbar.
+  if(inEditable||e.target.closest?.('button')&&(e.key==='Enter'||e.key===' '||e.code==='Space'))return;
   if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();if(!e.repeat){const entry=selectedEntries(ct())[0];if(entry&&!entry.isDirectory)QuickPreview.openLarge(entry);}return;}
   if(e.key==='Escape'&&QuickPreview.isOpen()){e.preventDefault();QuickPreview.close();return;}
   if(e.key==='Backspace'||(e.altKey&&e.key==='ArrowLeft')){e.preventDefault();goBack();return;}
@@ -2045,7 +2067,7 @@ async function handleNativeDrop(data){
   if(!data.paths?.length)return;
   if(card)return card.copyDropped(data.paths);
   const tile=target?.closest('[data-isdir="1"]'), pane=paneOfEl(target)||focusedPane();
-  if(!pane)return;const dest=tile?.dataset.path||tabOfPane(pane)?.path;if(!dest||NetworkView.isPage(dest))return;
+  if(!pane)return;const dest=tile?.dataset.path||tabOfPane(pane)?.path;if(!dest||isVirtualPage(dest))return;
   await Transfers.start(data.paths,dest);
 }
 api.onNativeDrop(data=>handleNativeDrop(data).catch(showAppError)).catch(showAppError);
