@@ -1721,7 +1721,7 @@ document.getElementById('panes').addEventListener('mousedown',e=>{
 },true);
 
 // ── INTERNAL DRAG (mouse-emulated): move/copy within a pane AND across panes; drag-out on exit ──
-let dragState=null, dragJustHappened=false;
+let dragState=null, dragJustHappened=false, pressedTile=null;
 const DRAG_THRESHOLD=6;
 const rbEl=document.getElementById('rubberband');
 let rbState=null;
@@ -1770,20 +1770,30 @@ function wirePane(pane){
     const tile=e.target.closest('.gi,.li,.ti');
     // WebKit would otherwise start a text selection that highlights the whole pane while dragging.
     if(!e.target.closest('input,textarea,[contenteditable]'))e.preventDefault();
+    pressedTile=tile?tile.dataset.path:null;
     if(tile){
       const tab=tabOfPane(pane),{path,name}=tile.dataset;
       const paths=tab?.sel.has(path)?selectedEntries(tab).map(entry=>entry.path):[path];
       dragState={srcPath:path,srcName:name,paths,count:paths.length,startX:e.clientX,startY:e.clientY,active:false,dropTile:null};
       api.nativeDrag(paths,false);
     } else if(!e.target.closest('.lh,.group-hdr')){
-      rbState={paneIdx:panes.indexOf(pane),sx:e.clientX,sy:e.clientY};
+      // Ctrl or Shift adds the band to the current selection, as in Windows Explorer.
+      const base=e.ctrlKey||e.shiftKey?[...(tabOfPane(pane)?.sel||[])]:[];
+      rbState={paneIdx:panes.indexOf(pane),sx:e.clientX,sy:e.clientY,base};
       rbEl.style.left=e.clientX+'px';rbEl.style.top=e.clientY+'px';rbEl.style.width='0';rbEl.style.height='0';rbEl.style.display='block';
     }
   });
   el.addEventListener('click',e=>{
     if(isVirtualPage(tabOfPane(pane)?.path))return;
     if(dragJustHappened){e.stopPropagation();e.preventDefault();return;}
-    if(!e.target.closest('.gi,.li,.ti')){const t=tabOfPane(pane);if(t){t.sel.clear();t.cursor=t.anchor=null;syncSelectionCSS(pane);}hideCtx();}
+    const pressed=pressedTile;pressedTile=null;
+    if(e.target.closest('.gi,.li,.ti'))return;
+    // WebKit sends the click to the pane when the tile under the press was redrawn before the release.
+    // That click still belongs to the pressed file, not to the empty space.
+    if(pressed){e.stopPropagation();sel(e,pressed);return;}
+    // Ctrl+click or Shift+click on empty space keeps the selection, as in Windows Explorer.
+    if(e.ctrlKey||e.shiftKey)return;
+    {const t=tabOfPane(pane);if(t){t.sel.clear();t.cursor=t.anchor=null;syncSelectionCSS(pane);}hideCtx();}
   },true);
 }
 
@@ -1814,12 +1824,13 @@ document.addEventListener('mousemove',e=>{
   if(rbState){
     const x=Math.min(rbState.sx,e.clientX),y=Math.min(rbState.sy,e.clientY),w=Math.abs(e.clientX-rbState.sx),h=Math.abs(e.clientY-rbState.sy);
     rbEl.style.left=x+'px';rbEl.style.top=y+'px';rbEl.style.width=w+'px';rbEl.style.height=h+'px';
+    if(w>=DRAG_THRESHOLD||h>=DRAG_THRESHOLD)rbState.moved=true;
     const rect={left:x,top:y,right:x+w,bottom:y+h};
-    const pane=panes[rbState.paneIdx],t=tabOfPane(pane);if(!t)return;t.sel=new Set();
+    const pane=panes[rbState.paneIdx],t=tabOfPane(pane);if(!t)return;t.sel=new Set(rbState.base);
     pane.el.querySelectorAll('.gi,.li,.ti').forEach(el=>{
       const r=el.getBoundingClientRect();
-      if(r.left<rect.right&&r.right>rect.left&&r.top<rect.bottom&&r.bottom>rect.top){t.sel.add(el.dataset.path);el.classList.add('sel');}
-      else el.classList.remove('sel');
+      if(r.left<rect.right&&r.right>rect.left&&r.top<rect.bottom&&r.bottom>rect.top)t.sel.add(el.dataset.path);
+      el.classList.toggle('sel',t.sel.has(el.dataset.path));
     });
     updStat();
   }
@@ -1827,7 +1838,12 @@ document.addEventListener('mousemove',e=>{
 
 document.addEventListener('mouseup',async e=>{
   panes.forEach(scheduleFolderRefresh);
-  if(rbState){rbState=null;rbEl.style.display='none';}
+  if(rbState){
+    const banded=rbState.moved;rbState=null;rbEl.style.display='none';
+    // Releasing a rubber band also fires a click on the empty pane, which clears the selection.
+    // Swallow that one click, as after a file drag; a plain click on empty space still deselects.
+    if(banded){dragJustHappened=true;setTimeout(()=>dragJustHappened=false,0);}
+  }
   if(!dragState)return;
   const st=dragState;dragState=null;clearTimeout(st.hoverTimer);hideDragGhost();clearDropHi();
   if(!st.active)return; // a click, not a drag — let selection handle it
