@@ -92,15 +92,19 @@
     try{
       do{
         devicesDirty=false;
-        devices=checked(await api.deviceList()).devices;
+        const list=checked(await api.deviceList()).devices;
+        // Capacidad de las unidades montadas; si no se puede leer, la fila queda sin ella.
+        await Promise.all(list.filter(d=>d.mounted&&d.path).map(async d=>{try{const r=await api.folderSpace(d.path);if(r?.ok===1)d.space=r;}catch{}}));
+        devices=list;
         renderSB();
       }while(devicesDirty);
     }finally{refreshing=false;}
   }
+  function deviceSpace(space){return `${ComputerView.size(space.free)} libres de ${ComputerView.size(space.total)}`;}
   function appendDevices(sidebar){
     const title=el('div','Unidades externas','st');title.append(button('↻',refreshDevices));sidebar.append(title);if(!devices.length){sidebar.append(el('div','Sin unidades externas','file-tools-device-empty'));return;}
-    for(const device of devices){const row=el('div',undefined,'file-tools-device');row.append(button(`${device.name}${device.mounted?'':' · Montar'}`,async()=>{const r=device.mounted?device:checked(await api.deviceMount(device.id));await refreshDevices();if(r.path)await nav(r.path);}));if(device.mounted&&device.path)row.oncontextmenu=event=>window.showSbCtx?.(event,device.path);if(device.mounted)row.append(button('Desmontar',async()=>{if(!await uiConfirm(`¿Desmontar ${device.name}? Cierra primero sus archivos abiertos.`,{title:'Desmontar unidad',acceptLabel:'Desmontar'}))return;checked(await api.deviceUnmount(device.id));await refreshDevices();}));sidebar.append(row);}
+    for(const device of devices){const row=el('div',undefined,'file-tools-device');row.append(button(`${device.name}${device.mounted?'':' · Montar'}`,async()=>{const r=device.mounted?device:checked(await api.deviceMount(device.id));await refreshDevices();if(r.path)await nav(r.path);}));if(device.space)row.append(el('small',deviceSpace(device.space),'file-tools-device-space'));if(device.mounted&&device.path)row.oncontextmenu=event=>window.showSbCtx?.(event,device.path);if(device.mounted)row.append(button('Desmontar',async()=>{if(!await uiConfirm(`¿Desmontar ${device.name}? Cierra primero sus archivos abiertos.`,{title:'Desmontar unidad',acceptLabel:'Desmontar'}))return;checked(await api.deviceUnmount(device.id));await refreshDevices();}));sidebar.append(row);}
   }
   async function init(){api.onDevicesChanged?.(()=>refreshDevices().catch(showAppError));addEventListener('focus',()=>refreshDevices().catch(showAppError));await refreshDevices();}
-  window.FileTools={dialog,button,el,undo,trash,bulkRename,archive,context,appendDevices,refreshDevices,init};
+  window.FileTools={dialog,button,el,undo,trash,bulkRename,archive,context,appendDevices,refreshDevices,deviceSpace,init};
 })();

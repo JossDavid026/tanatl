@@ -245,6 +245,23 @@ vm.runInContext('settings.showHidden=false;panes[0].dirtyFolder=null;panes[0].wa
 // The status bar shows the free space of the disk that holds the folder.
 assert.equal(vm.runInContext("folderSpaces.set('/preview',{ok:1,free:45e9,total:500e9});spaceText('/preview')",context),'45 GB libres de 500 GB');
 assert.equal(vm.runInContext("folderSpaces.set('/remoto',null);spaceText('/remoto')",context),'','A network folder shows no free space');
+// External drive rows in the sidebar show how much space is left.
+{
+  vm.runInContext(read('frontend/file-tools.js'),context);
+  const originalDeviceList=api.deviceList,originalFolderSpace=api.folderSpace,originalCreate=document.createElement,originalRender=vm.runInContext('renderSB',context);
+  api.deviceList=async()=>({ok:1,devices:[{id:'/dev/sdb1',name:'USB',mounted:true,path:'/run/media/usb'},{id:'/dev/sdc1',name:'SD',mounted:false},{id:'/dev/sdd1',name:'Red',mounted:true,path:'/run/media/red'}]});
+  const asked=[];api.folderSpace=async path=>{asked.push(path);return path==='/run/media/usb'?{ok:1,free:12e9,total:32e9}:{ok:0};};
+  vm.runInContext('renderSB=()=>{}',context);
+  document.createElement=tag=>{const n=element();n.tag=tag;n.children=[];n.append=(...k)=>n.children.push(...k);return n;};
+  await context.FileTools.refreshDevices();
+  const sidebar={children:[],append(...k){this.children.push(...k);}};
+  context.FileTools.appendDevices(sidebar);
+  const rows=sidebar.children.filter(n=>n.className==='file-tools-device');
+  const spaces=rows.map(row=>row.children.find(n=>n.className==='file-tools-device-space')?.textContent??'');
+  assert.deepEqual(asked,['/run/media/usb','/run/media/red'],'Only mounted drives are measured');
+  assert.deepEqual(spaces,['12 GB libres de 32 GB','',''],'A drive shows its free space only when it can be read');
+  api.deviceList=originalDeviceList;api.folderSpace=originalFolderSpace;document.createElement=originalCreate;context.renderSB=originalRender;
+}
 const originalSaveCfg=api.saveCfg,previewWrites=[],finishPreviewWrites=[];
 api.saveCfg=async(name,value)=>{previewWrites.push({name,value});await new Promise(resolve=>finishPreviewWrites.push(resolve));return {ok:1};};
 context.togglePreviewPane();
