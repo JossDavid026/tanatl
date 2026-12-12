@@ -165,6 +165,47 @@ await new Promise(resolve=>setImmediate(resolve));
 vm.runInContext('dragJustHappened=false;rbState={paneIdx:0,sx:10,sy:10}',context);
 mouseMove({clientX:12,clientY:11});mouseUp({clientX:12,clientY:11});
 assert.equal(vm.runInContext('dragJustHappened',context),false,'A plain click on empty space still clears the selection');
+// Clicks in the file pane, as WebKit delivers them.
+await new Promise(resolve=>setImmediate(resolve));
+context.ResizeObserver??=class{observe(){}};
+const paneHandlers={},tileClasses=new Map();
+const fakeTile=(path,left)=>({dataset:{path},getBoundingClientRect:()=>({left,right:left+40,top:20,bottom:60}),
+  classList:{toggle(name,on){tileClasses.set(path,on);},add(){tileClasses.set(path,true);},remove(){tileClasses.set(path,false);}}});
+context.testPaneEl={...element(),addEventListener(name,fn){paneHandlers[name]=fn;},
+  querySelectorAll:()=>[fakeTile('/preview/first.txt',0),fakeTile('/preview/second.txt',200)]};
+const savedPaneEl=vm.runInContext('panes[0].el',context);
+vm.runInContext('panes[0].el=testPaneEl;wirePane(panes[0])',context);
+const tileTarget=path=>({closest:selector=>selector==='.gi,.li,.ti'?{dataset:{path,name:path.split('/').pop()}}:null});
+const emptyTarget={closest:()=>null};
+const mouse=(target,extra={})=>({button:0,target,clientX:5,clientY:5,preventDefault(){},stopPropagation(){},...extra});
+const selection=()=>Array.from(vm.runInContext('tabs[0].sel',context)).sort();
+const pressRelease=async(target,extra={},clickTarget=target)=>{
+  paneHandlers.mousedown(mouse(target,extra));mouseUp(mouse(target,extra));paneHandlers.click(mouse(clickTarget,extra));
+  await new Promise(resolve=>setImmediate(resolve));
+};
+vm.runInContext("tabs[0].sel=new Set(['/preview/first.txt']);dragJustHappened=false",context);
+await pressRelease(emptyTarget,{ctrlKey:true});
+assert.deepEqual(selection(),['/preview/first.txt'],'Ctrl+click on empty space keeps the selection');
+// WebKit retargets the click to the pane when the pressed tile was redrawn before the release.
+await pressRelease(tileTarget('/preview/second.txt'),{ctrlKey:true},emptyTarget);
+assert.deepEqual(selection(),['/preview/first.txt','/preview/second.txt'],'Ctrl+click adds the pressed file even if the click lands on the pane');
+await pressRelease(tileTarget('/preview/first.txt'),{},emptyTarget);
+assert.deepEqual(selection(),['/preview/first.txt'],'A plain click selects the pressed file even if the click lands on the pane');
+// Ctrl+drag on empty space adds the band to the selection.
+paneHandlers.mousedown(mouse(emptyTarget,{ctrlKey:true,clientX:190,clientY:10}));
+mouseMove({clientX:300,clientY:80});mouseUp({clientX:300,clientY:80});
+assert.deepEqual(selection(),['/preview/first.txt','/preview/second.txt'],'Ctrl+drag adds the band to the selection');
+assert.equal(tileClasses.get('/preview/first.txt'),true,'Files selected before a Ctrl+drag stay highlighted');
+await new Promise(resolve=>setImmediate(resolve));
+vm.runInContext('dragJustHappened=false',context);
+paneHandlers.mousedown(mouse(emptyTarget,{clientX:190,clientY:10}));
+mouseMove({clientX:300,clientY:80});mouseUp({clientX:300,clientY:80});
+assert.deepEqual(selection(),['/preview/second.txt'],'A plain drag replaces the selection');
+await new Promise(resolve=>setImmediate(resolve));
+vm.runInContext('dragJustHappened=false',context);
+await pressRelease(emptyTarget);
+assert.deepEqual(selection(),[],'A plain click on empty space clears the selection');
+context.savedPaneEl=savedPaneEl;vm.runInContext('panes[0].el=savedPaneEl',context);
 const originalSaveCfg=api.saveCfg,previewWrites=[],finishPreviewWrites=[];
 api.saveCfg=async(name,value)=>{previewWrites.push({name,value});await new Promise(resolve=>finishPreviewWrites.push(resolve));return {ok:1};};
 context.togglePreviewPane();
