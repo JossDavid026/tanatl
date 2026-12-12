@@ -64,6 +64,8 @@ select{font-family:inherit;color:var(--tx);background:var(--ib);border:1px solid
 .gi .fn{font-size:11px;line-height:15px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gi .result-folder{max-width:100%;font-size:11px;color:var(--t2);overflow-wrap:anywhere;line-height:1.25}
 .gi.sel .fn{font-weight:600}
+.gi.hid,.ti.hid,.li.hid{opacity:.6}
+.gi.hid.sel,.ti.hid.sel,.li.hid.sel{opacity:.85}
 .gi .vbadge{position:absolute;bottom:2px;right:2px;background:rgba(0,0,0,.7);color:#fff;font-size:9px;padding:1px 4px;border-radius:3px}
 /* Tamaño de iconos presets (--gi-h = approx tile height, used by content-visibility virtualization) */
 .sz-sm{--grid-cell:80px;--thumb-size:48px;--icon-font:24px;--gi-h:88px}
@@ -125,7 +127,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 </head>
 <body>
 <div id="app">
-  <div class="titlebar"><div class="tl"><img class="app-mark" src="assets/brand/app-mark.svg" alt="" aria-hidden="true"><span id="ttl">Explorador de archivos</span></div><div class="wb"><button aria-label="Minimizar" title="Minimizar" onclick="api.winMin()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button><button aria-label="Maximizar" title="Maximizar" onclick="api.winMax()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button><button class="cl" aria-label="Cerrar" title="Cerrar" onclick="doClose()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></div>
+  <div class="titlebar"><div class="tl"><img class="app-mark" src="assets/brand/app-mark.svg" alt="" aria-hidden="true"><span id="ttl">Tanatl</span></div><div class="wb"><button aria-label="Minimizar" title="Minimizar" onclick="api.winMin()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button><button aria-label="Maximizar" title="Maximizar" onclick="api.winMax()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button><button class="cl" aria-label="Cerrar" title="Cerrar" onclick="doClose()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></div>
   <div class="tabbar" id="tabbar"></div>
   <div class="toolbar" id="toolbar"></div>
   <div class="abar" id="abar"></div>
@@ -175,6 +177,14 @@ function virtualIcon(path){return ComputerView.isPage(path)?'computer':'network'
 
 let tabs=[],qp={},bm={favourites:[],bookmarks:[]},settings={theme:'dvg'},sortPrefs={},netLoc={locations:[]},tc=0;
 let settingsSaves=Promise.resolve();
+function showHidden(){return settings?.showHidden===true}
+// Ctrl+H, as in GNOME Files and Dolphin. The choice is kept for every window.
+async function toggleHidden(){
+  settings.showHidden=!showHidden();
+  if(!settings.showHidden)for(const t of tabs)for(const path of t.sel)if(path.split('/').pop().startsWith('.'))t.sel.delete(path);
+  renderTB();
+  await Promise.all([saveSettings(),refreshAllPanes()]);
+}
 function saveSettings(){const snapshot={...settings};settingsSaves=settingsSaves.catch(()=>{}).then(()=>api.saveCfg('settings',snapshot));return settingsSaves;}
 let iconSize='md';
 let memory={version:1,favourites:[],bookmarks:[],pinnedFolders:[],cachedFolders:[],recentPaths:[]};
@@ -324,7 +334,11 @@ async function init(){
 }
 // Another Explorer window saved shared preferences: reload them so this window never writes back a stale copy.
 async function reloadSharedConfig({key}={}){
-  if(key==='settings'){await settingsSaves;settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();await applyPerformance();renderTB();}
+  if(key==='settings'){
+    await settingsSaves;const hidden=showHidden();
+    settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();await applyPerformance();renderTB();
+    if(showHidden()!==hidden)await refreshAllPanes();
+  }
   else if(key==='bookmarks'){bm=await api.loadCfg('bookmarks',{favourites:[],bookmarks:[]});if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];renderSB();}
   else if(key==='cloud-accounts'){await CloudSync.load();}
   else if(key==='cloud'){await CloudSync.refresh();}
@@ -548,6 +562,8 @@ function renderTB(){
     <div class="sp"></div>
     <div class="vt"><button class="${t.vm==='grid'?'a':''}" aria-label="Vista de iconos" title="Vista de iconos" onclick="setVM('grid')">${DvgIcons.action('grid')}</button><button class="${t.vm==='list'?'a':''}" aria-label="Vista de lista" title="Vista de lista" onclick="setVM('list')">${DvgIcons.action('list')}</button><button class="${t.vm==='tiles'?'a':''}" aria-label="Vista de mosaicos" title="Vista de mosaicos" onclick="setVM('tiles')">${DvgIcons.action('tiles')}</button></div>
     <div class="sp"></div>
+    <button class="tb${showHidden()?' a':''}" onclick="toggleHidden().catch(showAppError)" title="Mostrar archivos ocultos (Ctrl+H)" aria-pressed="${showHidden()}">${DvgIcons.action('eye')} Ocultos</button>
+    <div class="sp"></div>
     <button class="tb" onclick="clearSession()" title="Limpiar historial y empezar de nuevo" aria-label="Limpiar historial">${DvgIcons.action('clear')}</button>
     <button class="tb" onclick="toggleCacheFolder()" title="Guardar miniaturas de esta carpeta en caché">${DvgIcons.action('pin')} ${isFolderCached()?'En caché':'Caché'}</button>
     <label class="theme-label" for="themeSelect">Tema</label><select id="themeSelect" aria-label="Tema de la aplicación" onchange="setTheme(this.value)"><option value="light"${settings.theme==='light'?' selected':''}>Claro</option><option value="dark"${settings.theme==='dark'?' selected':''}>Oscuro</option><option value="dvg"${settings.theme==='dvg'?' selected':''}>DVG OS</option></select>`;
@@ -727,7 +743,7 @@ async function loadDirInto(pane){
   try{
     await syncFolderWatches();
     if(stale())return;
-    r=await api.readdirPaged(dir,0,500,!!NetworkView.mountOrigin(t));
+    r=await api.readdirPaged(dir,0,500,!!NetworkView.mountOrigin(t),null,showHidden());
   }finally{
     if(!stale()){pane.loading=false;scheduleFolderRefresh(pane);}
   }
@@ -742,6 +758,7 @@ async function loadDirInto(pane){
   }
 
   t.entries=r.entries;
+  loadFolderSpace(dir);
   if(pane===focusedPane())applyPerformance(dir).then(()=>{
     if(!stale())return refreshExistingIndex(pane,dir,null);
   }).catch(showAppError);
@@ -752,7 +769,7 @@ async function loadDirInto(pane){
     const loadMore=async()=>{
       if(stale())return;
       try{
-        const r2=await api.readdirPaged(dir,offset,500,false,r.snapshot);
+        const r2=await api.readdirPaged(dir,offset,500,false,r.snapshot,showHidden());
         if(stale())return;
         if(r2.expired){await loadDirInto(pane);return;}
         if(!r2.ok)throw Error(r2.error);
@@ -790,6 +807,8 @@ function syncFolderWatches(){
   return watchRegistration;
 }
 function folderChanged({folder,names}){
+  // The watcher reports hidden names too. Without hidden files on, they change nothing on screen.
+  if(names&&!showHidden()){names=names.filter(name=>!name.startsWith('.'));if(!names.length)return;}
   for(const pane of panes){
     const path=tabOfPane(pane)?.path;
     if(!path||watchPath(path)!==folder)continue;
@@ -825,7 +844,7 @@ async function refreshChangedFolder(pane,names){
   }
   const entries=[];
   for(let offset=0;;offset+=1000){
-    const page=names?await api.folderEntries(folder,[...names]):await api.readdirPaged(folder,offset,1000);
+    const page=names?await api.folderEntries(folder,[...names]):await api.readdirPaged(folder,offset,1000,false,null,showHidden());
     if(!current())return;
     // An edit can start while a page is in flight. Leave the input and scroll intact.
     if(pane.el.querySelector('.rename-input')||dragState||rbState){pane.dirtyFolder=folder;pane.changedNames=null;return;}
@@ -853,6 +872,7 @@ async function refreshChangedFolder(pane,names){
     }
   }
   if(!changed&&!previous.size)return;
+  loadFolderSpace(folder);
   for(const path of previous.keys()){
     t.sel.delete(path);
     delete thumbCache[path];
@@ -1072,7 +1092,7 @@ function buildContent(pane,scrollOnly=false){
     if(isGrid)html+='<div class="gv">';
     if(isTile)html+='<div class="tv">';
     for(const e of items){
-      const p=esc(e.path),sel=t.sel.has(e.path)?'sel':'';
+      const p=esc(e.path),sel=(t.sel.has(e.path)?'sel':'')+(e.name.startsWith('.')?' hid':'');
       // data-path / data-isdir drive the mouse-emulated internal drag (see drag section).
       // In search results, show the containing subfolder on hover (and in the Modified column).
       const isResult=e.searchLoc!=null&&e.searchLoc!=='';
@@ -1284,13 +1304,26 @@ function selBelow(path=selectedEntries(ct()).at(-1)?.path){
   syncSelectionCSS();
 }
 
-function updTitle(){document.getElementById('ttl').textContent=(isVirtualPage(ct().path)?virtualLabel(ct().path):(ct().path.split('/').filter(Boolean).pop()||'/'))+ ' — Explorador de archivos'}
+function updTitle(){document.getElementById('ttl').textContent=(isVirtualPage(ct().path)?virtualLabel(ct().path):(ct().path.split('/').filter(Boolean).pop()||'/'))+ ' — Tanatl'}
 function syncPreviewSelection(selection=selectedEntries(ct())){QuickPreview.syncSelection(selection,ct()?.path||'');}
 function togglePreviewPane(){syncPreviewSelection();QuickPreview.toggle();}
 function previewItem(path,large=false){
   const t=ct(),entry=t?.filtered.find(item=>item.path===path);
   if(entry){t.sel=new Set([path]);t.cursor=t.anchor=path;syncSelectionCSS();}
   if(large)QuickPreview.openLarge(entry||path);else QuickPreview.open(entry||path);
+}
+// Free space on the disk that holds each open folder, as Windows shows it in Explorer.
+const folderSpaces=new Map();
+async function loadFolderSpace(path){
+  let space=null;
+  try{const r=await api.folderSpace(path);if(r?.ok===1)space=r;}catch{}
+  if(folderSpaces.size>64&&!folderSpaces.has(path))folderSpaces.delete(folderSpaces.keys().next().value);
+  folderSpaces.set(path,space);
+  if(ct()?.path===path)updStat();
+}
+function spaceText(path){
+  const space=folderSpaces.get(path);
+  return space?`${ComputerView.size(space.free)} libres de ${ComputerView.size(space.total)}`:'';
 }
 function updStat(){
   const t=ct();if(!t)return;
@@ -1308,7 +1341,7 @@ function updStat(){
     if(count)s+=`  |  ${count} seleccionados`;
     document.getElementById('status').textContent=s; return;
   }
-  const imgs=t.filtered.filter(e=>e.isImage).length,dirs=t.filtered.filter(e=>e.isDirectory).length,files=t.filtered.length-dirs;let s=`${t.filtered.length} elementos`;if(dirs)s+=` · ${dirs} carpetas`;if(files)s+=` · ${files} archivos`;if(imgs)s+=` · ${imgs} imágenes`;if(count)s+=`  |  ${count} seleccionados`;document.getElementById('status').textContent=s}
+  const imgs=t.filtered.filter(e=>e.isImage).length,dirs=t.filtered.filter(e=>e.isDirectory).length,files=t.filtered.length-dirs;let s=`${t.filtered.length} elementos`;if(dirs)s+=` · ${dirs} carpetas`;if(files)s+=` · ${files} archivos`;if(imgs)s+=` · ${imgs} imágenes`;if(count)s+=`  |  ${count} seleccionados`;const space=spaceText(t.path);if(space)s+=`  |  ${space}`;document.getElementById('status').textContent=s}
 
 // Resource monitor — visible windows update every 10 seconds
 setInterval(async()=>{
@@ -2036,6 +2069,7 @@ document.addEventListener('keydown',e=>{
   if(e.ctrlKey&&(e.key==='v'||e.key==='V')){e.preventDefault();pasteHere();return;}
   if(e.ctrlKey&&(e.key==='t'||e.key==='T')){e.preventDefault();addTab(ct().path);return;}
   if(e.ctrlKey&&(e.key==='w'||e.key==='W')){e.preventDefault();closeTab(focusedPane()?.tabId);return;}
+  if(e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='h'){e.preventDefault();toggleHidden().catch(showAppError);return;}
   if(e.ctrlKey&&(e.key==='a'||e.key==='A')){e.preventDefault();ct().sel=new Set(ct().filtered.map(entry=>entry.path));syncSelectionCSS();return;}
   if(e.key==='F6'){e.preventDefault();if(panes.length>1)setFocus((focusedPaneIdx+1)%panes.length);return;}
   if(e.key==='F12'){e.preventDefault();showDebugLog();return;}

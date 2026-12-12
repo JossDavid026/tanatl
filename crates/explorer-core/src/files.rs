@@ -67,7 +67,14 @@ pub(crate) fn call(
                 .unwrap_or(200)
                 .min(10_000) as usize;
             let page = (method == "readdirPaged").then_some((offset, limit));
-            let mut listing = read_dir(core, path, page, args.get(4).and_then(Value::as_u64));
+            let hidden = args.get(5).and_then(Value::as_bool) == Some(true);
+            let mut listing = read_dir(
+                core,
+                path,
+                page,
+                args.get(4).and_then(Value::as_u64),
+                hidden,
+            );
             // GVfs may publish the FUSE path before it can enumerate a freshly
             // reconnected subdirectory. Retry only that transient first page.
             if page.is_some() && offset == 0 && args.get(3).and_then(Value::as_bool) == Some(true) {
@@ -81,7 +88,13 @@ pub(crate) fn call(
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                    listing = read_dir(core, path, page, args.get(4).and_then(Value::as_u64));
+                    listing = read_dir(
+                        core,
+                        path,
+                        page,
+                        args.get(4).and_then(Value::as_u64),
+                        hidden,
+                    );
                 }
             }
             listing.map_err(|e| e.to_string())
@@ -98,12 +111,13 @@ pub(crate) fn call(
             let mut entries = Vec::new();
             for name in names {
                 let name = name.as_str().ok_or("Nombre inválido.")?;
-                if name.starts_with('.')
+                if name == "."
+                    || name == ".."
                     || name.contains('/')
                     || name.is_empty()
                     || name.contains('\0')
                 {
-                    return Err("Se esperaba el nombre de un archivo visible de la carpeta.".into());
+                    return Err("Se esperaba el nombre de un archivo de la carpeta.".into());
                 }
                 if let Some(item) = read_entry(&folder.join(name)).map_err(|e| e.to_string())? {
                     entries.push(item);
@@ -247,6 +261,7 @@ pub(super) struct Listings {
 struct ListSnapshot {
     id: u64,
     path: PathBuf,
+    hidden: bool,
     names: std::sync::Arc<Vec<std::ffi::OsString>>,
     cost: usize,
     accessed: std::time::Instant,
@@ -255,10 +270,12 @@ impl Listings {
     fn page(
         &mut self,
         path: &Path,
+        hidden: bool,
         id: Option<u64>,
     ) -> Option<(u64, std::sync::Arc<Vec<std::ffi::OsString>>)> {
         let index = self.snapshots.iter().rposition(|item| {
             item.path == path
+                && item.hidden == hidden
                 && id.is_none_or(|id| id == item.id)
                 && item.accessed.elapsed().as_secs() < 120
         })?;
@@ -271,6 +288,7 @@ impl Listings {
     fn remember(
         &mut self,
         path: &Path,
+        hidden: bool,
         names: std::sync::Arc<Vec<std::ffi::OsString>>,
         budget: usize,
     ) -> Option<u64> {
@@ -292,6 +310,7 @@ impl Listings {
         self.snapshots.push_back(ListSnapshot {
             id: self.next_id,
             path: path.to_owned(),
+            hidden,
             names,
             cost,
             accessed: std::time::Instant::now(),
@@ -304,9 +323,10 @@ fn read_dir(
     path: &Path,
     page: Option<(usize, usize)>,
     id: Option<u64>,
+    hidden: bool,
 ) -> std::io::Result<Value> {
     let cached = if page.is_some_and(|(offset, _)| offset > 0) {
-        core.listings.lock().unwrap().page(path, id)
+        core.listings.lock().unwrap().page(path, hidden, id)
     } else {
         None
     };
@@ -319,7 +339,7 @@ fn read_dir(
         let mut names = Vec::new();
         for entry in fs::read_dir(path)? {
             let name = entry?.file_name();
-            if !name.as_encoded_bytes().starts_with(b".") {
+            if hidden || !name.as_encoded_bytes().starts_with(b".") {
                 names.push(name)
             }
         }
@@ -332,7 +352,7 @@ fn read_dir(
             core.listings
                 .lock()
                 .unwrap()
-                .remember(path, names.clone(), budget)
+                .remember(path, hidden, names.clone(), budget)
         } else {
             None
         };
@@ -485,7 +505,7 @@ fn move_to(source: &Path, destination_dir: &Path) -> Result<Value, String> {
     Err("Hay demasiados archivos con el mismo nombre; se conservó el origen".into())
 }
 
-fn duplicate_name(name: &std::ffi::OsStr, is_dir: bool, n: usize) -> std::ffi::OsString {
+pub(crate) fn duplicate_name(name: &std::ffi::OsStr, is_dir: bool, n: usize) -> std::ffi::OsString {
     let path = Path::new(name);
     let stem = if is_dir {
         name
@@ -641,11 +661,18 @@ mod tests {
         for name in ["b", "c", "d"] {
             fs::write(dir.join(name), name).unwrap();
         }
-        let first = read_dir(&app, &dir, Some((0, 1)), None).unwrap();
+        let first = read_dir(&app, &dir, Some((0, 1)), None, false).unwrap();
         fs::write(dir.join("a"), "new").unwrap();
-        let second = read_dir(&app, &dir, Some((0, 1)), None).unwrap();
+        let second = read_dir(&app, &dir, Some((0, 1)), None, false).unwrap();
         for (snapshot, name) in [(first, "c"), (second, "b")] {
-            let page = read_dir(&app, &dir, Some((1, 1)), snapshot["snapshot"].as_u64()).unwrap();
+            let page = read_dir(
+                &app,
+                &dir,
+                Some((1, 1)),
+                snapshot["snapshot"].as_u64(),
+                false,
+            )
+            .unwrap();
             assert_eq!(page["entries"][0]["name"], name);
         }
     }
@@ -672,6 +699,55 @@ mod tests {
         let end = app.call("readdirPaged", json!([root, 999, 10])).unwrap();
         assert_eq!(end["entries"], json!([]));
         assert_eq!(end["hasMore"], false);
+    }
+    #[test]
+    fn hidden_files_are_listed_only_on_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let app = core(root);
+        fs::write(root.join("visible.txt"), "x").unwrap();
+        fs::write(root.join(".bashrc"), "x").unwrap();
+        let names = |listing: Value| -> Vec<String> {
+            listing["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let plain = names(app.call("readdirPaged", json!([root, 0, 100])).unwrap());
+        assert!(!plain.contains(&".bashrc".to_owned()));
+        let shown = names(
+            app.call("readdirPaged", json!([root, 0, 100, false, null, true]))
+                .unwrap(),
+        );
+        assert!(shown.contains(&".bashrc".to_owned()));
+        assert!(shown.contains(&"visible.txt".to_owned()));
+        let changed = app
+            .call("folderEntries", json!([root, [".bashrc"]]))
+            .unwrap();
+        assert_eq!(changed["entries"][0]["name"], ".bashrc");
+        for name in [".", "..", "a/b", ""] {
+            assert!(app.call("folderEntries", json!([root, [name]])).is_err());
+        }
+    }
+    #[test]
+    fn listing_snapshots_do_not_mix_hidden_and_plain_pages() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let app = core(root);
+        for n in 0..4 {
+            fs::write(root.join(format!(".h{n}")), "x").unwrap();
+            fs::write(root.join(format!("v{n}")), "x").unwrap();
+        }
+        app.call("readdirPaged", json!([root, 0, 2, false, null, true]))
+            .unwrap();
+        let rest = app.call("readdirPaged", json!([root, 2, 10])).unwrap();
+        assert!(rest["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| !entry["name"].as_str().unwrap().starts_with('.')));
     }
     #[test]
     fn collisions_keep_both_and_never_replace() {
@@ -801,7 +877,7 @@ mod tests {
         let app = core(root);
         let link = root.join("broken");
         std::os::unix::fs::symlink("/missing", &link).unwrap();
-        let entries = read_dir(&app, root, None, None).unwrap();
+        let entries = read_dir(&app, root, None, None, false).unwrap();
         let value = entries["entries"]
             .as_array()
             .unwrap()

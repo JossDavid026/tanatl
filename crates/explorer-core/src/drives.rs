@@ -181,6 +181,51 @@ fn statvfs(path: &str) -> Option<(u64, u64, u64)> {
     Some(usage(s.f_blocks, s.f_bfree, s.f_bavail, fragment))
 }
 
+/// Sistemas de archivos remotos: `statvfs` sobre un servidor caído se queda esperando.
+fn remote(filesystem: &str) -> bool {
+    (filesystem.starts_with("fuse.") && filesystem != "fuse.portal")
+        || matches!(
+            filesystem,
+            "cifs" | "smb3" | "smbfs" | "nfs" | "nfs4" | "ceph" | "9p" | "davfs" | "afs"
+        )
+}
+
+/// El montaje que contiene `path`: el de ruta más larga que la incluye.
+fn mount_of<'a>(mounts: &'a [Mount], path: &str) -> Option<&'a Mount> {
+    mounts
+        .iter()
+        .filter(|m| {
+            m.path == "/"
+                || path == m.path
+                || path
+                    .strip_prefix(m.path.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|m| m.path.len())
+}
+
+/// Espacio libre del disco donde está una carpeta, para la barra de estado.
+pub(crate) fn folder_space(path: &str) -> Result<Value, String> {
+    if !path.starts_with('/') {
+        return Ok(json!({"ok":0}));
+    }
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
+        .map_err(|e| format!("No se pudieron leer los discos montados: {e}"))?;
+    let mounts = parse_mountinfo(&mountinfo);
+    let Some(mount) = mount_of(&mounts, path) else {
+        return Ok(json!({"ok":0}));
+    };
+    if remote(&mount.filesystem) {
+        return Ok(json!({"ok":0,"remote":true}));
+    }
+    Ok(match statvfs(path) {
+        Some((total, used, free)) if total > 0 => {
+            json!({"ok":1,"total":total,"used":used,"free":free,"readOnly":mount.read_only})
+        }
+        _ => json!({"ok":0}),
+    })
+}
+
 pub(crate) fn list() -> Result<Value, String> {
     let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
         .map_err(|e| format!("No se pudieron leer los discos montados: {e}"))?;
@@ -214,6 +259,36 @@ pub(crate) fn list() -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn folder_space_uses_the_deepest_mount_and_skips_remote_ones() {
+        let mounts = parse_mountinfo(
+            "1 0 8:2 / / rw - btrfs /dev/sda2 rw\n\
+             2 1 8:17 / /run/media/david/USB rw - vfat /dev/sdb1 rw\n\
+             3 1 0:50 / /run/media/david/USB2 rw - exfat /dev/sdc1 rw\n\
+             4 1 0:60 / /mnt/servidor rw - fuse.sshfs david@host: rw\n",
+        );
+        let of = |path| mount_of(&mounts, path).map(|m| m.path.as_str());
+        assert_eq!(of("/home/david"), Some("/"));
+        assert_eq!(
+            of("/run/media/david/USB/fotos"),
+            Some("/run/media/david/USB")
+        );
+        assert_eq!(of("/run/media/david/USB"), Some("/run/media/david/USB"));
+        assert_eq!(of("/run/media/david/USB2x"), Some("/"));
+        assert!(remote(&of_fs(&mounts, "/mnt/servidor/a")));
+        assert!(!remote("btrfs"));
+        assert!(!remote("fuseblk"));
+        assert!(remote("cifs"));
+        let real = folder_space("/").unwrap();
+        assert_eq!(real["ok"], 1);
+        assert!(real["total"].as_u64().unwrap() >= real["free"].as_u64().unwrap());
+        assert_eq!(folder_space("relativo").unwrap()["ok"], 0);
+    }
+
+    fn of_fs(mounts: &[Mount], path: &str) -> String {
+        mount_of(mounts, path).unwrap().filesystem.clone()
+    }
     use super::*;
 
     const MOUNTINFO: &str = "\

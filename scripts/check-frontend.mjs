@@ -223,6 +223,45 @@ vm.runInContext('dragJustHappened=false',context);
 await pressRelease(emptyTarget);
 assert.deepEqual(selection(),[],'A plain click on empty space clears the selection');
 context.savedPaneEl=savedPaneEl;vm.runInContext('panes[0].el=savedPaneEl',context);
+// Ctrl+H shows hidden files in every pane and keeps the choice in the settings.
+vm.runInContext(`settings.showHidden=false;hiddenRefreshes=0;refreshAllPanes=async()=>{hiddenRefreshes++;};
+  tabs[0].sel=new Set(['/preview/.config','/preview/first.txt'])`,context);
+explorerKey(key('h',{ctrlKey:true}));
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(vm.runInContext('showHidden()',context),true,'Ctrl+H turns hidden files on');
+assert.equal(vm.runInContext('hiddenRefreshes',context),1,'Ctrl+H relists the panes');
+assert(calls.some(({payload})=>payload?.method==='saveCfg'&&payload.args?.[0]==='settings'&&payload.args[1].showHidden===true),'The choice is saved');
+explorerKey(key('H',{ctrlKey:true}));
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(vm.runInContext('showHidden()',context),false,'Ctrl+H again hides them');
+assert.deepEqual(selection(),['/preview/first.txt'],'Hiding them drops hidden files from the selection');
+vm.runInContext("panes[0].dirtyFolder=null;clearTimeout(panes[0].watchTimer);panes[0].watchTimer=1",context);
+context.folderChanged({folder:'/preview',names:['.bash_history']});
+assert.equal(vm.runInContext('panes[0].dirtyFolder',context),null,'A hidden file change does nothing while hidden files are off');
+vm.runInContext('settings.showHidden=true',context);
+context.folderChanged({folder:'/preview',names:['.bash_history']});
+assert.equal(vm.runInContext('panes[0].dirtyFolder',context),'/preview','A hidden file change refreshes the folder while they are shown');
+vm.runInContext('settings.showHidden=false;panes[0].dirtyFolder=null;panes[0].watchTimer=null;panes[0].changedNames=null',context);
+// The status bar shows the free space of the disk that holds the folder.
+assert.equal(vm.runInContext("folderSpaces.set('/preview',{ok:1,free:45e9,total:500e9});spaceText('/preview')",context),'45 GB libres de 500 GB');
+assert.equal(vm.runInContext("folderSpaces.set('/remoto',null);spaceText('/remoto')",context),'','A network folder shows no free space');
+// External drive rows in the sidebar show how much space is left.
+{
+  vm.runInContext(read('frontend/file-tools.js'),context);
+  const originalDeviceList=api.deviceList,originalFolderSpace=api.folderSpace,originalCreate=document.createElement,originalRender=vm.runInContext('renderSB',context);
+  api.deviceList=async()=>({ok:1,devices:[{id:'/dev/sdb1',name:'USB',mounted:true,path:'/run/media/usb'},{id:'/dev/sdc1',name:'SD',mounted:false},{id:'/dev/sdd1',name:'Red',mounted:true,path:'/run/media/red'}]});
+  const asked=[];api.folderSpace=async path=>{asked.push(path);return path==='/run/media/usb'?{ok:1,free:12e9,total:32e9}:{ok:0};};
+  vm.runInContext('renderSB=()=>{}',context);
+  document.createElement=tag=>{const n=element();n.tag=tag;n.children=[];n.append=(...k)=>n.children.push(...k);return n;};
+  await context.FileTools.refreshDevices();
+  const sidebar={children:[],append(...k){this.children.push(...k);}};
+  context.FileTools.appendDevices(sidebar);
+  const rows=sidebar.children.filter(n=>n.className==='file-tools-device');
+  const spaces=rows.map(row=>row.children.find(n=>n.className==='file-tools-device-space')?.textContent??'');
+  assert.deepEqual(asked,['/run/media/usb','/run/media/red'],'Only mounted drives are measured');
+  assert.deepEqual(spaces,['12 GB libres de 32 GB','',''],'A drive shows its free space only when it can be read');
+  api.deviceList=originalDeviceList;api.folderSpace=originalFolderSpace;document.createElement=originalCreate;context.renderSB=originalRender;
+}
 const originalSaveCfg=api.saveCfg,previewWrites=[],finishPreviewWrites=[];
 api.saveCfg=async(name,value)=>{previewWrites.push({name,value});await new Promise(resolve=>finishPreviewWrites.push(resolve));return {ok:1};};
 context.togglePreviewPane();
@@ -839,4 +878,20 @@ assert.equal(dialog.children[0].children[1].textContent,'Queued information');
 dialog.children[0].handlers.submit({preventDefault(){}});
 await queuedResult;
 assert.equal(modalDocument.body.children.length,0);
+// Error notices close by themselves, but not while the pointer rests on them.
+{
+  const timers=[];let removed=0,hover=false,banner=null;
+  const notice=()=>({style:{},setAttribute(){},append(...children){this.children=children;},get lastChild(){return this.children.at(-1);},remove(){removed++;},matches:()=>hover});
+  const noticeDocument={getElementById:id=>id==='app-error'&&!removed?banner:null,createElement:()=>{const el=notice();banner??=el;return el;},body:{append(){}}};
+  const noticeContext=vm.createContext({document:noticeDocument,console:{...console,error(){}},setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout(){},addEventListener(){},location:{search:''},
+    __TAURI__:{core:{invoke:async()=>({ok:1})},event:{listen:async()=>()=>{}}}});
+  noticeContext.window=noticeContext;
+  vm.runInContext(read('frontend/bridge.js'),noticeContext);
+  noticeContext.showAppError('Falló');
+  assert.equal(timers.at(-1).ms,12000,'An error notice closes after a while');
+  hover=true;timers.at(-1).fn();
+  assert.equal(removed,0,'A notice under the pointer stays open');
+  hover=false;timers.at(-1).fn();
+  assert.equal(removed,1,'The notice closes once the pointer leaves');
+}
 console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, network password exclusion, discovery/server/port selection, SMB/SSH folder browsing, key authentication, explicit fingerprint trust and stale-request cancellation.`);
