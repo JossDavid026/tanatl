@@ -861,4 +861,20 @@ assert.equal(dialog.children[0].children[1].textContent,'Queued information');
 dialog.children[0].handlers.submit({preventDefault(){}});
 await queuedResult;
 assert.equal(modalDocument.body.children.length,0);
+// Error notices close by themselves, but not while the pointer rests on them.
+{
+  const timers=[];let removed=0,hover=false,banner=null;
+  const notice=()=>({style:{},setAttribute(){},append(...children){this.children=children;},get lastChild(){return this.children.at(-1);},remove(){removed++;},matches:()=>hover});
+  const noticeDocument={getElementById:id=>id==='app-error'&&!removed?banner:null,createElement:()=>{const el=notice();banner??=el;return el;},body:{append(){}}};
+  const noticeContext=vm.createContext({document:noticeDocument,console:{...console,error(){}},setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout(){},addEventListener(){},location:{search:''},
+    __TAURI__:{core:{invoke:async()=>({ok:1})},event:{listen:async()=>()=>{}}}});
+  noticeContext.window=noticeContext;
+  vm.runInContext(read('frontend/bridge.js'),noticeContext);
+  noticeContext.showAppError('Falló');
+  assert.equal(timers.at(-1).ms,12000,'An error notice closes after a while');
+  hover=true;timers.at(-1).fn();
+  assert.equal(removed,0,'A notice under the pointer stays open');
+  hover=false;timers.at(-1).fn();
+  assert.equal(removed,1,'The notice closes once the pointer leaves');
+}
 console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, network password exclusion, discovery/server/port selection, SMB/SSH folder browsing, key authentication, explicit fingerprint trust and stale-request cancellation.`);
