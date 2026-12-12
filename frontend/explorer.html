@@ -1794,6 +1794,7 @@ document.addEventListener('mousemove',e=>{
   if(rbState){
     const x=Math.min(rbState.sx,e.clientX),y=Math.min(rbState.sy,e.clientY),w=Math.abs(e.clientX-rbState.sx),h=Math.abs(e.clientY-rbState.sy);
     rbEl.style.left=x+'px';rbEl.style.top=y+'px';rbEl.style.width=w+'px';rbEl.style.height=h+'px';
+    if(w>=DRAG_THRESHOLD||h>=DRAG_THRESHOLD)rbState.moved=true;
     const rect={left:x,top:y,right:x+w,bottom:y+h};
     const pane=panes[rbState.paneIdx],t=tabOfPane(pane);if(!t)return;t.sel=new Set();
     pane.el.querySelectorAll('.gi,.li,.ti').forEach(el=>{
@@ -1807,7 +1808,12 @@ document.addEventListener('mousemove',e=>{
 
 document.addEventListener('mouseup',async e=>{
   panes.forEach(scheduleFolderRefresh);
-  if(rbState){rbState=null;rbEl.style.display='none';}
+  if(rbState){
+    const banded=rbState.moved;rbState=null;rbEl.style.display='none';
+    // Releasing a rubber band also fires a click on the empty pane, which clears the selection.
+    // Swallow that one click, as after a file drag; a plain click on empty space still deselects.
+    if(banded){dragJustHappened=true;setTimeout(()=>dragJustHappened=false,0);}
+  }
   if(!dragState)return;
   const st=dragState;dragState=null;clearTimeout(st.hoverTimer);hideDragGhost();clearDropHi();
   if(!st.active)return; // a click, not a drag — let selection handle it

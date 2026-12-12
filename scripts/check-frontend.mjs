@@ -156,6 +156,15 @@ explorerKey(key(' ',{code:'Space'}));
 assert(largePreviewOpen&&!previewOpen,'Space must also work when the side panel is hidden');
 context.QuickPreview.closeLarge();
 await new Promise(resolve=>setImmediate(resolve));
+// Rubber-band selection: releasing the band must not let the trailing click clear it.
+const mouseMove=documentListeners.get('mousemove').at(-1),mouseUp=documentListeners.get('mouseup').at(-1);
+vm.runInContext('rbState={paneIdx:0,sx:10,sy:10}',context);
+mouseMove({clientX:120,clientY:90});mouseUp({clientX:120,clientY:90});
+assert.equal(vm.runInContext('dragJustHappened',context),true,'The click after a rubber band must not clear the selection');
+await new Promise(resolve=>setImmediate(resolve));
+vm.runInContext('dragJustHappened=false;rbState={paneIdx:0,sx:10,sy:10}',context);
+mouseMove({clientX:12,clientY:11});mouseUp({clientX:12,clientY:11});
+assert.equal(vm.runInContext('dragJustHappened',context),false,'A plain click on empty space still clears the selection');
 const originalSaveCfg=api.saveCfg,previewWrites=[],finishPreviewWrites=[];
 api.saveCfg=async(name,value)=>{previewWrites.push({name,value});await new Promise(resolve=>finishPreviewWrites.push(resolve));return {ok:1};};
 context.togglePreviewPane();
