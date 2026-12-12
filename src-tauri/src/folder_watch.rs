@@ -58,9 +58,8 @@ impl Batch {
                 self.rescan = true;
                 break;
             }
-            if !name.starts_with('.') {
-                self.names.insert(name.to_owned());
-            }
+            // Hidden names are sent too; the window drops them while hidden files are off.
+            self.names.insert(name.to_owned());
             if self.names.len() > 256 {
                 self.rescan = true;
                 break;
