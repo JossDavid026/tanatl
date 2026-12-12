@@ -242,6 +242,9 @@ vm.runInContext('settings.showHidden=true',context);
 context.folderChanged({folder:'/preview',names:['.bash_history']});
 assert.equal(vm.runInContext('panes[0].dirtyFolder',context),'/preview','A hidden file change refreshes the folder while they are shown');
 vm.runInContext('settings.showHidden=false;panes[0].dirtyFolder=null;panes[0].watchTimer=null;panes[0].changedNames=null',context);
+// The status bar shows the free space of the disk that holds the folder.
+assert.equal(vm.runInContext("folderSpaces.set('/preview',{ok:1,free:45e9,total:500e9});spaceText('/preview')",context),'45 GB libres de 500 GB');
+assert.equal(vm.runInContext("folderSpaces.set('/remoto',null);spaceText('/remoto')",context),'','A network folder shows no free space');
 const originalSaveCfg=api.saveCfg,previewWrites=[],finishPreviewWrites=[];
 api.saveCfg=async(name,value)=>{previewWrites.push({name,value});await new Promise(resolve=>finishPreviewWrites.push(resolve));return {ok:1};};
 context.togglePreviewPane();

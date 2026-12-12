@@ -758,6 +758,7 @@ async function loadDirInto(pane){
   }
 
   t.entries=r.entries;
+  loadFolderSpace(dir);
   if(pane===focusedPane())applyPerformance(dir).then(()=>{
     if(!stale())return refreshExistingIndex(pane,dir,null);
   }).catch(showAppError);
@@ -871,6 +872,7 @@ async function refreshChangedFolder(pane,names){
     }
   }
   if(!changed&&!previous.size)return;
+  loadFolderSpace(folder);
   for(const path of previous.keys()){
     t.sel.delete(path);
     delete thumbCache[path];
@@ -1310,6 +1312,19 @@ function previewItem(path,large=false){
   if(entry){t.sel=new Set([path]);t.cursor=t.anchor=path;syncSelectionCSS();}
   if(large)QuickPreview.openLarge(entry||path);else QuickPreview.open(entry||path);
 }
+// Free space on the disk that holds each open folder, as Windows shows it in Explorer.
+const folderSpaces=new Map();
+async function loadFolderSpace(path){
+  let space=null;
+  try{const r=await api.folderSpace(path);if(r?.ok===1)space=r;}catch{}
+  if(folderSpaces.size>64&&!folderSpaces.has(path))folderSpaces.delete(folderSpaces.keys().next().value);
+  folderSpaces.set(path,space);
+  if(ct()?.path===path)updStat();
+}
+function spaceText(path){
+  const space=folderSpaces.get(path);
+  return space?`${ComputerView.size(space.free)} libres de ${ComputerView.size(space.total)}`:'';
+}
 function updStat(){
   const t=ct();if(!t)return;
   if(ComputerView.isPage(t.path)){document.getElementById('status').textContent=ComputerView.status();return;}
@@ -1326,7 +1341,7 @@ function updStat(){
     if(count)s+=`  |  ${count} seleccionados`;
     document.getElementById('status').textContent=s; return;
   }
-  const imgs=t.filtered.filter(e=>e.isImage).length,dirs=t.filtered.filter(e=>e.isDirectory).length,files=t.filtered.length-dirs;let s=`${t.filtered.length} elementos`;if(dirs)s+=` · ${dirs} carpetas`;if(files)s+=` · ${files} archivos`;if(imgs)s+=` · ${imgs} imágenes`;if(count)s+=`  |  ${count} seleccionados`;document.getElementById('status').textContent=s}
+  const imgs=t.filtered.filter(e=>e.isImage).length,dirs=t.filtered.filter(e=>e.isDirectory).length,files=t.filtered.length-dirs;let s=`${t.filtered.length} elementos`;if(dirs)s+=` · ${dirs} carpetas`;if(files)s+=` · ${files} archivos`;if(imgs)s+=` · ${imgs} imágenes`;if(count)s+=`  |  ${count} seleccionados`;const space=spaceText(t.path);if(space)s+=`  |  ${space}`;document.getElementById('status').textContent=s}
 
 // Resource monitor — visible windows update every 10 seconds
 setInterval(async()=>{

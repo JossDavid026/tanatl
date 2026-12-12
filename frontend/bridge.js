@@ -80,7 +80,7 @@
   methods.push('resourcePolicy','netMount','netProbe','netEnumShares','netScan','netTest','netTrustHost','netStatus','netUnmount','quickPreview','videoPrepare','videoRelease','transferStart','transferList','transferCancel','transferRetry','transferResolve','permanentDelete');
   methods.push('taskList','taskCancel','taskDetach','toolCatalog','automationList','automationSave','automationRemove','automationRun','automationMode','netServerDetails','setToolEnabled','analyzeFiles','conversionCapabilities','checkConversion','convertFiles','desktopTool','toolPreference','transferPause','transferResume','transferSave');
   methods.push('folderEntries','zipPhotoList','zipPhotoPreview','zipPhotoExtract');
-  methods.push('undo','undoStatus','bulkRenamePreview','bulkRename','trashList','trashRestore','trashEmpty','archive','deviceList','deviceMount','deviceUnmount','computerDrives');
+  methods.push('undo','undoStatus','bulkRenamePreview','bulkRename','trashList','trashRestore','trashEmpty','archive','deviceList','deviceMount','deviceUnmount','computerDrives','folderSpace');
   const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
   const launchMethods = new Set(['openFile','openTerminal','openWith']);
   // Other Explorer windows reload these after a successful write instead of overwriting it later.

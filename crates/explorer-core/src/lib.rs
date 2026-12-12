@@ -169,6 +169,10 @@ impl ExplorerCore {
         if method == "deviceList" {
             return devices::call(method, args);
         }
+        if method == "folderSpace" {
+            let path = args.first().and_then(Value::as_str).unwrap_or_default();
+            return drives::folder_space(path);
+        }
         if method == "computerDrives" {
             return drives::list();
         }
