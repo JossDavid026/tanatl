@@ -1,0 +1,19 @@
+/* «Este equipo»: tarjetas de unidad con barra de uso, sobre el estilo de las páginas de Red. */
+.pc-page h2{font-size:15px;margin:22px 0 12px}
+.pc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(290px,100%),1fr));gap:10px}
+.pc-drive{display:flex;flex-direction:column;background:var(--sf);border:1px solid var(--bd);border-radius:11px;min-width:0}
+.pc-drive.unmounted{border-style:dashed}
+.pc-open{display:flex;align-items:center;gap:14px;padding:14px;width:100%;min-width:0;font:inherit;color:var(--tx);text-align:left;background:none;border:0;border-radius:11px;cursor:pointer}
+.pc-drive.unmounted .pc-open{cursor:default}
+.pc-icon{flex:none;width:48px;height:48px}.pc-icon img{width:100%;height:100%}
+.pc-text{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1}
+.pc-text strong,.pc-text small{overflow-wrap:anywhere}
+.pc-text small{color:var(--t2);font-size:12px}
+.pc-text .pc-path{color:var(--t3);font-family:ui-monospace,monospace;font-size:11px}
+.pc-space{font-size:12px}
+.pc-bar{height:9px;border-radius:5px;background:var(--h2);border:1px solid var(--bd);overflow:hidden}
+.pc-bar span{display:block;height:100%;background:var(--ac)}
+.pc-bar.full span{background:var(--cr)}
+.pc-actions{display:flex;justify-content:flex-end;gap:8px;padding:0 14px 12px}
+.pc-drive button:disabled{opacity:.5;cursor:default}
+.pc-page .pc-open:hover{background:var(--hv)}

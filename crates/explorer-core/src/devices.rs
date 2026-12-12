@@ -38,7 +38,8 @@ fn collect(nodes: &[Value], external: bool, rows: &mut Vec<Value>) {
         }
     }
 }
-fn list() -> Result<Vec<Value>, String> {
+/// Árbol de `lsblk --json`, compartido con la vista Equipo (`drives.rs`).
+pub(crate) fn lsblk() -> Result<Value, String> {
     let output = Command::new("lsblk")
         .args([
             "--json",
@@ -52,7 +53,9 @@ fn list() -> Result<Vec<Value>, String> {
     if !output.status.success() {
         return Err("No se pudieron leer las unidades del sistema".into());
     }
-    let data: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+}
+pub(crate) fn removable(data: &Value) -> Result<Vec<Value>, String> {
     let mut rows = Vec::new();
     collect(
         data["blockdevices"]
@@ -62,6 +65,9 @@ fn list() -> Result<Vec<Value>, String> {
         &mut rows,
     );
     Ok(rows)
+}
+fn list() -> Result<Vec<Value>, String> {
+    removable(&lsblk()?)
 }
 pub(crate) fn call(method: &str, args: &[Value]) -> Result<Value, String> {
     if method == "deviceList" {
