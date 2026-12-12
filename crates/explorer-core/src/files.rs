@@ -505,7 +505,7 @@ fn move_to(source: &Path, destination_dir: &Path) -> Result<Value, String> {
     Err("Hay demasiados archivos con el mismo nombre; se conservó el origen".into())
 }
 
-fn duplicate_name(name: &std::ffi::OsStr, is_dir: bool, n: usize) -> std::ffi::OsString {
+pub(crate) fn duplicate_name(name: &std::ffi::OsStr, is_dir: bool, n: usize) -> std::ffi::OsString {
     let path = Path::new(name);
     let stem = if is_dir {
         name
