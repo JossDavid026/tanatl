@@ -38,6 +38,8 @@ jobs:
       - name: Librerías de GLib y SQLite
         working-directory: .
         run: |
+          # The runner's Microsoft repository can refuse access, and no package here comes from it.
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libglib2.0-dev libsqlite3-dev
       - uses: dtolnay/rust-toolchain@stable
@@ -61,6 +63,8 @@ jobs:
       - name: Librerías de GTK, WebKit y VTE
         working-directory: .
         run: |
+          # The runner's Microsoft repository can refuse access, and no package here comes from it.
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libsqlite3-dev \
